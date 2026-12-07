@@ -17,7 +17,7 @@
   <img alt="DSH >= 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
 </p>
 
-> 徽章是静态的：仓库尚未公开，动态的 star／fork／release 徽章会 404。公开时再换成动态徽章。
+> 徽章是静态的，随每次发版手工更新；仓库已经公开，动态的 star／fork 计数可用但未采用。
 
 ---
 

@@ -17,7 +17,7 @@
   <img alt="DSH >= 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
 </p>
 
-> The badges are static: the repository is not public yet, so live star/fork/release counters would return 404. They will be swapped for dynamic badges at public release.
+> The badges are static and updated by hand with each release; the repository is public, so live star/fork counters are possible but not used.
 
 ---
 
