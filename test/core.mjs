@@ -69,6 +69,7 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'buildRows', 'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
   'inlineNodes', 'linkify', 'markdownBlocks',
 ].sort())
+check('countLines is exposed without changing the frozen 15-key surface', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 15)
 check('client.js has a guarded loader', SRC.includes("if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoader__.load({"))
 check('client.js publishes the core on globalThis', SRC.includes('globalThis.__DSH_CLI_CORE__ = CORE'))
 check('client.js has a CommonJS export', SRC.includes('module.exports = CORE'))
@@ -104,6 +105,15 @@ equal('shortNumber leaves small numbers', CORE.shortNumber(999), '999')
 equal('shortNumber thousands', CORE.shortNumber(1500), '1.5k')
 equal('shortNumber millions', CORE.shortNumber(2000000), '2.0M')
 equal('shortNumber rejects NaN', CORE.shortNumber('nope'), '')
+
+equal('countLines counts an empty file as zero lines', CORE.countLines(''), 0)
+equal('countLines counts one unterminated line', CORE.countLines('a'), 1)
+equal('countLines ignores the trailing newline', CORE.countLines('a\n'), 1)
+equal('countLines counts two lines', CORE.countLines('a\nb'), 2)
+equal('countLines ignores the trailing newline after two lines', CORE.countLines('a\nb\n'), 2)
+equal('countLines keeps a blank line before the terminator', CORE.countLines('a\n\n'), 2)
+equal('countLines counts a lone newline as one blank line', CORE.countLines('\n'), 1)
+equal('countLines drops the carriage return of a trailing CRLF', CORE.countLines('a\r\nb\r\n'), 2)
 
 const focusInput = [
   { tone: 'user', text: 'q1' },

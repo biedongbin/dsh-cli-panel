@@ -657,7 +657,21 @@ const CORE = (() => {
       return String(number)
     }
 
-  return {
+    /**
+     * Displayed line count. A single trailing newline terminates the last
+     * line; it does not open an extra empty one (`"a\n"` is one line, not
+     * two), while an empty line inside the text still counts (`"a\n\n"` is
+     * two). A `\r` belonging to a trailing `\r\n` is dropped with it.
+     */
+    function countLines(text) {
+      if (typeof text !== 'string' || text === '') return 0
+      let body = text
+      if (body.endsWith('\n')) body = body.slice(0, -1)
+      if (body.endsWith('\r')) body = body.slice(0, -1)
+      return body.split('\n').length
+    }
+
+  const api = {
     asText,
     describeEnd,
     clip,
@@ -674,6 +688,11 @@ const CORE = (() => {
     linkify,
     markdownBlocks,
   }
+  // `countLines` is newer than the frozen 15-function surface that
+  // test/registry.mjs pins; keep `Object.keys(CORE)` unchanged, but expose the
+  // helper (and its `module.exports` mirror) for the preview footer and tests.
+  Object.defineProperty(api, 'countLines', { value: countLines, enumerable: false })
+  return api
 })()
 
 // ------------------------------------------------------------- registries
@@ -1335,7 +1354,7 @@ const OVERLAY_SPECS = {
       return h('div', { className: 'dsh-cli-file-view' }, [
         h('pre', { key: 't', className: 'dsh-cli-pre' }, preview ? String(preview.text).slice(0, 20000) : ''),
         h('div', { key: 'f', className: 'dsh-cli-file-foot' }, [
-          h('span', { key: 'n' }, preview ? `${String(preview.text).split('\n').length} ${t('preview.lines')} · ${preview.size} B` : ''),
+          h('span', { key: 'n' }, preview ? `${CORE.countLines(String(preview.text))} ${t('preview.lines')} · ${preview.size} B` : ''),
           h('button', { key: 'x', type: 'button', className: 'dsh-cli-cta', onClick: () => setOverlay(null) }, t('preview.close')),
         ]),
       ])
