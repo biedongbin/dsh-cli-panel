@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="release v1.0.0" src="https://img.shields.io/badge/release-v1.0.0-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="621 test assertions" src="https://img.shields.io/badge/tests-621%20assertions-brightgreen?style=flat-square">
+  <img alt="661 test assertions" src="https://img.shields.io/badge/tests-661%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH >= 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
 </p>
@@ -238,7 +238,7 @@ search.js   host-side cross-session search (8 MB cap per file)
 | Metric | Value | Source |
 | --- | --- | --- |
 | Release | 1.0.0 (internal iteration 6.15.4) | this release |
-| Test assertions | **621** — core 87, registry 440, render 94 | `npm run check`; render count per `test/render.mjs` |
+| Test assertions | **661** — core 87, registry 440, render 134 | `npm run check`; render count per `test/render.mjs` |
 | Claude Code parity, slash commands | **65.7 %** (23 of 35 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Claude Code parity, shortcuts | **84.6 %** (11 of 13 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Transcript modes | 3 — native, cards, log | `MODES` |
@@ -258,7 +258,7 @@ Reproduce the numbers:
 npm run check
 ```
 
-It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 621 assertions.
+It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 661 assertions.
 
 ## Community
 

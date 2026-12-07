@@ -3,7 +3,9 @@ const SRC = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const VERSION_MARKER = /const VERSION = '([^']+)'/.exec(SRC)[1]
 
 const failures = []
+let assertions = 0
 function expect(name, condition) {
+  assertions += 1
   if (!condition) failures.push(name)
 }
 
@@ -477,11 +479,11 @@ function runCommand(built, line) {
 const statusBuilt = build('log')
 const statusHtml = runCommand(statusBuilt, '/status')
 const statusSections = (statusHtml.match(/class="dsh-cli-status-section"/g) || []).length
-if (statusSections !== 7) expect('status must render seven sections', false)
-if (!statusHtml.includes('status.notExposed')) expect('status must mark values the host does not expose', false)
-if (!statusHtml.includes('快捷键注册') || !statusHtml.includes('按键诊断')) expect('status must show shortcut and key diagnostics', false)
-if (!statusHtml.includes('dsh-cli-status-pre')) expect('status diagnostics must use a pre block', false)
-if (!statusHtml.includes('HISTORY_SHORTCUT') || !statusHtml.includes('MODEL_SHORTCUT')) expect('status must list both shortcut registrations', false)
+expect('status must render seven sections', statusSections === 7)
+expect('status must mark values the host does not expose', statusHtml.includes('status.notExposed'))
+expect('status must show shortcut and key diagnostics', statusHtml.includes('快捷键注册') && statusHtml.includes('按键诊断'))
+expect('status diagnostics must use a pre block', statusHtml.includes('dsh-cli-status-pre'))
+expect('status must list both shortcut registrations', statusHtml.includes('HISTORY_SHORTCUT') && statusHtml.includes('MODEL_SHORTCUT'))
 
 if (process.env.STATUS_SHOTS === '1') {
   const writeShot = (name, html) => fs.writeFileSync(`/tmp/${name}.html`,
@@ -489,36 +491,36 @@ if (process.env.STATUS_SHOTS === '1') {
   writeShot('dsh-status-normal', statusHtml)
   const failBuilt = build('log', { shortcuts: 'throw' })
   const failHtml = runCommand(failBuilt, '/status')
-  if (!failHtml.includes('rejected')) expect('a failing shortcut service must show rejected in /status', false)
+  expect('a failing shortcut service must show rejected in /status', failHtml.includes('rejected'))
   writeShot('dsh-status-fail', failHtml)
 }
 
 // `/help` is grouped and names the unimplemented shell mode.
 const helpBuilt = build('log')
 const helpHtml = runCommand(helpBuilt, '/help')
-if (!helpHtml.includes('help.group.session')) expect('/help must group the session commands', false)
-if (!helpHtml.includes('help.group.diag')) expect('/help must group the diagnostics commands', false)
-if (!helpHtml.includes('help.missingShell')) expect('/help must say that ! shell mode is not implemented', false)
+expect('/help must group the session commands', helpHtml.includes('help.group.session'))
+expect('/help must group the diagnostics commands', helpHtml.includes('help.group.diag'))
+expect('/help must say that ! shell mode is not implemented', helpHtml.includes('help.missingShell'))
 
 // `/focus` keeps the last prompt and its answer only.
 const focusBuilt = build('native')
 const focusHtml = runCommand(focusBuilt, '/focus')
-if (focusHtml.includes('class="dsh-cli-native-tool"')) expect('/focus must hide tool cards', false)
-if (!focusHtml.includes('真正的人类指令')) expect('/focus must keep the last prompt', false)
-if (focusHtml.includes('把报告整理成表格')) expect('/focus must hide older prompts', false)
+expect('/focus must hide tool cards', !focusHtml.includes('class="dsh-cli-native-tool"'))
+expect('/focus must keep the last prompt', focusHtml.includes('真正的人类指令'))
+expect('/focus must hide older prompts', !focusHtml.includes('把报告整理成表格'))
 
 // `/usage`, `/context` and `/diff` read the real projection keys.
 const usageHtml = runCommand(build('log'), '/usage')
-if (!usageHtml.includes('uncachedInputTokens')) expect('/usage must list provider usage', false)
-if (!usageHtml.includes('cmd.noCost')) expect('/usage must say that cost is absent', false)
+expect('/usage must list provider usage', usageHtml.includes('uncachedInputTokens'))
+expect('/usage must say that cost is absent', usageHtml.includes('cmd.noCost'))
 const contextHtml = runCommand(build('log'), '/context')
-if (!contextHtml.includes('projected')) expect('/context must list the projected occupancy', false)
+expect('/context must list the projected occupancy', contextHtml.includes('projected'))
 // Cards mode renders meta rows one by one (log mode folds them into a collapsed
 // process group), so it is the mode where the /diff listing is visible.
 const diffHtml = runCommand(build('cards'), '/diff')
-if (!diffHtml.includes('cmd.diffHeader')) expect('/diff must print its edit count', false)
-if (!diffHtml.includes('class="dsh-cli-row edit')) expect('/diff must reuse the edit row model', false)
-if (!diffHtml.includes('row.expand')) expect('/diff rows must stay expandable', false)
+expect('/diff must print its edit count', diffHtml.includes('cmd.diffHeader'))
+expect('/diff must reuse the edit row model', diffHtml.includes('class="dsh-cli-row edit'))
+expect('/diff rows must stay expandable', diffHtml.includes('row.expand'))
 
 // `/branch` forks at the end, switches the pane to the child and echoes the
 // Claude Code wording. The fork resolves asynchronously, so let it settle.
@@ -527,7 +529,7 @@ runCommand(branchBuilt, '/branch')
 await new Promise(resolve => setTimeout(resolve, 20))
 branchBuilt.rerender()
 const branchHtml = branchBuilt.rerender()
-if (!branchHtml.includes('cmd.branchDone')) expect('/branch must echo the branch result', false)
+expect('/branch must echo the branch result', branchHtml.includes('cmd.branchDone'))
 
 // F4: Ctrl+R narrows the Host hits by the typed keyword even while the reply is
 // stale (the stub ignores `q`), the title counts the rows actually rendered, and
@@ -541,26 +543,24 @@ history.rerender()
 await new Promise(resolve => setTimeout(resolve, 260))
 history.rerender()
 const filterInput = history.getChangeHandlers().find(node => node.props.className === 'dsh-cli-search')
-if (filterInput === undefined) {
-  expect('Ctrl+R must render its filter input', false)
-} else {
+expect('Ctrl+R must render its filter input', filterInput !== undefined)
+if (filterInput !== undefined) {
   filterInput.props.onChange({ target: { value: '瑜伽' } })
   history.rerender()
   await new Promise(resolve => setTimeout(resolve, 260))
   const historyHtml = history.rerender()
   const hostRows = (historyHtml.match(/class="dsh-cli-hist-time"/g) || []).length
-  if (!historyHtml.includes('瑜伽 课程排期')) expect('Ctrl+R must keep the matching host prompt', false)
-  if (historyHtml.includes('与关键字无关的另一条提示词')) expect('Ctrl+R must drop host hits without the keyword', false)
-  if (!historyHtml.includes('overlay.history · 1')) expect('the history title must count the rendered rows', false)
-  if (hostRows !== 1) expect('the history list must render exactly the filtered host row', false)
+  expect('Ctrl+R must keep the matching host prompt', historyHtml.includes('瑜伽 课程排期'))
+  expect('Ctrl+R must drop host hits without the keyword', !historyHtml.includes('与关键字无关的另一条提示词'))
+  expect('the history title must count the rendered rows', historyHtml.includes('overlay.history · 1'))
+  expect('the history list must render exactly the filtered host row', hostRows === 1)
   const historyEnter = history.getInputKeyHandlers().find(node => node.props.className === 'dsh-cli-search')
-  if (historyEnter === undefined) {
-    expect('the Ctrl+R filter must be key-addressable', false)
-  } else {
+  expect('the Ctrl+R filter must be key-addressable', historyEnter !== undefined)
+  if (historyEnter !== undefined) {
     historyEnter.props.onKeyDown({ key: 'Enter', preventDefault() {} })
     const adopted = history.rerender()
-    if (!adopted.includes('value="瑜伽 课程排期与教练安排"')) expect('Enter on a Host row must adopt the prompt', false)
-    if (adopted.includes('class="dsh-cli-hist"')) expect('Enter must close the history overlay', false)
+    expect('Enter on a Host row must adopt the prompt', adopted.includes('value="瑜伽 课程排期与教练安排"'))
+    expect('Enter must close the history overlay', !adopted.includes('class="dsh-cli-hist"'))
   }
 }
 
@@ -568,18 +568,17 @@ if (filterInput === undefined) {
 const resume = build('log')
 const resumeHtml = runCommand(resume, '/resume')
 const sessionRows = (resumeHtml.match(/class="dsh-cli-session[" ]/g) || []).length
-if (sessionRows === 0) expect('/resume must list the sessions', false)
-if (!resumeHtml.includes('panel.pick')) expect('/resume must show the picker title', false)
-if (resumeHtml.includes('class="dsh-cli-flow"')) expect('/resume must replace the transcript with the picker', false)
-if (!resumeHtml.includes(`v${VERSION_MARKER}`)) expect('the picker header must show the build marker', false)
+expect('/resume must list the sessions', sessionRows !== 0)
+expect('/resume must show the picker title', resumeHtml.includes('panel.pick'))
+expect('/resume must replace the transcript with the picker', !resumeHtml.includes('class="dsh-cli-flow"'))
+expect('the picker header must show the build marker', resumeHtml.includes(`v${VERSION_MARKER}`))
 const pickerInput = resume.getInputKeyHandlers().find(node => node.props.className === 'dsh-cli-search')
-if (pickerInput === undefined) {
-  expect('/resume picker must have a filter input', false)
-} else {
+expect('/resume picker must have a filter input', pickerInput !== undefined)
+if (pickerInput !== undefined) {
   pickerInput.props.onKeyDown({ key: 'Escape', preventDefault() {} })
   const restored = resume.rerender()
-  if (restored.includes('class="dsh-cli-session')) expect('Esc must close the /resume picker', false)
-  if (!restored.includes('class="dsh-cli-flow"')) expect('Esc must restore the transcript', false)
+  expect('Esc must close the /resume picker', !restored.includes('class="dsh-cli-session'))
+  expect('Esc must restore the transcript', restored.includes('class="dsh-cli-flow"'))
 }
 
 // G1: local queue. While a turn runs, submitted text stays in the dock and
@@ -605,31 +604,30 @@ const queueItems = built => built.getElements().filter(node => node.type === 'di
 const queueButtons = (built, className) => built.getElements().filter(node => node.type === 'button' && node.props.className === className)
 typeInto(queueRun, 'QUEUE-A')
 let queueHtml = typeInto(queueRun, 'QUEUE-B')
-if (!queuedBlock(queueHtml).includes('input.queued 2')) expect('two queued messages must show a 2-entry dock', false)
-if (queueRun.getPrompts().length !== 0) expect('running submits must not call the Host prompt', false)
-if (queueItems(queueRun).length !== 0) expect('the queue dock must start collapsed', false)
+expect('two queued messages must show a 2-entry dock', queuedBlock(queueHtml).includes('input.queued 2'))
+expect('running submits must not call the Host prompt', queueRun.getPrompts().length === 0)
+expect('the queue dock must start collapsed', queueItems(queueRun).length === 0)
 const expandButton = queueButtons(queueRun, 'dsh-cli-queue-toggle')[0]
-if (expandButton === undefined) {
-  expect('a multi-entry queue must offer expand', false)
-} else {
+expect('a multi-entry queue must offer expand', expandButton !== undefined)
+if (expandButton !== undefined) {
   expandButton.props.onClick()
   queueHtml = queueRun.rerender()
-  if (queueItems(queueRun).length !== 2) expect('expanding the queue must list every entry', false)
-  if (!queueHtml.includes('QUEUE-A') || !queueHtml.includes('QUEUE-B')) expect('expanded queue must show all texts', false)
+  expect('expanding the queue must list every entry', queueItems(queueRun).length === 2)
+  expect('expanded queue must show all texts', queueHtml.includes('QUEUE-A') && queueHtml.includes('QUEUE-B'))
 }
-if (!queueRun.removedStorage.some(key => key.startsWith('dsh-cli.draft.') && key.includes('#'))) expect('submitting must remove the pane draft key', false)
-if (!queueRun.removedStorage.some(key => /dsh-cli\.draft\.s1$/.test(key))) expect('submitting must remove the session draft key', false)
+expect('submitting must remove the pane draft key', queueRun.removedStorage.some(key => key.startsWith('dsh-cli.draft.') && key.includes('#')))
+expect('submitting must remove the session draft key', queueRun.removedStorage.some(key => /dsh-cli\.draft\.s1$/.test(key)))
 const submittedTextarea = queueRun.getElements().find(node => node.type === 'textarea')
-if (submittedTextarea !== undefined && submittedTextarea.props.value !== '') expect('submitting must clear the input value', false)
+expect('submitting must clear the input value', !(submittedTextarea !== undefined && submittedTextarea.props.value !== ''))
 // End the turn: one merged prompt, in order, and the dock clears.
 queueRun.setRunning(false)
 queueRun.rerender()
 await new Promise(resolve => setTimeout(resolve, 20))
 queueHtml = queueRun.rerender()
 const merged = queueRun.getPrompts().filter(call => call.mode === 'queue')
-if (merged.length !== 1) expect('turn end must send the queue as exactly one prompt', false)
-if (merged[0].text !== 'QUEUE-A\n\nQUEUE-B') expect('merged prompt must preserve order with a blank line', false)
-if (queueHtml.includes('class="dsh-cli-hint dsh-cli-queued"')) expect('the dock must disappear after the merge send', false)
+expect('turn end must send the queue as exactly one prompt', merged.length === 1)
+expect('merged prompt must preserve order with a blank line', merged[0].text === 'QUEUE-A\n\nQUEUE-B')
+expect('the dock must disappear after the merge send', !queueHtml.includes('class="dsh-cli-hint dsh-cli-queued"'))
 
 // Per-row send now during a running turn selects steer, sends only that row,
 // and leaves the others in order.
@@ -640,25 +638,25 @@ typeInto(queueRowRun, 'ROW-3')
 const rowToggle = queueButtons(queueRowRun, 'dsh-cli-queue-toggle')[0]
 if (rowToggle) { rowToggle.props.onClick(); queueRowRun.rerender() }
 const rowSends = queueButtons(queueRowRun, 'dsh-cli-queue-send')
-if (rowSends.length !== 3) expect('every queued row must expose send now', false)
-if (rowSends.some(node => node.props.disabled === true)) expect('no queued row may be disabled', false)
+expect('every queued row must expose send now', rowSends.length === 3)
+expect('no queued row may be disabled', !rowSends.some(node => node.props.disabled === true))
 rowSends[1].props.onClick()
 rowSends[1].props.onClick()
 await new Promise(resolve => setTimeout(resolve, 20))
 queueRowRun.rerender()
 const steers = queueRowRun.getPrompts().filter(call => call.mode === 'steer')
-if (steers.length !== 1) expect('send now on a queued row must steer once', false)
-if (steers[0].text !== 'ROW-2') expect('send now must send only the selected row', false)
+expect('send now on a queued row must steer once', steers.length === 1)
+expect('send now must send only the selected row', steers[0].text === 'ROW-2')
 const remaining = queueRowRun.getElements().filter(node => node.props && node.props.className === 'dsh-cli-queue-text').map(node => node.children[0])
-if (remaining.join('|') !== 'ROW-1|ROW-3') expect('the other queued rows must keep their order', false)
+expect('the other queued rows must keep their order', remaining.join('|') === 'ROW-1|ROW-3')
 
 // Delete removes only the local row.
 const deletes = queueButtons(queueRowRun, 'dsh-cli-queue-delete')
-if (deletes.length !== 2) expect('every queued row must expose delete', false)
+expect('every queued row must expose delete', deletes.length === 2)
 deletes[1].props.onClick()
 queueRowRun.rerender()
 const afterDelete = queueRowRun.getElements().filter(node => node.props && node.props.className === 'dsh-cli-queue-text').map(node => node.children[0])
-if (afterDelete.join('|') !== 'ROW-1') expect('delete must remove only the selected row', false)
+expect('delete must remove only the selected row', afterDelete.join('|') === 'ROW-1')
 
 // If steer is unsupported, cancel the current turn and send the row as queue.
 const fallbackRun = build('log', { running: true, steerFails: true })
@@ -671,30 +669,29 @@ fbSends[1].props.onClick()
 await new Promise(resolve => setTimeout(resolve, 20))
 const fbHtml = fallbackRun.rerender()
 const fbPrompts = fallbackRun.getPrompts()
-if (fbPrompts.length !== 2 || fbPrompts[0].mode !== 'steer' || fbPrompts[1].mode !== 'queue') expect('failed steer must fall back to cancel + queue', false)
-if (fbPrompts[1].text !== 'FB-2') expect('fallback must send the selected row', false)
-if (!fbHtml.includes('input.steerFallback')) expect('fallback must say the previous turn was interrupted', false)
+expect('failed steer must fall back to cancel + queue', fbPrompts.length === 2 && fbPrompts[0].mode === 'steer' && fbPrompts[1].mode === 'queue')
+expect('fallback must send the selected row', fbPrompts[1].text === 'FB-2')
+expect('fallback must say the previous turn was interrupted', fbHtml.includes('input.steerFallback'))
 const fbRemaining = fallbackRun.getElements().filter(node => node.props && node.props.className === 'dsh-cli-queue-text').map(node => node.children[0])
-if (fbRemaining.join('|') !== 'FB-1') expect('fallback must leave the other rows queued', false)
+expect('fallback must leave the other rows queued', fbRemaining.join('|') === 'FB-1')
 
 // A three-entry queue is fully expandable and each row is actionable.
 const queueThree = build('log', { running: true })
 typeInto(queueThree, 'THREE-1')
 typeInto(queueThree, 'THREE-2')
 let threeHtml = typeInto(queueThree, 'THREE-3')
-if (!queuedBlock(threeHtml).includes('input.queued 3')) expect('three queued messages must show a 3-entry dock', false)
+expect('three queued messages must show a 3-entry dock', queuedBlock(threeHtml).includes('input.queued 3'))
 const threeToggle = queueButtons(queueThree, 'dsh-cli-queue-toggle')[0]
-if (threeToggle === undefined) {
-  expect('a three-entry queue must offer expand', false)
-} else {
+expect('a three-entry queue must offer expand', threeToggle !== undefined)
+if (threeToggle !== undefined) {
   threeToggle.props.onClick()
   threeHtml = queueThree.rerender()
-  if (queueItems(queueThree).length !== 3) expect('expanding a three-entry queue must render three rows', false)
+  expect('expanding a three-entry queue must render three rows', queueItems(queueThree).length === 3)
   for (const text of ['THREE-1', 'THREE-2', 'THREE-3']) {
-    if (!threeHtml.includes(text)) expect('the expanded three-entry queue must show every text', false)
+    expect('the expanded three-entry queue must show every text', threeHtml.includes(text))
   }
-  if (queueButtons(queueThree, 'dsh-cli-queue-send').length !== 3) expect('each queued row must expose a send button', false)
-  if (queueButtons(queueThree, 'dsh-cli-queue-delete').length !== 3) expect('each queued row must expose delete', false)
+  expect('each queued row must expose a send button', queueButtons(queueThree, 'dsh-cli-queue-send').length === 3)
+  expect('each queued row must expose delete', queueButtons(queueThree, 'dsh-cli-queue-delete').length === 3)
 }
 
 // H3 parity: a complete command name runs on the first Enter; a prefix, or a
@@ -704,16 +701,16 @@ prefixRun.getKeyHandlers()[0].props.onChange({ target: { value: '/res', style: {
 prefixRun.rerender()
 prefixRun.getKeyHandlers()[0].props.onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} })
 const prefixHtml = prefixRun.rerender()
-if (!prefixHtml.includes('value="/resume "')) expect('a command prefix must complete into the draft, not run', false)
-if (prefixHtml.includes('class="dsh-cli-pick"')) expect('a prefix must not run /resume', false)
+expect('a command prefix must complete into the draft, not run', prefixHtml.includes('value="/resume "'))
+expect('a prefix must not run /resume', !prefixHtml.includes('class="dsh-cli-pick"'))
 const movedRun = build('log')
 movedRun.getKeyHandlers()[0].props.onChange({ target: { value: '/resume', style: {}, scrollHeight: 20 } })
 movedRun.rerender()
 movedRun.getKeyHandlers()[0].props.onKeyDown({ key: 'ArrowDown', nativeEvent: {}, preventDefault() {} })
 movedRun.getKeyHandlers()[0].props.onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} })
 const movedHtml = movedRun.rerender()
-if (movedHtml.includes('class="dsh-cli-pick"')) expect('moving the palette highlight must not execute the command', false)
-if (!movedHtml.includes('value="/resume "')) expect('a moved highlight must complete the entry into the draft', false)
+expect('moving the palette highlight must not execute the command', !movedHtml.includes('class="dsh-cli-pick"'))
+expect('a moved highlight must complete the entry into the draft', movedHtml.includes('value="/resume "'))
 
 // H1: a session dropped on pane content must be delegated to the pane wrapper,
 // which splits once and knows the edge. The panel root used to split as well, so
@@ -722,9 +719,8 @@ const splitRun = build('log')
 splitRun.rerender()
 const paneNode = splitRun.getElements().find(node => node.type === 'div' && String(node.props.className || '') === 'dsh-cli-pane')
 const rootNode = splitRun.getElements().find(node => node.type === 'div' && String(node.props.className || '') === 'dsh-cli-root')
-if (paneNode === undefined || rootNode === undefined) {
-  expect('the split test needs one pane and one panel root', false)
-} else {
+expect('the split test needs one pane and one panel root', paneNode !== undefined && rootNode !== undefined)
+if (paneNode !== undefined && rootNode !== undefined) {
   const paneCount = html => (html.match(/class="dsh-cli-pane"/g) || []).length
   const drop = closest => ({
     defaultPrevented: false,
@@ -736,16 +732,12 @@ if (paneNode === undefined || rootNode === undefined) {
   const beforePanes = paneCount(splitRun.getHtml())
   rootNode.props.onDrop(drop(() => paneNode))
   splitRun.rerender()
-  if (paneCount(splitRun.getHtml()) !== beforePanes) {
-    expect('a drop on pane content must not split from the panel root as well', false)
-  }
+  expect('a drop on pane content must not split from the panel root as well', paneCount(splitRun.getHtml()) === beforePanes)
   rootNode.props.onDrop(drop(() => null))
   splitRun.rerender()
-  if (paneCount(splitRun.getHtml()) !== beforePanes + 1) {
-    expect('a drop outside a pane must still split exactly once', false)
-  }
+  expect('a drop outside a pane must still split exactly once', paneCount(splitRun.getHtml()) === beforePanes + 1)
   const copies = (splitRun.getHtml().match(/title="s1"/g) || []).length
-  if (copies !== 1) expect('the same session must not appear in two panes', false)
+  expect('the same session must not appear in two panes', copies === 1)
 }
 
 // H1c: two panes in row mode share the free space (no wrap, no -column) and keep
@@ -762,20 +754,18 @@ const rowRun = build('log', {
   stacked: false,
 })
 const rowHtml = rowRun.rerender()
-if (/class="dsh-cli-panes dsh-cli-panes-column"/.test(rowHtml)) expect('a row split must not carry the column class', false)
+expect('a row split must not carry the column class', !/class="dsh-cli-panes dsh-cli-panes-column"/.test(rowHtml))
 const rowPanes = rowRun.getElements().filter(node => node.type === 'div' && node.props.className === 'dsh-cli-pane')
-if (rowPanes.length !== 2) expect('the row split must render two panes', false)
-else {
+expect('the row split must render two panes', rowPanes.length === 2)
+if (rowPanes.length === 2) {
   const flexes = rowPanes.map(node => node.props.style && node.props.style.flex)
-  if (flexes[0] !== flexes[1]) expect('two panes must start with equal weights', false)
-  if (!String(flexes[0]).startsWith('0.5 ')) expect('two panes must share the free space 50/50', false)
+  expect('two panes must start with equal weights', flexes[0] === flexes[1])
+  expect('two panes must share the free space 50/50', String(flexes[0]).startsWith('0.5 '))
 }
 const firstPaneAt = rowHtml.indexOf('class="dsh-cli-pane"')
 const splitterAt = rowHtml.indexOf('class="dsh-cli-pane-splitter"')
 const secondPaneAt = rowHtml.indexOf('class="dsh-cli-pane"', firstPaneAt + 10)
-if (!(firstPaneAt >= 0 && splitterAt > firstPaneAt && secondPaneAt > splitterAt)) {
-  expect('the panes must render as [A][splitter][B]', false)
-}
+expect('the panes must render as [A][splitter][B]', firstPaneAt >= 0 && splitterAt > firstPaneAt && secondPaneAt > splitterAt)
 
 const dropOnPane = (built, id, side) => {
   const paneNode = built.getElements().find(node => node.type === 'div' && node.props.className === 'dsh-cli-pane')
@@ -797,19 +787,19 @@ const dropOnPane = (built, id, side) => {
 const rightRun = build('log', { tabs: ['s1', 's2'], extraSessions: ['s2'] })
 dropOnPane(rightRun, 's2', 'right')
 const rightHtml = rightRun.getHtml()
-if (/class="dsh-cli-panes dsh-cli-panes-column"/.test(rightHtml)) expect('a right-edge drop must stay side-by-side', false)
-if ((rightHtml.match(/class="dsh-cli-pane"/g) || []).length !== 2) expect('a right-edge drop must create one pane', false)
-if (!(rightHtml.indexOf('title="s1"') < rightHtml.indexOf('title="s2"'))) expect('a right-edge drop must append the new pane', false)
+expect('a right-edge drop must stay side-by-side', !/class="dsh-cli-panes dsh-cli-panes-column"/.test(rightHtml))
+expect('a right-edge drop must create one pane', (rightHtml.match(/class="dsh-cli-pane"/g) || []).length === 2)
+expect('a right-edge drop must append the new pane', (rightHtml.indexOf('title="s1"') < rightHtml.indexOf('title="s2"')))
 const rightPanes = rightRun.getElements().filter(node => node.type === 'div' && node.props.className === 'dsh-cli-pane')
-if (rightPanes.length === 2 && rightPanes[0].props.style.flex !== rightPanes[1].props.style.flex) {
-  expect('a split must reset weights to an even share', false)
+if (rightPanes.length === 2) {
+  expect('a split must reset weights to an even share', rightPanes[0].props.style.flex === rightPanes[1].props.style.flex)
 }
 
 const bottomRun = build('log', { tabs: ['s1', 's2'], extraSessions: ['s2'] })
 dropOnPane(bottomRun, 's2', 'bottom')
 const bottomHtml = bottomRun.getHtml()
-if (!/class="dsh-cli-panes dsh-cli-panes-column"/.test(bottomHtml)) expect('a bottom-edge drop must stack the panes', false)
-if ((bottomHtml.match(/class="dsh-cli-pane"/g) || []).length !== 2) expect('a bottom-edge drop must create one pane', false)
+expect('a bottom-edge drop must stack the panes', /class="dsh-cli-panes dsh-cli-panes-column"/.test(bottomHtml))
+expect('a bottom-edge drop must create one pane', (bottomHtml.match(/class="dsh-cli-pane"/g) || []).length === 2)
 
 // Split ratios survive a reload: the persisted weights drive the flex factors,
 // and a stale vector falls back to an even split instead of distorting the panes.
@@ -825,9 +815,9 @@ const seededRun = build('log', {
 })
 seededRun.rerender()
 const seededPanes = seededRun.getElements().filter(node => node.type === 'div' && node.props.className === 'dsh-cli-pane')
-if (seededPanes.length !== 2) expect('the seeded layout must restore two panes', false)
-else if (seededPanes[0].props.style.flex !== '0.55 1 0px' || seededPanes[1].props.style.flex !== '0.45 1 0px') {
-  expect('persisted split weights must drive the pane flex factors', false)
+expect('the seeded layout must restore two panes', seededPanes.length === 2)
+if (seededPanes.length === 2) {
+  expect('persisted split weights must drive the pane flex factors', seededPanes[0].props.style.flex === '0.55 1 0px' && seededPanes[1].props.style.flex === '0.45 1 0px')
 }
 const staleRun = build('log', {
   panes: [
@@ -841,8 +831,8 @@ const staleRun = build('log', {
 })
 staleRun.rerender()
 const stalePanes = staleRun.getElements().filter(node => node.type === 'div' && node.props.className === 'dsh-cli-pane')
-if (stalePanes.length === 2 && stalePanes[0].props.style.flex !== '0.5 1 0px') {
-  expect('a weight vector with the wrong length must fall back to equal shares', false)
+if (stalePanes.length === 2) {
+  expect('a weight vector with the wrong length must fall back to equal shares', stalePanes[0].props.style.flex === '0.5 1 0px')
 }
 
 // A queued message that is not sent must survive the turn boundary. The panel
@@ -858,24 +848,24 @@ const tdzOrder = (() => {
 })()
 
 // --- assertions -----------------------------------------------------------
-if (results.log.cards !== 0) expect('log must not render cards', false)
-if (results.cards.cards === 0) expect('cards mode must render cards', false)
-if (!results.cards.ansi) expect('cards mode must render a coloured span', false)
-if (results.cards.diffNums === 0) expect('diff numbers missing', false)
-if (results.log.rows === 0) expect('log rows missing', false)
-if (results.cards.iframe !== 1) expect('iframe card missing', false)
-if (results.cards.anchors === 0) expect('anchors missing', false)
-if (/undefined<\/span>/.test(fs.readFileSync('/tmp/dsh-cli-harness-cards.html', 'utf8'))) expect('literal undefined rendered', false)
+expect('log must not render cards', results.log.cards === 0)
+expect('cards mode must render cards', results.cards.cards !== 0)
+expect('cards mode must render a coloured span', results.cards.ansi)
+expect('diff numbers missing', results.cards.diffNums !== 0)
+expect('log rows missing', results.log.rows !== 0)
+expect('iframe card missing', results.cards.iframe === 1)
+expect('anchors missing', results.cards.anchors !== 0)
+expect('literal undefined rendered', !/undefined<\/span>/.test(fs.readFileSync('/tmp/dsh-cli-harness-cards.html', 'utf8')))
 
 // native mode (the default): a chat surface, not a terminal.
-if (results.native.userBubble === 0) expect('native must render one right-aligned user bubble', false)
-if (results.native.nativeCodeCopy === 0) expect('native code block must carry a copy button', false)
-if (results.native.table === 0) expect('native must render the markdown table as <table>', false)
-if (results.native.nativeTool === 0) expect('native must render tool calls as compact cards', false)
-if (results.native.terminalPrefix) expect('native must not render ⏺ / ⎿ terminal prefixes', false)
-if (results.native.details === 0) expect('native tool output must be a collapsible <details>', false)
-if (results.native.nativeThink === 0) expect('native must fold reasoning into <details>', false)
-if (results.native.iframe !== 1) expect('native keeps the html preview block', false)
+expect('native must render one right-aligned user bubble', results.native.userBubble !== 0)
+expect('native code block must carry a copy button', results.native.nativeCodeCopy !== 0)
+expect('native must render the markdown table as <table>', results.native.table !== 0)
+expect('native must render tool calls as compact cards', results.native.nativeTool !== 0)
+expect('native must not render ⏺ / ⎿ terminal prefixes', !results.native.terminalPrefix)
+expect('native tool output must be a collapsible <details>', results.native.details !== 0)
+expect('native must fold reasoning into <details>', results.native.nativeThink !== 0)
+expect('native keeps the html preview block', results.native.iframe === 1)
 
 // The same buildRows model feeds all three modes: every content token survives
 // the switch, and the user prompt appears exactly once per mode.
@@ -886,36 +876,36 @@ for (const mode of ['log', 'cards', 'native']) {
 }
 for (const token of PARITY) {
   for (const mode of ['log', 'cards', 'native']) {
-    if (!parityHtml[mode].includes(token)) expect(`native/log/cards parity: ${token} missing from ${mode}`, false)
+    expect(`native/log/cards parity: ${token} missing from ${mode}`, parityHtml[mode].includes(token))
   }
 }
 for (const mode of ['log', 'cards', 'native']) {
   const occurrences = parityHtml[mode].split('把报告整理成表格').length - 1
-  if (occurrences !== 1) expect(`user prompt must appear once in ${mode}`, false)
+  expect(`user prompt must appear once in ${mode}`, occurrences === 1)
 }
-if (!parityHtml.log.includes(`v${VERSION_MARKER}`)) expect('the HUD must always carry the build marker', false)
-if (parityHtml.log.includes('class="dsh-cli-bar"')) expect('the bar must stay hidden in panes, so the marker must not rely on it', false)
-if (!parityHtml.log.includes('❯ 把报告整理成表格')) expect('log keeps the ❯ prompt prefix', false)
-if (parityHtml.native.includes('❯ 把报告整理成表格')) expect('native drops the ❯ prompt prefix', false)
+expect('the HUD must always carry the build marker', parityHtml.log.includes(`v${VERSION_MARKER}`))
+expect('the bar must stay hidden in panes, so the marker must not rely on it', !parityHtml.log.includes('class="dsh-cli-bar"'))
+expect('log keeps the ❯ prompt prefix', parityHtml.log.includes('❯ 把报告整理成表格'))
+expect('native drops the ❯ prompt prefix', !parityHtml.native.includes('❯ 把报告整理成表格'))
 // Tool calls survive too: log folds them into one collapsed process group, the
 // other two modes render them as rows/cards.
-if (!parityHtml.log.includes('row.steps')) expect('log folds the tool burst into one group', false)
-if (!parityHtml.cards.includes('bash')) expect('cards must show the tool call', false)
-if (!parityHtml.native.includes('bash')) expect('native must show the tool call', false)
-if (!parityHtml.native.includes('/tmp/demo.ts')) expect('native edit card must name the file', false)
+expect('log folds the tool burst into one group', parityHtml.log.includes('row.steps'))
+expect('cards must show the tool call', parityHtml.cards.includes('bash'))
+expect('native must show the tool call', parityHtml.native.includes('bash'))
+expect('native edit card must name the file', parityHtml.native.includes('/tmp/demo.ts'))
 
 // Escape semantics: double Escape cancels only a running turn.
-if (results.native.cancelCalls !== 1) expect('double Escape must cancel a running turn exactly once', false)
-if (results.cards.cancelCalls !== 0) expect('double Escape must not cancel an idle session', false)
-if (results.log.cancelCalls !== 0) expect('double Escape must not cancel an idle session', false)
+expect('double Escape must cancel a running turn exactly once', results.native.cancelCalls === 1)
+expect('double Escape must not cancel an idle session', results.cards.cancelCalls === 0)
+expect('double Escape must not cancel an idle session', results.log.cancelCalls === 0)
 
 // Input interactions.
-if (!backslashBroken) expect('backslash + Enter must break the line, not send', false)
-if (!(sheetPrevented && sheetOpen && sheetClosed)) expect('? must open and close the shortcut sheet', false)
-if (!tdzOrder) expect('cleanText must be declared before the queue branch (TDZ)', false)
+expect('backslash + Enter must break the line, not send', backslashBroken)
+expect('? must open and close the shortcut sheet', (sheetPrevented && sheetOpen && sheetClosed))
+expect('cleanText must be declared before the queue branch (TDZ)', tdzOrder)
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)
 }
-console.log('render assertions: ok')
+console.log(`render assertions: ${assertions}`)

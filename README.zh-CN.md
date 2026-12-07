@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="release v1.0.0" src="https://img.shields.io/badge/release-v1.0.0-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="621 条测试断言" src="https://img.shields.io/badge/tests-621%20assertions-brightgreen?style=flat-square">
+  <img alt="661 条测试断言" src="https://img.shields.io/badge/tests-661%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH >= 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
 </p>
@@ -238,7 +238,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 | 指标 | 数值 | 出处 |
 | --- | --- | --- |
 | 版本 | 1.0.0（内部迭代 6.15.4） | 本次发布 |
-| 测试断言 | **621** —— core 87、registry 440、render 94 | `npm run check`；render 条数见 `test/render.mjs` |
+| 测试断言 | **661** —— core 87、registry 440、render 134 | `npm run check`；render 条数见 `test/render.mjs` |
 | Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | transcript 模式 | 3 —— native、cards、log | `MODES` |
@@ -258,7 +258,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 npm run check
 ```
 
-它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 621 条断言。
+它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 661 条断言。
 
 ## 社区
 
