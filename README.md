@@ -15,9 +15,11 @@
   <img alt="661 test assertions" src="https://img.shields.io/badge/tests-661%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH >= 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
+  <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
+  <img alt="GitHub issues" src="https://img.shields.io/github/issues/biedongbin/dsh-cli-panel?label=issues&style=flat-square">
 </p>
 
-> The badges are static and updated by hand with each release; the repository is public, so live star/fork counters are possible but not used.
+> The release / tests / license / platform / DSH badges are still static and updated by hand with each release; the stars and issues badges are live, served by shields.io in real time.
 
 ---
 

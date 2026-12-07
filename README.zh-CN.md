@@ -15,9 +15,11 @@
   <img alt="661 条测试断言" src="https://img.shields.io/badge/tests-661%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH >= 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
+  <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
+  <img alt="GitHub issues" src="https://img.shields.io/github/issues/biedongbin/dsh-cli-panel?label=issues&style=flat-square">
 </p>
 
-> 徽章是静态的，随每次发版手工更新；仓库已经公开，动态的 star／fork 计数可用但未采用。
+> release / tests / license / platform / DSH 这五枚徽章仍是静态的，随每次发版手工更新；stars 与 issues 两枚是动态的，由 shields.io 实时取数。
 
 ---
 
