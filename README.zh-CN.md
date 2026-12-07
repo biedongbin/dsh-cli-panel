@@ -249,7 +249,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 | 内置斜杠命令 | 24 | `COMMAND_SPECS` |
 | 浮层 | 10 | `OVERLAY_SPECS` |
 | 键盘绑定 | 18 | `KEY_SPECS` |
-| `client.js` | 7,126 行 | `wc -l` |
+| `client.js` | 7,142 行 | `wc -l` |
 | 翻译键 | 195 | `test/smoke.mjs` |
 
 以上数字为 v1.0.0 时的读数，手工更新；当前读数请跑 `npm run check`。
