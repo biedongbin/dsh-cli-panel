@@ -262,10 +262,10 @@ npm run check
 
 ## 社区
 
-- **Bug 与需求：** 开 issue，写清「做了什么 / 期望什么 / 实际什么」，附截图或 `/help` 的输出更好。仓库公开后 issue 链接才可用。
+- **Bug 与需求：** [开 issue](https://github.com/biedongbin/dsh-cli-panel/issues)，写清「做了什么 / 期望什么 / 实际什么」，附截图或 `/help` 的输出更好。
 - **贡献：** fork → 改 → `npm run check` 必须全绿 → 提 PR。一个 PR 一件事；不要整体重排 `client.js`。
 - **行为准则：** 保持体面——默认对方出于善意，批评代码，不批评人。
-- **讨论：** 开放式问题走 GitHub Discussions（随公开发布一起开启）；在那之前 issue 就是合适的地方。
+- **讨论：** 开放式问题与上手求助走 [GitHub Discussions](https://github.com/biedongbin/dsh-cli-panel/discussions)。
 
 ## 许可证
 

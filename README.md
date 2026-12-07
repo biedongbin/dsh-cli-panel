@@ -262,10 +262,10 @@ It parses both halves, loads the client module under a stub loader, runs both `a
 
 ## Community
 
-- **Bugs and feature requests:** open an issue with what you did, what you expected and what happened; a screenshot or the `/help` output helps. Issue links resolve once the repository is public.
+- **Bugs and feature requests:** [open an issue](https://github.com/biedongbin/dsh-cli-panel/issues) with what you did, what you expected and what happened; a screenshot or the `/help` output helps.
 - **Contributing:** fork → make the change → `npm run check` must be green → open a pull request. One logical change per PR; do not reformat `client.js` wholesale.
 - **Code of conduct:** be decent — assume good intent, critique the code, not the person.
-- **Discussion:** use GitHub Discussions for open-ended questions once it is enabled with the public release; until then an issue is the right place.
+- **Discussion:** open-ended questions and setup help go to [GitHub Discussions](https://github.com/biedongbin/dsh-cli-panel/discussions).
 
 ## License
 

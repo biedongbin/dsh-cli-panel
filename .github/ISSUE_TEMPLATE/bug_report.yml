@@ -1,0 +1,78 @@
+name: Bug report
+description: Run `npm run check` first, and never paste a token or API key.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing, run `npm run check` in the repository root and paste the result below if it fails.
+
+        Do **not** paste API keys, access tokens, cookies or any other secret. Redact them from screenshots and logs as well.
+
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH version
+      description: The DeepSeek Harness build the panel runs on. The supported range is declared in `engines`.
+      placeholder: "0.2.2-rc.5"
+    validations:
+      required: true
+
+  - type: input
+    id: panel-version
+    attributes:
+      label: Plugin version
+      description: Shown in the panel status line, or in the `version` field of `package.json`.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: macos-version
+    attributes:
+      label: macOS version
+      description: Apple menu → About This Mac.
+      placeholder: "15.3 (24D60)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, in order. A short, deterministic sequence is better than a long one.
+      placeholder: |
+        1. Open the panel
+        2. ...
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead. Include the exact error text if there is one.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: /status output or screenshot
+      description: Output of the `/status` command (redact secrets), or a screenshot of the panel.
+      placeholder: |
+        Paste /status output here, or drag a screenshot into this field.
+    validations:
+      required: false

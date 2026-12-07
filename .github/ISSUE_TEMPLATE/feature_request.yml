@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest a change, after checking the "Compatibility and limits" table in the README.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Some Claude Code behaviours cannot be offered here because the DSH host exposes no channel for them. The **Compatibility and limits** table in the README lists the known ones; check it before filing.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the situation or friction, not the implementation.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Suggested approach
+      description: How you would like it to work. Key bindings, command names and mockups are welcome.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: host-limits
+    attributes:
+      label: Is this limited by the host?
+      description: Check the "Compatibility and limits" table in the README. If the capability needs something the DSH host does not expose, say so here.
+      placeholder: |
+        Not in the limits table as far as I can tell.
+    validations:
+      required: true
