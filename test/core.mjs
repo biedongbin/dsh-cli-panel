@@ -67,9 +67,9 @@ const translate = (key, params) => {
 equal('core export surface', Object.keys(CORE).sort(), [
   'asText', 'describeEnd', 'clip', 'previewArguments', 'editSummaryOf', 'rowsOfEntry',
   'buildRows', 'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
-  'inlineNodes', 'linkify', 'markdownBlocks',
+  'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
 ].sort())
-check('countLines is exposed without changing the frozen 15-key surface', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 15)
+check('countLines is exposed as a normal 16th function', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 16)
 check('client.js has a guarded loader', SRC.includes("if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoader__.load({"))
 check('client.js publishes the core on globalThis', SRC.includes('globalThis.__DSH_CLI_CORE__ = CORE'))
 check('client.js has a CommonJS export', SRC.includes('module.exports = CORE'))

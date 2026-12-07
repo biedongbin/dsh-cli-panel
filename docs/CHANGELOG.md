@@ -11,7 +11,7 @@
 - `package.json` 版本 6.15.4 → 1.0.0。
 - `engines.dsh` 从 `>=0.2.1-rc.2 <0.3.0` 改为 `>=0.2.2-rc.5 <0.3.0`。
 - 许可证 MIT（仓库根目录 `LICENSE`）。
-- 本版本的验收读数：`npm run check` 全绿 —— core **87** / registry **440** / render **134**，合计 **661** 条断言。
+- 本版本的验收读数：`npm run check` 全绿 —— core **96** / registry **440** / render **134**，合计 **670** 条断言。
 
 ## v6.15.4
 

@@ -687,11 +687,8 @@ const CORE = (() => {
     inlineNodes,
     linkify,
     markdownBlocks,
+    countLines,
   }
-  // `countLines` is newer than the frozen 15-function surface that
-  // test/registry.mjs pins; keep `Object.keys(CORE)` unchanged, but expose the
-  // helper (and its `module.exports` mirror) for the preview footer and tests.
-  Object.defineProperty(api, 'countLines', { value: countLines, enumerable: false })
   return api
 })()
 

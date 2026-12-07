@@ -52,7 +52,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 | `index.js` | Host 半边：命令探测、5 条路由、`/file` 白名单 |
 | `search.js` | Host 跨会话搜索（frame-aware zstd、每文件 8MB 上限） |
 | `locale/{en,zh}.json` | Plugin Manager 显示元数据（195 个翻译键，需与 `client.js` 同步） |
-| `test/` | `smoke` `host-smoke` `core`（87）`registry`（440）`render`（134 断言） |
+| `test/` | `smoke` `host-smoke` `core`（96）`registry`（440）`render`（134 断言） |
 | `scripts/audit.sh` | 起隔离实例（`scripts/audit.sh 52050`），不动用户 profile |
 
 ## Checks
