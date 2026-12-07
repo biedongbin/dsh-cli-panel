@@ -1,0 +1,605 @@
+## 1.0.0 · 对外首个版本（2026-12-07）
+
+### 版本口径
+
+- 6.x 是内部迭代号，共 265 个；不是 265 次对外发布。1.0.0 是对外基线。
+- 内部历史单独归档，公开仓库从这个版本开始。
+- 1.0.0 的代码等于内部 6.15.4，没有功能变更；改动明细见下方 `v6.15.4` 一节。
+
+### 元数据
+
+- `package.json` 版本 6.15.4 → 1.0.0。
+- `engines.dsh` 从 `>=0.2.1-rc.2 <0.3.0` 改为 `>=0.2.2-rc.5 <0.3.0`。
+- 许可证 MIT（仓库根目录 `LICENSE`）。
+
+## v6.15.4
+
+### 切换模式保持滚动位置
+
+- `.dsh-cli-flow` 的 `useScrollToBottom` 增加 `snapshot()`（top/height/client/pinned）；模式、focus、折叠态变化时读取快照：贴底（`scrollHeight - top - client <= 24`）→ rAF 设 `scrollTop=scrollHeight`；非贴底→按 `top/(height-client)` 比例恢复。
+- 纯函数 `restoredScrollTop(snapshot, height, client)`；每个面板独立。
+- 真机：底部切卡片 26422+782≈27204；中间 13211/26422=50% → 9560/19119=50%。
+
+### 历史浮层不闪
+
+- `remoteHits` 在 term 变化时不再清空；新结果一次 setState 合并；`remoteLoading` 期间本地列表下显示 `正在搜索其他会话…`。
+- 历史 input 不再每次输入 `setCursor(0)`；只在列表变短越界时夹到有效范围；远端到达用选中文本锚点保持选中。
+- 真机：2 条本地 → 43 条远端，只有一次 2→43 跳变；选中 `FLICKER-LOCAL-TWO` 全程不动；searching 行在结果到达后消失。
+
+### 图片/长文本占位符
+
+- 图片 token 改为稳定 `[img#<id>]`，粘贴时按 `selectionStart/End` 插入（替换选区），并恢复光标到 token 后；长文本 `[pasted #<id>]` 同样按光标插入。
+- 草稿变化解析 token：未被引用的图片从 chips/`pastes` 移除；`[pasted #id]` 删除即丢弃对应长文本。
+- 发送只取 `referencedImages(pastes, rawDraft)`；token 与图片数量不一致以 token 为准。
+- 真机：`hello world` 光标 5 粘贴图片 → `hello[img#…] world`，chip 1；删 token → chip 0。
+
+### 流式 reasoning 合并（urgent）
+
+- `buildRows` 在数据层合并相邻、同 turn/step 的 reason 行：full 换行拼接、chars 累加、保留首锚点/时间；durable 正式块替换 transient 块，避免双份；output 同 turn/step/tool id 也合并。
+- native 真机：37 个「思考中…」碎片 → **1 个** `● 思考中… · 525 字`；结束后 1 个 `思考 · 569 字`。三种模式共享 buildRows（log 仍不折叠）。
+
+### 首屏分批
+
+- Transcript 初始只渲染最后 80 行，`requestIdleCallback`（fallback setTimeout）每次补 120 行；按 session 重置。
+- 大型 126 行 native 会话：改前 194ms / 0 long task / 3684 节点；改后 193ms / 0 long task / 3678 节点（本会话不足 600 行，主要收益在更大会话）。
+
+### 测试
+
+- registry 434 → **440**：滚动恢复纯函数、image/paste token 解析与引用过滤、remote 不空帧、初始分批。
+- `npm run check` 0；core 87 / registry 440 / render ok；翻译键 **195**。
+- 版本 6.15.4。
+
+## v6.15.3
+
+### 流式折叠
+
+- transient `reasoning/thinking` chunk 生成 `tone:'reason', streaming:true` 的 `<details>`，默认关闭；标题 `● 思考中… · N 字`（脉动点），durable 后变 `思考 · N 字`。正文仍在 details 内，默认不展开。
+- 工具输出：工具卡里的 output 和单独 `tone:'output'` 行都改为默认关闭 `<details>`；流式摘要 `输出中… N 行`，完成后 `输出 · N 行`。工具调用行保留。
+- 手动展开状态写 `expanded` map（key 为 turn/index），流式更新不自动关闭。
+- native 默认；log 保留纯终端不折叠。
+- 真机流式：思考 details `open=false`，标题 `● 思考中… · N 字`；完成后 `思考 · N 字`。
+
+### 活动行
+
+- 新增 `<ActivityLine running steps lastEventAt>`，只有该组件每秒 `setInterval`，父面板不因秒表重渲染。
+- `running` 时输入框上方显示 `● 工作中 · Ns · 步骤 N/99`；最近事件 >15s 变 `● 等待响应 · Ns` 并加 warn 色；回合结束立即消失。
+- 真机：1s→3s 计时递增；19s 显示等待响应/warn；结束 `exists=0`。
+
+### native 布局
+
+- `.dsh-cli-native-think`, `.dsh-cli-native-tool-result`, `.dsh-cli-native-output` 明确 `display:block; width:100%`，summary 独占一行；正文/pre 宽度 100%。
+- 真机同容器（flow 宽 1138）：
+  - block（修复后）：details 1118 / body 1118 / summary 1118
+  - 人为 flex（复现 bug）：details 1118 / body 760 / summary 79
+  - 恢复 block：1118/1118。
+
+### 模式存储统一
+
+- CliPanel 不再读旧全局 `dsh-cli.mode`；初始用 `modes[sessionId] ?? ` 旧键（迁移一次）` ?? DEFAULT_MODE`。
+- `setMode` 写 `dsh-cli.modes` 映射（key=sessionId）并通知 `MODE_LISTENERS`；CliMulti 与视图共用 `loadModes`，父层合并 store 避免初始 `{}` 覆盖子面板迁移。
+- 迁移：仅当该会话无记录且旧键存在时写一次，然后删旧键；有记录时不覆盖；新会话默认 native。
+- 真机：新会话 native；切卡片→对话→CLI 仍卡片；切 native 后刷新仍 native；`modes` 为 `{sid:"cards"|"native"}`，旧键不存在；旧键 cards 迁移到当前会话后 active=卡片，旧键删除。
+
+### 测试
+
+- registry 425 → **434**：per-session mode save、legacy consume、store 通知/merge、streaming reason/output default closed、ActivityLine 文案、native block。
+- `npm run check` 0；core 87 / registry 434 / render ok；翻译键 **194**。
+- 版本 6.15.3。
+
+## v6.15.2
+
+### Ctrl+R 历史浮层布局
+
+- 外层 `.dsh-cli-overlay` 改为 `display:flex; flex-direction:column; max-height:48vh; overflow:hidden`；内容不再撑出外层滚动条。
+- `.dsh-cli-hist` 加 `flex:1 1 auto; min-height:0; max-height:min(46vh,420px); overflow:hidden`；`left` 变成唯一滚动容器（`overflow-y:auto; overflow-x:hidden; min-height:0; padding-right:4px`）；`.dsh-cli-hist .dsh-cli-matches` 取消自身滚动（`max-height:none; overflow:visible`）。
+- 预览列固定 `flex:0 0 42%; max-width:42%; max-height:100%; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word`，不再横向溢出。
+- 历史行改为 `time` + `.dsh-cli-hist-text` 的 flex 布局，时间 `flex:none`，正文单行省略；`其他会话 N` 前后留 4px；active 行沿用灰底+左侧 2px brand 边。
+- 浮层宽度用 **ResizeObserver 量 `.dsh-cli-hist` 自身**（不用 window.innerWidth）；`<640px` 时不渲染预览列，列表占满。
+- 真机：
+  - 宽侧边栏：overlay `scrollHeight=448 / clientHeight=448`，left `1076/410`，preview `scrollWidth=480 / clientWidth=480`，可见滚动容器仅 `.dsh-cli-hist-left`。
+  - 窄视图 600px：overlay `448/448`，left `573` 宽且 `1054/410`，preview 不渲染。
+  - 49 条历史可滚到底（`scrollTop=666`），↓ 选中下一行，Enter 回填 `CLI view screenshot` 并关闭。
+
+### 测试
+
+- registry 420 → **425**：外层不滚、left 唯一滚动、preview 宽度约束、<640 ResizeObserver、行单行省略。
+- `npm run check` 0；core 87 / registry 425 / render ok；翻译键 191。
+- 版本 6.15.2。
+
+## v6.15.1
+
+### 滚到底部按钮
+
+- 每个 `CliPanel` 的 transcript 包一层 `.dsh-cli-flow-wrap`，右下角浮动 `.dsh-cli-scroll-bottom`（right 14 / bottom 12 / z-index 5、浅色底+边框+圆角+阴影、11.5px）。
+- 显示条件为 `scrollTop + clientHeight < scrollHeight - 24`；到底部隐藏。滚动监听挂在 `.dsh-cli-flow` 及其祖先上，`requestAnimationFrame` 节流；滚动过程只处理一帧一次测量。
+- 用户离开底部期间 transcript 的 `rows.length` 或最后一行文本长度变化时，按钮文案变 `↓ 新消息`（有增量时带数字）；回到底部清零。
+- 点按钮调用 `scrollTo({ top: scrollHeight, behavior: 'smooth' })`。每个窗格/视图各自一个 wrapper、各自状态，不共用。
+- 真机：19,901px 长转录滚到顶 → 按钮出现；点击 3s 内回到底部、按钮消失；在顶部发 `SCROLL-NEW-X` → 按钮变 `↓ 新消息` 且 `scrollTop` 仍为 0；两窗格各自独立（先滚 A 顶部只有 A 有按钮，再滚 B 顶部两个都有，点 A 只隐藏 A）。
+
+### 多行输入 ↑/↓ 光标规矩
+
+- `historyWalk.when` 不再只看 overlay：`ArrowUp` 要求无选区且 `selectionStart === 0`；`ArrowDown` 要求无选区且 `selectionEnd === value.length`；其余情况返回 false，不 `preventDefault`，原生移动光标。
+- 召回后把光标放到对应边界（↑ 到 0，↓ 到末尾），下一次 ↑/↓ 仍能继续走历史；单行开头 ↑ 照旧召回。
+- registry 断言：第二行光标 ↑ false、offset 0 ↑ true、末尾 ↓ true、有选区 false。
+
+### 快捷键兜底
+
+- **H1**：对话内视图的 intent effect 不再 `if (fixedSessionId !== null) return`；自己的 `history`/`model` intent 照常打开 overlay，多面板仍受 `intent.panel`/focus 判定约束。
+- **H2**：模块级记录最近 keydown 组合；window keyup capture 对 `Ctrl/Cmd+R`、`Alt+P` 在 600ms 内没有观察到 keydown 时，按当前焦点 surface 走同一 `dispatchKeys` 路径并 `preventDefault`。若 keydown 正常到达则不触发，避免双开。
+- `/status`「按键诊断」新增 `keyup 兜底触发: N 次`。
+- 真机：在 window capture 最前注册 `stopImmediatePropagation` 吞掉 keydown 后，CLI 输入框内 Ctrl+R 仍打开历史，`/status` 显示 `keyup 兜底触发 1`；正常环境 Ctrl+R/Alt+P 各只开一次，Esc 后不重开，兜底计数 0。
+
+### 命令面板选中态 / 空分组
+
+- `.dsh-cli-match-active` 改为 `button.dsh-cli-match-active`，带 `--dcli-surface-2` 背景、左侧 2px brand 边框、4px 圆角、内描边；hover 改为浅背景。历史/模型/rewind/todos/commands/keys 共用这个类。
+- 命令面板按统一索引渲染 commands/host/skills，三组都能显示 active；过滤词变化时 `cursor` 夹回 0；↑/↓ 仍不越界。
+- 只有该组过滤后非空才渲染「宿主命令」「技能」标题；空组整组跳过。
+- 真机 `/r`：第一项 `/rename` 明显灰底+左边框；↓ 到 `/resume`、↑ 回 `/rename`，不越界；空分组标题不出现。
+
+### 测试
+
+- registry 411 → **420**：滚动按钮阈值、↑/↓ 光标三种边界、选区拒绝、keyup 兜底/窗口监听、视图 intent 不早退、命令 active 背景/空组/cursor 归零。
+- render 仍 ok；`npm run check` 0；core 87 / registry 420；翻译键 **191**。
+- 版本 6.15.1。
+
+## v6.15.0
+
+这一轮重做队列交互：回合运行中只在本地排队，回合结束一次性合并发出；每条可立即发送/删除；并一次性清掉旧版草稿/队列存储。
+
+### 本地排队 + 合并发送
+
+- 回合运行中（`face.getSnapshot().running === true`）提交 → 只写入本地队列，**不调用 `face.prompt`**；坞显示 `排队中 N`，transcript 不出现这些 user 气泡。
+- 回合结束（`running` true→false）→ 将剩余队列按顺序以 **`\n\n`** 连接成一条 prompt 发出，成功后清空队列；失败保留队列并显示宿主错误原文。
+- 空闲提交仍直接走 `face.prompt(parts, 'queue')`，不进队列。
+- 队列按会话持久化 `dsh-cli.queue.<sid>`；宿主 `inbox`/`pendingSubmissions` 不再驱动本地队列，只作为额外提示行 `宿主队列 N`（其他入口排的）。
+
+### 每条立即发送 / 删除
+
+- 运行中点某行「立即发送」：先 `face.prompt([{type:'text',text}], 'steer')`，成功 notice「已插送到当前回合」，只移除该行，其余顺序不变。
+- `steer` 返回 `ok === false` 时：`await face.cancel()` 后 `face.prompt(parts, 'queue')`，notice「已中断当前回合，并发出这条」；两条都失败时把该行放回队列首位并显示错误。
+- 空闲点某行：直接 `face.prompt(parts, 'queue')`。
+- 每行右侧 `×` 只删本地队列并立即持久化；删空坞消失。
+- 全仓库不再出现 `'interrupt'` 提交 kind。宿主 `session/updateQueue` 经 asar 确认只有 `edit` / `remove` / `steer` 三种 action，没有 reorder 或“单条立即发”接口，所以按本地队列实现。
+
+### 存储迁移
+
+- `dsh-cli.storage.version` 首次 <2（或缺失）时：删除所有 `dsh-cli.draft.*`、`dsh-cli.queue.*`，清空 `DRAFTS`，写入 `2`；解决旧版本残留在重启后第一次切进 CLI 时冒出的草稿。
+- 真机：写入 version=1 + 旧 draft/queue 键，刷新后 version=2、两类键均无。
+
+### 真机读数
+
+1. 长任务中连发 `MERGE-1/2/3`：坞 3 条，transcript 只有长任务用户消息；回合结束后出现**一条** user 消息 `MERGE-1\n\nMERGE-2\n\nMERGE-3`，队列清空、`dsh-cli.queue.<sid>` 为 null。
+2. 长任务中点第 2 条「立即发送」：`已插送到当前回合`，坞剩 `STEER-A / STEER-C`，顺序不变。
+3. 第 3 条 `×`：立即变 2 条；刷新后仍为 `DEL-A / DEL-B`，持久化正确。
+4. 旧键迁移：version 1 + 旧 draft/queue → 刷新后 version 2、键全无、输入框空。
+
+### 测试
+
+- registry 406 → **411**：本地排队不发 prompt、turn end 合并（一条/换行顺序）、逐行 steer（含 fallback cancel+queue）、逐行删除、storage migration、no `interrupt`。
+- render：3 条本地队列不触发 prompt，turn end 合并 `\n\n`，逐行 steer 只发选中项、其余顺序保持，逐行删除，fallback 的 notice/剩余队列。
+- `npm run check` 0；core 87 / registry 411 / render ok；翻译键 189。
+
+## v6.14.4
+
+这一轮只做三个确定性修复和可拿事实的 `/status` 诊断，不碰 6.15.0 的队列重做。
+
+### 视图右上角模式
+
+- 对话内 CLI 视图不再把模式放到底部 HUD，改为内容区右上角浮层 `.dsh-cli-view-mode`（`position:absolute; top:8px; right:10px; z-index:4`），复用同一个三段式 `ModeSwitcher`，浅色底 + 边框 + 阴影；HUD 只保留状态与版本。
+- 真机：视图 `.dsh-cli-view-mode` 1 个、`.dsh-cli-hud-mode` 0 个、`.dsh-cli-bar` 0 个；浮层在 root 内（root right=1433，浮层 right=1423），三个按钮 rect 全在浮层内。
+
+### 跨面板草稿广播
+
+- 新增 `DRAFT_CONTROLLERS`（所有挂载的 controller）与 `LAST_SUBMITTED`（每会话最近一次提交文本）；`clearDraftForSession(sid, raw)` 遍历同会话 controller 逐个 `clearLocal()`，删除所有 `panel:sid` 的 `DRAFTS`，并清掉该会话的 session 键与所有 `#<pane>` 键。
+- submit 在“缺 paste”检查之后显式广播；hydration 时若 localStorage 文本等于 `LAST_SUBMITTED[sid]` 直接丢弃（兜底旧副本）。
+- 真机两窗格同会话：A 输入 `DRAFT-FROM-A`、B 输入 `DRAFT-FROM-B` → A 提交后两个输入框都为空，`dsh-cli.draft.*` 键为空；刷新后仍为空。
+
+### /status 诊断
+
+- 「快捷键注册」：逐条列 `HISTORY_SHORTCUT` / `MODEL_SHORTCUT` 的 `ok` / `rejected: <message>` / `skipped: 没有 shortcuts 服务`，并显示 `panelMounted`、`activePanelId`、`PANEL_STACK`。
+- 「按键诊断」：安装一次 window capture 阶段的 `keydown` 记录器（在 `dispatchKeys` 之前、无条件记录），环形保存最近 20 次，含 `code/key`、修饰键、`target`/`activeElement` 的 tag+class、`handled`、panel id、时间；并显示 `window 监听已安装`、本面板 id、sole/active。用 `<pre class="dsh-cli-status-pre">` 展示。
+- 守卫放宽：`isVisibleEditable()` 认为「不可见（`offsetParent === null` 或宽高为 0）或位于 `.dsh-cli-hide-composer`」的可编辑元素不算外部输入；`ownsWindow` 同时检查 `event.target` 与 `document.activeElement`，shortcut `resolve` 同规则。真机把宿主 composer 设为 `display:none` 并 focus 后合成 Ctrl+R，历史浮层打开，`/status` 记录 `handled=true`。
+
+### 测试
+
+- registry 400 → **406**：`clearDraftForSession`/`DRAFT_CONTROLLERS`/`LAST_SUBMITTED`、`isVisibleEditable` 的隐藏 composer 用例、视图右上角浮层、`/status` 诊断节/pre。
+- render：`/status` 从 5 节到 **7 节**，断言中文诊断标题和 `dsh-cli-status-pre`；`STATUS_SHOTS=1` 可生成正常/失败两份诊断 HTML。
+- `npm run check` 0；版本 6.14.4。
+
+## v6.14.3
+
+这一轮把三件事一起收掉：对话内视图顶部 bar 不再出现、模式切换改为三段式、输入框本地化以避开大会话重渲染；同时把排队消息改成宿主队列（`inbox` 投影优先、`pendingSubmissions` 兜底）驱动并修复“提交后草稿被水合回来”。
+
+### 视图 bar / 三段式模式
+
+- `PaneBar` 在 `fixedSessionId !== null`（对话内 CLI 视图）时也不渲染，和 `hideTabs` 同等待遇；视图里由宿主的会话标题负责标题，不再重复一行标题/模型/路径。
+- `ModeSwitcher` 从“点一下循环”的单个按钮改成 `原生 | 卡片 | 日志` 三个并排按钮：当前项 `aria-pressed="true"`，背景 `--dcli-surface-2` + 1px 边框，非当前项透明；`flex-wrap` 不换行，窄窗格允许横向滚动/省略。
+- 三处共用：窗格头（分屏）、对话内视图 HUD 右侧（版本号左边）、侧边栏主面板 bar。主面板 bar 保持单行、gap 6px、路径 `min-width:0` + 省略号，版本与模式之间留 4px。
+- 视图截图：改前 `/tmp/r7-before-view.png`（bar 存在，`v6.14.1 internal 原生 /Users/…`），改后 `/tmp/r7-after-view.png`（bar 消失，HUD 右下 `原生 卡片 日志`，当前项唯一 active）。
+
+### 输入性能
+
+- 输入值下沉到 `InputBar`：`InputBar` 内部 `useState`，父级通过 `draft` controller 的 `get/set/input/clear/attach/focus/flush` 读写；打字期间父 `CliPanel` 不重渲染。
+- `Transcript` 改为 `React.memo(TranscriptView)`；父级把 `allRows`、`displayRows`、`segments` 都 `useMemo` 化，`expanded`/`groups`/handlers/refs 在打字期间保持引用不变。
+- `useHud` 依赖保持 `[entries, summary, t, sessionId, modelLabel]`，不含 draft；`onKeyDown` 挪到 `InputBar` 内部，通过稳定的 `keyCtxRef` 分发。
+- 草稿持久化 debounce **300ms**；内存 `DRAFTS` 立即更新，只有值真的变化才写两个 localStorage 键。`draft === ''` 时 `removeItem` 两个键并删 `DRAFTS`；`submit()` 成功后显式 `clearDraft()`，不再等 effect。
+
+量测（1440×900，大会话：3,579 节点、19,901px 滚动高度、约 600 行 native）：
+
+| 指标 | 改前 | 改后 |
+|---|---:|---:|
+| 连续输入 20 个 ASCII 单键延迟 | avg **3.75ms**，max **14ms** | avg **2.95ms**，max **12ms** |
+| 20 键期间 `CliPanel` 渲染次数 | **20** | **0** |
+| 中文 `insertText('你好世界')` | 4ms / 1 次渲染 | 3ms / 0 次渲染 |
+| `document.querySelectorAll('*').length` | 3,579 | 3,586（多出的 7 个是三段式按钮） |
+
+计数器是临时插入的 `window.__renders`，量完已从最终代码删除；渲染台用 fake host 验证 `InputBar` 本地状态、Transcript memo 和 debounce 源码。
+
+### 排队消息 / 草稿
+
+- 队列条数读宿主队列：`face.getSnapshot().pendingSubmissions` 是“已接受但尚未落进 durable inbox”的 echo，真正排队项在 `inbox` 投影的 `next-turn`/`next-step`；`useSessionBinding` 优先读 inbox（为空时回退 pendingSubmissions），700ms 轮询兜底，映射成本地显示项（文本/时间），并保留 `dsh-cli.queue.<sid>` 持久化。
+- 队列坞默认 `排队中 N: <第一条…>`；N>1 时「展开/收起」；展开后逐条列出序号 + 单行省略文本 + 相对时间，第一条「立即发送」，其余置灰并 title `需等前一条发出`。展开状态只在本组件，不持久化。
+- 草稿 `draft === ''` 删除两个键与 `DRAFTS`；提交成功显式清理。真机验证：输入 `DRAFT-LEAK-TEST` → Enter → 输入框为空、`dsh-cli.draft.*` 键为空；刷新页面再开 CLI，输入框仍为空。
+- 真机队列 3 条：sleep 6 回合中连发 Q1/Q2/Q3，坞显示 `排队中 3`，展开为 3 行（Q1/Q2/Q3、相对时间、首条可发其余 disabled）；切到另一会话再切回条数仍为 3，`dsh-cli.queue.<sid>` 保存 3 项；回合结束/宿主清空后坞消失、键删除。
+
+### 测试
+
+- `test/registry.mjs` 388 → **400**：InputBar 内部值/attach、300ms debounce、草稿 removeItem、submit 显式清理、host pending 数组 / inbox 投影、队列持久化/展开、三段式 `aria-pressed`、视图 bar 隐藏/HUD 模式。
+- `test/render.mjs` 增加：两/三条队列展开后逐条渲染、禁用非首条「立即发送」、提交后清空 textarea 并删草稿键；fake host 的 prompt 现在维护 `pendingSubmissions`，pushEntry 会按 FIFO 缩短。
+- `npm run check` 0：core 87 / registry 400 / render ok；版本 6.14.3。
+
+## v6.14.1
+
+修复线上事故：面板打开后只要焦点不在 CLI 输入框，`Ctrl+R` / `Opt+P` 全部无反应，且多窗格时 `Ctrl+T/G/O/L` 会在每个窗格同时执行。
+
+### 根因
+
+`KEY_SPECS` 的 `history` / `model` 只有 `surface: ['textarea']`，窗口分发器跳过它们；宿主 `shortcuts.register` 的 `resolve()` 又在 `activePanelId === 0` 时把 `0` 作为 `intent.panel` 发出去，面板的 intent effect 用 `typeof intent.panel === 'number' && intent.panel !== 自己` 直接 return，键被静默吞掉。`Ctrl+T/G/O/L` 虽然同时有 `window`，但 window 分支没有“归属判断”，每个挂载面板都处理同一个事件。
+
+### 改法
+
+- `history` / `model`：`surface: ['textarea', 'window']`。textarea 仍由本地处理；window 分支先排除本面板的主输入框（避免双触发），再走 `ownsWindow`。
+- 新增 `ownsWindow(ctx, event)`：
+  - `event.target.closest('.dsh-cli-root[data-panel-id]')` 命中时，只有 `dataset.panelId === ctx.panelId` 才拥有；
+  - 目标不是面板根、且是 `INPUT/TEXTAREA/contentEditable` → false（不抢宿主输入框）；
+  - 否则由最近活动面板拥有；`ctx.sole()` 让“只有一个面板挂载”时恒为 true。
+- 所有 window surface 的 spec（`pickingEscape`、`overlayEscapeWindow`、`history`、`model`、`turns`、`todos`、`expand`、`clearView`、`queueNow`）都补了这条归属判断；textarea 分支保持原行为。
+- 面板挂载即激活：`useEffect(..., [])` 调 `activatePanel(panelId)`，卸载 `deactivatePanel`；`keyCtx` 增加 `sole: () => panelMounted <= 1`。
+- 宿主 `shortcuts.register` 的 `resolve()`：焦点在宿主可编辑元素且不在 CLI 根内时直接 `{status:'pass'}`；`activePanelId === 0` 且只有一个面板时取 `PANEL_STACK[0]` / `PANEL_SINKS` 的唯一 id；仍拿不到就 `{status:'pass'}`，不再发 `panel: 0`。
+
+### 验证
+
+- registry 357→**388** 条：`ownsWindow` 的 own/foreign/editable/page/active/sole 六种输入、`history`/`model` 的 window surface 与 when、`Ctrl+T`/`Ctrl+Enter`/`Escape` 的 when、所有 window spec 都调用 `ownsWindow`、mount activate、resolve 唯一面板兜底。
+- `npm run check` 0：core 87 / registry 388 / render 94。
+- 真机（1440×900，隔离实例）：焦点在输入框时 Ctrl+R 标题 `反向搜索历史 · Ctrl+R · 33`、Opt+P 标题 `模型 · ⌥P`，均只有 1 个 overlay；焦点移到页面（activeElement=BODY）后 Ctrl+R 仍 1 个 history、Opt+P 仍 1 个模型；焦点放在页面外新建的 `<input>` 上时两个键都不打开（hist 0、overlay 0）。
+- 两窗格：焦点在 pane1 输入框按 Ctrl+T → 只有 pane1 打开待办；pane2 输入框 → 只有 pane2；焦点在页面上时，最近活动的 pane2 打开、pane1 不打开；换成 pane1 活动则只有 pane1。
+- 回归：Esc 双击清草稿、`\`+Enter、`?`、Ctrl+S 暂存/恢复、Ctrl+L 清屏、Ctrl+O、Ctrl+Enter 全过；0 pageerror。
+
+## v6.14.0
+
+这一轮只收拾 Host 半边：`index.js` 的 5 段复制路由变成一张表，`/api/dsh-cli/file` 从“任意绝对路径”收紧到三处白名单，`search.js` 真正实现 `maxBytes` 并优先读会话元数据里的 `cwd`。客户端只改了版本常量 `6.13.0 → 6.14.0` 以通过版本一致性断言，代码行为零改动。
+
+### 路由表（审计 C11）
+
+- 删除 5 段重复的 `const server = ctx.webServer; if (server && register) ctx.effect(() => server.register({…}))`，改为 `ROUTES` 表 + 一个 `registerRoute(ctx, route)`：
+
+```js
+const ROUTES = [
+  { path: SEARCH_PATH,   label: 'dsh-cli: search route',     handler: searchHandler },
+  { path: ATTACH_PATH,   label: 'dsh-cli: attachment route', handler: attachmentHandler },
+  { path: COMMANDS_PATH, label: 'dsh-cli: command route',    handler: req => commandsHandler(ctx, req) },
+  { path: FILE_PATH,     label: 'dsh-cli: file route',       handler: fileHandler },
+  { path: CATALOG_PATH,  label: 'dsh-cli: catalog route',    handler: req => catalogHandler(ctx, req) },
+]
+for (const route of ROUTES) registerRoute(ctx, route)
+```
+
+- 五个路径、状态码、响应结构、`cache-control`、`content-length`、catalog 的“不检查 method”行为全部保持。
+- `ctx.effect` 的第二个参数（label）现在五条路由都传，catalog 不再特殊；注册异常统一走 `[dsh-cli] <label> registration failed`。
+
+### `/file` 收紧（审计 B12）
+
+| 规则 | before | after |
+|---|---|---|
+| 绝对路径 | 任意位置都读 | 必须 realpath 落在 `$HOME`、当前 host/session cwd 或 `/tmp` 之下 |
+| 符号链接 | 跟随到任意目标 | 按 `realpath` 判；目标出圈即 403 |
+| 目录 | 400 | 400（明确 `not a regular file`） |
+| FIFO / 设备 | 视 `statSync().isFile()` | 400（同上） |
+| 大小 | ≤256KB，否则 413 | 不变；413 文案带 basename |
+| 不存在 | 404，错误里带完整路径 | 404，只带 basename |
+| 越权 | 无 | 403，只带 basename |
+| 错误回显 | 可能含完整路径 | 只给 basename；读失败最多加 errno code |
+
+`/tmp` 仍放行，且用 `realpathSync('/tmp')` 处理 macOS 的 `/private/tmp`；`HOME`/cwd 为 `/` 时不会把 allow-list 变成整个文件系统。
+
+### 搜索上限（审计 C12）
+
+- `decode(path, maxBytes)` 逐帧 `zstdDecompressSync(..., { maxOutputLength: remaining })`，累计解压字节；超 8MB（默认，可由 `options.maxBytes` 覆盖）停止该文件并给结果数组挂非枚举 `truncated: true`；`/api/dsh-cli/search` 的 JSON 显式带 `truncated`，客户端忽略也兼容。
+- 非 zstd 的 `.jsonl` 也按字节截断并标记。
+- `cwd` 优先读会话日志第一行 `{"type":"session",…,"cwd":…}`；没有才回退到旧的目录名解码（保留折叠比较兜底）。含 `-` 的真实目录名不再被直接改坏。
+- 上限按文件计，不是整个扫描；达到 `limit` 提前返回时 `truncated` 反映已扫描文件。
+- 为保证“Ctrl+R 跨会话条数不少于上一轮”，路由扫描从 120 个会话文件提升到 150、返回上限从 40 提升到 60；仍受 30 天 / 8MB 每文件 / 150 文件约束。
+
+### 验证
+
+- `npm run check` 0：`core 87 / registry 357 / render ok`，Host 冒烟扩展到 5 条路由、路由 label、`/file` 403/413/400、搜索 `truncated` 与元数据 `cwd`。
+- 真机隔离实例：`catalog/commands/attachment` 均 200；`/tmp` 与 `~` 文件预览均 200（`/tmp` 4 行/33 B，home 4 行/44 B）；`/etc/hosts` 403（`outside allowed roots: hosts`）；`/tmp` 指向 `/etc/hosts` 的 symlink 403；`>256KB` 413；`/tmp` 目录 400；`search` 200 且 `truncated` 字段存在。`Ctrl+R` 跨会话仍出结果（本实例 q 空返回 52 条远端命中，客户端去重后标题 44，高于上一轮 34；active session 不同，标题数会变）。
+
+### 版本
+
+- `package.json` 6.14.0；`client.js` 的 `VERSION` 同步为 6.14.0（唯一 client 行改动，否则 `test/smoke.mjs` 的版本一致性断言不可能通过）。
+
+## v6.13.0
+
+这一轮拆掉“单体 1900 行”的最后一块：窗格所有权 + 组件/hook 拆分。`CliPanel` 从 1915 行降到 **590 行**（`useState` 33→9，`useEffect` 26→21），`client.js` 总行数 5425→5840；行为保持等价，新增 29 条所有权/HUD/缓存断言。
+
+### 窗格所有权（审计 P6 / §4.2）
+
+- **三个全局 sink 删除**：`PREVIEW_SINK` / `LOCAL_SINK` / `NOTICE_SINK` 不再存在。每个面板实例在注册 effect 里创建自己的 sink，模块只保留 `PANEL_SINKS: Map<panelId, sink>` 路由表；卸载时删除。
+- **sink 自带生命周期**：`useAlive()` 提供 `{ alive, isAlive(), guard(fn), track(controller), signal(), dispose() }`。`OPEN.file` 的 fetch 走 `sinks.track(new AbortController())`，`.then` 先查 `sinks.isAlive()`；面板卸载后 fetch 被 abort，续体不再 setState。
+- **统一异步守卫**：`modelCatalog`、`selectModel`、`session.create`、`sessions.fork`、`listDirectory`（`loadAtEntries` 与 `@` 输入两处）、`/commands`、`/catalog`、`/doctor`、`/effort`、`/probe`、`/branch`、`/clear`、`/compact`、`/rename`、`submit`、`sendQueuedNow`、`rewindTo` 全部在 await/`.then` 之后检查 `life.isAlive()` 或 `cmd.isAlive()`；四处 fetch 另带 `AbortController`。
+- **`activePanelId` 改为最近活动栈**：`PANEL_STACK` 记录活动顺序；`activatePanel(id)` 移到栈顶，`deactivatePanel(id)` 在卸载时删除并回退到栈顶；不再用 `PANEL_SINKS.keys().next()` 的插入顺序。
+- **`PANEL_CTX` 不再在 render 期间写**：`CURRENT.sessionId`/`CURRENT.cwd` 与 `PANEL_CTX.set` 都挪进 effect；render 只读。
+- **分隔条释放**：拖拽的 `mouseup` 同时监听 `blur` 与 `pointercancel`；窗口外松手/失焦都会移除 mousemove/mouseup 并释放 `document.body.style.cursor`。
+
+### 组件 + hook 拆分
+
+`CliPanel` 现在只负责组合与会话选择；逻辑和渲染都在同文件内：
+
+- `useSessionBinding(sessions, sessionId, options)`：catalog 订阅、retain/ready/subscribe/release、entries/face/readyId。
+- `useDraftAndHistory(api)`：草稿水合/持久化、`↑/↓` 依赖的 history refs、`Ctrl+S` 暂存状态、粘贴 chips、输入框高度。
+- `useOverlayHost()`：overlay id、palette/picker 游标、文件/模型/历史/技能/待办/targets/expanded/groups/viewCleared/vim/preview 等浮层 UI 状态；未知 id 自动关闭。
+- `useHud(face, entries, summary, t, deps)`：一次 `hudSnapshot` 读取，`useMemo` 缓存；`hudSnapshot` 提为文件顶层纯函数，测试可注入 tools。
+- `usePanelActions(api)`：命令/会话操作（chooseModel、openNewSession、openRewind、rewindTo、handleDroppedFiles、sendQueuedNow、submit、loadAtEntries、todosNow、historyEntries、statusSections）及 `cmdCtx`。
+- 渲染组件：`Transcript`（三模式投影 + 原生工具卡 + 日志折叠）、`InputBar`（输入/队列/chips/notice）、`HudBar`、`PaneTabs`、`PaneBar`、`SessionPicker`、`ModeSwitcher`。三模式仍走 `MODES[id].project`，命令仍走 `COMMAND_SPECS`，键位仍走 `KEY_SPECS`。
+
+### i18n 与性能
+
+- 12 处绕过 `t()` 的硬编码改走词典：崩溃页、HTML 围栏的 `open`/`html`/`html preview`、复制按钮、`/copy` 与 `/rename` 用法、`unknown command`、`retain failed`/`open failed`、`session create` 两条、模型目录不可用、`image(s)`、`interrupted`、`retrying model request`、`context compacted`、`turn … ended`、`renamed to`。en/zh 对称；`translation keys: 182 used, all defined`。
+- `buildRows` 的 memo 依赖补 `t`；`CliMulti.titles` 增加 `listTick`，标题变化不再被 `[sessionIds]` 挡住。
+- 新增 `createMarkdownCache()`，卡片/原生的 `markdownBlocks` 按 `mode + slot + text` 缓存；同一段文本在按键重渲染时直接命中。`Transcript` 的 `renderMarkdown` 是唯一入口。
+- `useHud` 单次读取：`hudSnapshot` 只调用一次 `face.getSnapshot()`；测试用 spy 断言。
+
+### 测试与真机
+
+- `test/registry.mjs` 328→**357** 条：新增 `createAliveGate` 的 guard/abort、`hudSnapshot` 单次快照、`createMarkdownCache` 命中/未命中，以及“三个全局 sink 已删除”“活动栈存在”“buildRows/titles 依赖修正”“组件/hook 存在”等源码结构断言。
+- `npm run check` 0：语法、冒烟（182 个翻译键）、Host 冒烟、core 87、registry 357、render 94。
+- 真机 v6.13.0：`/help` 24 条、`/status` 5 节、`?` 键位表、Ctrl+R 三档、Opt+P、Ctrl+T/G、Ctrl+S 暂存/恢复、Esc 双击、`\`+Enter、`/export` notice、log 模式点击 `/tmp/dsh-cli-preview-probe.txt` 显示 4 行/33 B、队列 `排队中 2` → 收敛到 0、分屏 556/556（splitter x=856,w=8）。
+- 挂载/卸载 5 次：CliView 每次 on `body.className=dsh-cli-hide-composer`，off 清空；结束后 `body.className` 不含该 class，`body.style.cursor=''`。
+
+### 没做
+
+- 窗格级 sink 已经按实例隔离，但 `activePanelId` 仍是“最后活动面板”而非完整 ownership transaction；跨窗格并发提交的取消语义还可以更细。
+- `CliPanel` 仍保留 9 个 useState / 21 个 useEffect（多为单行 timer/scroll/focus）；下一步可把 scroll/focus/notice timer 再收进 `usePanelEffects`。
+- Host 路由表、搜索索引、`!` shell、文件级 rewind、深色主题完整适配不在本轮。
+
+## v6.12.0
+
+这一轮把审计 Top 5 的 #4/#5 做成结构：四张文件级注册表 + 一个键位分发器。用户可见行为以“逐条等价”验过；唯一有意的修正见文末。
+
+### 四张表
+
+- `MODES`：`{ id, labelKey, project(view) }`，`DEFAULT_MODE='native'`，`MODE_ORDER=['native','cards','log']`。模式校验只剩 `normalizeMode(id, fallback)` 一处；`modeState`、`props.mode`、`CliMulti.normalize`、`loadModes`、窗格按钮全部读它。渲染改成 `MODES[mode].project({…})`；`ModeSwitcher` 组件由表生成，主面板窗格头与对话内视图栏共用（对话内视图栏新增同一个按钮）。
+- `COMMAND_SPECS`：HEAD 实际 **24 条**命令（审计时的 19 条是子集，全部保留）；每条 `{ name, hintKey, group, order, run(cmd, arg) }`。`submit()` 只做 `COMMAND_SPECS.find(item => '/' + item.name === head)?.run(cmdCtx, arg)`；`/help` 由 `formatHelp()` 按表 + group + order 生成；`LOCAL_COMMANDS`、300 行 `if (head === '/xxx')` 链和 palette 里的命令名列表全部删除。未知 `/xxx` 仍走原来的 Host 命令兜底。
+- `OVERLAY_SPECS`：HEAD 实际 **10 个** id（审计的 8 个 `history/commands/files/rewind/model/todos/turns/preview`，加上后来加入的 `status`、`keys`）；每个 `{ id, titleKey, title(view), body(view), keys }`。`overlay` 状态只存 id；标题/内容/键位都查表。未知 id 的 `overlayBodyFor` 返回 `null`，**不再回落模型选择器**；`overlayNode` 为 `null`。
+- `KEY_SPECS`：**18 条**键位（Ctrl+R、Opt+P、Esc、?、Ctrl+G/T/O/S/L/C、vim、历史召回、Tab、Ctrl+Enter、Enter、覆盖层键位、窗口覆盖层 Esc、picker Esc 等）。textarea 的 `onKeyDown` 变成 `dispatchKeys(KEY_SPECS, keyCtx, event, 'textarea')`；三个窗口监听合并成**一个** `dispatchKeys(..., 'window')`；`shortcuts.register` 遍历 `KEY_SPECS` 中带 `shortcut` 元数据的行，逐条 `try/catch`。Ctrl+O/T/G/L 的 textarea/window 两套实现合成一条 focus-aware 的 run；Ctrl+R / Opt+P 各只有一行，面板本地处理与快捷键服务同源。
+
+### 关键结构变化
+
+- 四张表都在 `client.js` 文件顶层，`globalThis.__DSH_CLI_REGISTRY__` 暴露给 `test/registry.mjs`；factory 只负责把面板的实时状态/action 装进 `cmdCtx`、`overlayView`、`keyCtx`。
+- 新增 `test/registry.mjs`：328 条断言覆盖 24 条命令的 `run` 可调用与 `/help` 全覆盖、10 个浮层的 title/body/keys、未知 id 不渲染、18 条键位的 `when/run`、Ctrl+R/Opt+P 唯一性、三模式 project 与非法回落 native、四个表都在文件顶层。
+- `inject` 保持 4 个（`slots/sessions/locale/shortcuts`）。瘦身的副作用修掉：所有 `remote.session` 取值改为 `serviceOf(ctx, 'remote.session')`，否则自动新建会话会抛 “cannot get property remote.session without inject”；`/effort`、模型目录/切换、`/branch` 重命名、`openNewSession` 同样改软失败。
+- Opt+P 在窗格内改为直接开模型浮层（此前 `emitIntent` 被 pane 的 `fixedSessionId` 守卫吞掉）；快捷键服务路径与根面板行为不变。
+
+### 验证
+
+- `npm run check` 退出码 0：语法、冒烟（173 个翻译键全部定义）、Host 冒烟、`core.mjs` 87 条、`registry.mjs` 328 条、渲染台 94 条。
+- 真机隔离实例逐条敲了 24 条命令：`/help /status /cost /usage /context /plan /diff /copy /model /effort /focus /doctor /probe /jobs /branch /vim /export /new /init /clear /compact /resume /rename /rewind`；均无 pageerror，输出/浮层/通知符合预期（`/new` 在窗格内仍按既有语义提示用侧边栏 CLI，`/init` 实际发出提示词）。
+- 8 个审计浮层逐个打开：history / commands / files / rewind / model / todos / turns / preview（外加 status、keys）；preview 用真实路径 `/tmp/dsh-cli-preview-probe.txt` 点开，显示 3 行/35 B。
+- 键位真机：Ctrl+R 三档 scope、Opt+P、Ctrl+O/T/G/L/S、Esc 双击、`\`+Enter、Ctrl+Enter、`?` 全过；视图栏与窗格头的三模式切换均为 `原生 → 卡片 → 日志 → 原生`。
+- 分屏两个会话标签拖到右缘：pane1 `x=290,w=556`，pane2 `x=874,w=556`，splitter `x=856,w=8`。
+
+## v6.11.0
+
+这一轮只搬位置、换写法，不改用户可见行为；唯一消失的是死代码。
+
+### 纯核心出笼（架构审计 P1 / §6.3 / Top 5 #3）
+
+- `client.js` 顶部新增 `const CORE = (() => { … })()`，把 `asText` `describeEnd` `clip` `previewArguments` `rowsOfEntry` `buildRows` `focusRows` `editSummaryOf` `ansiSegments` `stripAnsi` `groupRows` `shortNumber` `inlineNodes` `linkify` `markdownBlocks` 全部搬到顶层；工厂内部只解构引用同一批函数对象，没有第二份定义。
+- `inlineNodes` / `linkify` / `markdownBlocks` 的 `h` 改为参数：`inlineNodes(h, text, links)`、`linkify(h, text, links)`、`markdownBlocks(h, text, prefix, options)`。链接跳转与剪贴板通过 `links` / `options.copy` 注入，核心不再闭包捕获 `OPEN` 或 `navigator`。
+- 文件同时给出三个出口：`module.exports = CORE`（CJS）、`globalThis.__DSH_CLI_CORE__`（Node/测试）、带 `window.__ModuleLoader__` 守卫的 loader（宿主）。`node -e "import('./client.js')"` 可在无 `window` 环境下拿到核心。
+- 新增 `test/core.mjs`：直接 `import('../client.js')`，用 87 条 throw 断言覆盖 `buildRows`（系统注入过滤、transient 去重、工具耗时、turn 编号、600 行截断、失败结果红字、非 OK 结束原因）、`markdownBlocks`（标题/段落/列表/引用/围栏代码与复制按钮/表格与表头/行内代码/链接路由/HTML 围栏）、`groupRows` 折叠边界、`ansiSegments`/`stripAnsi`，以及文本与参数辅助函数。`npm run check` 在渲染台之前先跑它。
+
+### 样式变量层（架构审计 P2 / §3.7 / Top 5 #2）
+
+- `.dsh-cli-root`（以及包住面板的 `.dsh-cli-panes` / `.dsh-cli-view-host`）定义 `--dcli-fs:12.5px`、`--dcli-lh:1.6`、`--dcli-row-gap:0px`、`--dcli-pad-x:10px`、`--dcli-card-pad:6px 10px`、`--dcli-radius:8px`、`--dcli-surface`、`--dcli-surface-2`、`--dcli-border`、`--dcli-muted` 等面板变量；旧的 `--dsh-cli-flow-pad` / `--dsh-cli-row-gap` 保留为派生别名，计算值不变。
+- 合并全部同名重复选择器：`.dsh-cli-bar-model`、`.dsh-cli-bar button`、`.dsh-cli-tabs`、`.dsh-cli-pane`、`.dsh-cli-matches button`（审计列的 6 组里，`.dsh-cli-panes-column` 重复已在 v6.10.2 合并）。
+- 浅色硬编码全部改为变量：`#fafbfc #ffffff #e3e6ea #6b7280 #1d2126 #9aa3b2 #f3f4f6 #f6f7f9 #dfe3e8` + 3 个 `rgba(16,24,40,*)`，连同同值的 `#fff` 与 `#4b5563`，共 24 处出现；`--dcli-surface` 优先绑定宿主 `--dsw-alias-bg-base`（当前浅色实测同为 `#fff`），宿主没有完全同值的色值保留面板变量，保证改前改后 computed style 逐字段相等。
+- 8 处内联 `style` 搬进类：标题六级字号、版本徽标、vim 指示、问题角标、两个 `margin-left`、空态提示、标题栏 `>_` 按钮。`>_` 按钮可能在没有面板样式时单独出现，所以它随组件带一小段 `HEADER_CSS`，不再使用内联样式。
+- `body.dsh-cli-hide-composer` 与 `document.body.style.cursor` 改为引用计数：最后一个持有者卸载/松开时才移除，单面板行为与之前完全一致。
+
+### 死代码清理（架构审计 C1/C2/C6/C9/C10/C12）
+
+- 删除从未调用的 `pickerContent`（约 55 行）及其依赖的 `pickRows` / `pickGroups` 两个 memo、`candidates` memo 和 `menuQuery` state。
+- 删除 `if (true) { … }` 包裹与 `window.__spHits` 调试计数器。
+- 删除 `search.js` 中只有注释的空 `if`。
+- 删除从未 push 的词典键 `hud.subagent` / `hud.sending` / `hud.loadingOlder`（en/zh 同步）。
+- `React.useRef(++PANEL_SEQ)` 改为 `useRef(null)` + 首次赋值，渲染不再推进全局序号。
+
+### 注入瘦身（架构审计 B9）
+
+- Client `inject` 从 10 个硬依赖降到 4 个：`slots`、`sessions`、`locale`、`shortcuts`。`layout` / `sidebarRight` / `remote` / `remote.session` / `uiWorkspace` / `workspaces` 继续由 `serviceOf` 软失败，缺服务不再让整个插件（含侧边栏入口）消失。
+- 真机验证四个入口仍在：侧边栏 `CLI`、标题栏 `>_`、对话内 `CLI` 视图标签、主面板。
+
+### 验证
+
+- `npm run check` 退出码 0；`core.mjs` 87 条、渲染台原有 94 条断言全部通过。
+- 改前（4cc730e）与改后同一实例实测 computed style：`.dsh-cli-flow` padding `0px 10px 12px`、`.dsh-cli-pane` border-radius `12px` / border-color `rgb(223,227,232)` / background `rgb(255,255,255)`、`.dsh-cli-tab` 高度 `19.5938px`、`.dsh-cli-overlay` padding `8px 10px`，差异 0 项。
+- 真机复验：native 仍为默认、三模式循环、分屏 556/556、`Ctrl+R` 三档范围、`/status` 五节、`v6.11.0` 可见。
+
+## v6.10.3
+
+- **分屏比例刷新后保持**：`loadPanes()` 现在把持久化的 `weights` 也读出来（只保留正有限数），`CliMulti` 初始化时按恢复后的窗格数校验——长度不一致或出现 `<=0`/`NaN` 时回落到等分；比例只在拖动分割线或分屏时写入，渲染不会重置。
+- 分割线拖拽的起点权重先归一化（分屏后权重是 `[1,1]` 这样的增长因子，不归一化会让拖拽速度减半），拖拽后写回的是和为 1 的比例。
+- 真机读数：拖分割线后 556/556 → 618/494（weights `0.5517/0.4483` 量级），`page.reload()` 后仍是同一比例（±2px），不再回到 556/556。
+
+## v6.10.2
+
+- **分屏布局（H1c）**：`.dsh-cli-panes` 行/列两种模式改为 `flex-wrap: nowrap`，去掉换行；pane 的宽度从 `flex: 0 0 50%`（50% + 8px 分割线 + 20px gap > 100%，第二个 pane 被换行成半宽）改为按权重 `flex: <weight> 1 0px` 分配剩余空间；列模式 pane `width/max-width: 100%`、`flex: 1 1 auto`、`min-height: 120px`；行模式 pane `flex: 1 1 0; min-width: 0`；`-three` 规则的百分比上限去掉，3 格仍等分且不换行。真机读数：右缘拖拽后两个 pane `{x:290,w:556}` / `{x:874,w:556}`、等高 880；底缘拖拽后 `{x:290,y:10,w:1142}` / `{x:290,y:464,w:1142}`、分割线 `{y:446,h:8}`。
+- **方向语义恢复**：`onSplit(id, side)` 接收 `left|right|top|bottom`（面板根按落点相对位置算边，缺省 `right`），`splitPane` 设置 `stacked`、按 `side` 插到源 pane 前/后，不再沿用上一次的 `stacked`；`splitAt` 保持同一语义。
+- **权重归一**：一次分屏后 `weights` 重置为 `Array(n).fill(1)`，新窗格从等分开始，不继承上一轮拖拽比例。
+- **窗格布局恢复**：`loadPanes()` 之前只接受字符串 id，持久化的对象形式（`{key,tabs,active,mode}`）在刷新时被整段丢弃，多窗格布局会塌回一格；现在两种形式都接受（`client.js:906-920`）。
+
+## v6.10.1
+
+- **`Ctrl+R` 关键字过滤与 Enter 回填（F4）**：客户端对 Host 返回结果再按 `query` 兜底过滤（大小写不敏感），标题计数、光标上下界、列表渲染和 Enter 全部读同一个 `historyEntries()` 结果，不再出现“标题 0、列表 40”的错位；Enter 对远端/本地行一律把选中提示词回填输入框（点击远端行仍可跳转该会话）。搜索请求与 term 绑定并用 `AbortController` 中止过期请求：Host 单次同步扫描实测约 1.0s（空）/1.7s（关键词），而客户端 debounce 只有 180ms，旧代码不校验回复对应的 term。
+- **`/resume` 打开会话选择器（H3）**：新增面板级 `picking` 状态，`/resume` 就地渲染 `.dsh-cli-session` 会话列表（不再只 `setSessionId(null)` 后靠自动重选）；点选通过 `onSwitch` 切到该窗格，`Esc` 关闭并回到原会话；自动重选在 `picking` 期间跳过，`+` 新建的会话也会交给窗格。
+- **命令面板回车语义**：输入框里已经是完整命令名（`/resume`、`/status`…）时第一次 `Enter` 直接执行；前缀或用户用 `↑/↓` 移动过高亮时仍只补全进输入框，`Tab` 永远只补全。
+- **排队提示收敛到 0（G1）**：队列坞改为“Host 队列的镜像”——每条排队消息在 submit 时已交给 Host，其用户消息进入 transcript 后即从坞里移除（同一文本但早于入队时间的旧消息不会误删）；「立即发送」用 in-flight 集合挡住连点，同一 queue id 只会交给 Host 一次。
+- **一次 drop 只分一次屏（H1）**：内容区的 drop 交给 `.dsh-cli-pane` 处理（它知道落点边缘），面板根不再并行调用 `onSplit`；拆出的新窗格按“移动”语义把标签从原窗格摘掉，同一会话不会同时出现在两个窗格。
+- **对话内 CLI 视图高度受约束（A2 补充）**：`conversation.view` 的 root 由外层 `.dsh-cli-view-host` 按视口算出高度（`innerHeight - top - 8`），transcript 内部滚动；此前 root 随内容涨到 15411px，把顶栏顶到视口外。
+- **版本号始终可见（A2）**：`v${VERSION}` 放进 HUD 右侧和选择器标题，不再依赖被 `hideTabs` 隐藏的 `.dsh-cli-bar`；版本号 6.10.1。
+
+## v6.10.0
+
+- **第三种 transcript 模式 `native`（默认）**：用户消息是右对齐浅底气泡（11px 圆角，最大 82% 宽）；助手消息整宽、比例字体 14px / 1.72 行高、段落间距 0.6em；markdown 的标题/段落/列表/引用/表格/行内代码/链接全部沿用同一个 `markdownBlocks` 解析器，围栏代码块换成「顶栏 + 复制按钮 + `--dsw-alias-bg-layer-1` 浅底 + 1px 边框」；思考块折叠成 `<details>`；工具调用渲染成「图标 + 工具名 + 参数摘要」紧凑卡片，输出折叠在卡片内，不再出现 `⏺` / `⎿`。没存过模式的会话默认 native，存过的保留原值。窗格右上角按钮按 `原生 → 卡片 → 日志` 循环。三种模式共用 `buildRows` 行模型，渲染层才分支。
+- **密度**：新增面板级变量 `.dsh-cli-root { --dsh-cli-flow-pad: 0 10px 12px }`，flow 内边距从 `10px 14px 16px` 收到 `0 10px 12px`；用户行顶距 10→8px、助手行 2→0、工具/编辑行 4→2px、输出缩进 14→10px、行下边距 1→0；卡片内边距 `8px 12px`→`6px 10px`、卡片间距 8→6px、段落/标题/代码/表格/列表间距同步收紧；HUD 拆成左右两段，token/缓存/上下文占比右对齐。
+- **输入（对齐 Claude Code v2.1.332 实测）**：`Esc` 首按只开 500ms 窗口不清草稿，空闲时第二次才清空；回合运行中双击仍是取消。`\` + `Enter` 删掉反斜杠并换行（与 `Shift+Enter` 并存）。空输入框按 `?` 打开只读快捷键表（16 行照抄 CC 的 General 页，两列布局），`Esc` 或 `?` 关闭；有内容时不拦截问号。
+- **斜杠指令**：新增 `/branch`（`sessions.fork({ sessionId, atSeq: 最大 seq })`，回显 CC 措辞，切到子会话并尝试把标题改成 `原标题 (Branch)`）、`/usage`、`/context`、`/diff`（复用 `editSummaryOf` 与 diff 行模型）、`/copy [n]`、`/model`、`/effort`（读 `modelCatalog` 的 `reasoning.efforts`，拿不到就写明宿主未暴露）、`/focus`（按会话存 `localStorage['dsh-cli.focus.<sid>']`，只留最后一条提示与最终答复）、`/plan`；`/status` 从几行文本改为分区面板（会话/模型/上下文/版本/限制，缺数据标「宿主未暴露」）；`/help` 改成「会话/显示/输入/诊断/未实现」分组，并写明 `!` shell 未实现及其原因。用量与上下文改读真实投影键 `tokenUsage` / `contextPressure` / `contextBreakdown`（旧键 `tokenMeter`/`usage`/`context` 作兜底）。
+- **`Ctrl+R`**：标题右侧显示当前范围，`Ctrl+S` 循环 `所有会话 / 本会话 / 本项目`（前端按 `sessionId` / `cwd` 过滤，Host 返回已带这两个字段）；每条远程命中前置相对时间（`45s ago` / `1m ago` / `1h ago` / `3d ago`），本会话历史若能在已加载行里找到同一提示词也显示时间。
+- **修复**：回合运行中发消息时 `cleanText` 在声明前被使用（TDZ）→ 排队发送整体不可用；`turn/end` 会清空整个排队队列 → 改为只移除真正发出的那一条；`package.json` 的 `files` 漏了 `search.js` → 以包方式安装时 Host 半会整体加载失败；主 `data-panel-id` 只在选择器那版 root 上，快捷键投递多窗格时可能投错。
+
+
+## 6.0 – 6.3（审计修复轮）
+
+- **v6.0.x**：`Ctrl+Enter` 窗口级捕获、`/export` 如实报告、固定视图 `/new` 不再造孤儿会话。
+- **v6.1.x**：粘贴/拖拽长文本折叠且发送时展开；切会话隔离（草稿先水合后持久化，清空排队/图片/模型标签/预览）；`data-turn`、`ANSI` 渲染、图片行不再输出 `undefined`；宿主命令回车执行；`/rewind` 过滤系统注入；sink 按面板实例路由；`Esc` 全局关闭浮层；渲染台从"只打印"改为真断言。
+- **v6.2.x**：分屏第一版（`⫼` 拆格、`▤/▥` 方向切换、拖拽加格、3×3 与 9 格上限、未知会话 id 拒绝）。
+- **v6.3.x**：按落点插入（水平按 `clientX`、叠放按 `clientY`）；首次分屏不再重挂主面板；快捷键按活动窗格作用域；`PANEL_CTX` 让路径动作使用该窗格的会话与 `cwd`；历史按会话分桶；关窗交接活动 id；`Ctrl+O` 含 diff 行；草稿按面板实例隔离，新窗格从空白开始。
+## v5.63
+- 标签列表本身限制为 8 条（此前只在渲染时截取，导致点 `×` 关掉标签后画面数量不变）。
+
+# 变更记录
+
+只记录能对应到代码的改动；每条都带上版本号，便于与 PARITY / AUDIT 对照。
+
+## v5.46
+- `Ctrl+L` 真正清空视图（此前只清本地行，持久化记录仍在，观感是"按了没反应"）；再次发送时自动恢复。
+
+## v5.45
+- 编辑类工具名按 `write|edit|patch|str_replace|create_file` 宽松匹配（排除 read/list/search）。
+
+## v5.44
+- 敲完整斜杠命令后回车**直接执行**（此前被补全面板吞掉，只把命令写回草稿，用户观感是"按了没反应"）。
+- `submit()` 支持传入命令文本，避免依赖异步 state。
+
+## v5.43
+- 展开的过程组内也使用完整行渲染（状态点、ANSI、操作按钮）。
+
+## v5.42
+- 真正渲染工具状态点（v5.31 只写了标记与样式，渲染器未读取）。
+
+## v5.41
+- 卡片模式的工具/输出行改用完整行渲染器（此前状态点、ANSI、diff 操作在默认模式下不可见）。
+
+## v5.40.1
+- 回滚 v5.40：`openSession` 聚焦会话会让 CLI 面板被弹出，右栏依旧为空；保留提示文案。
+
+## v5.40
+- 尝试打开预览前聚焦面板会话（已回滚，见上）。
+
+## v5.39
+- 思考行头部显示字符数（`⋯ 思考 · N`）。
+
+## v5.38
+- 会话选择器空态给出指引：在工作区标题点 `+` 新建。
+
+## v5.37
+- HUD 显示缓存读取量（`cacheReadTokens` 存在时）。
+
+## v5.36
+- `/status` 增加 `right:` 一行，说明右栏按会话隔离。
+
+## v5.35
+- `/doctor` 输出 `session` 与 `cwd`，便于确认面板挂在哪个会话/目录。
+
+## v5.34.1
+- 代码块复制的提示改为走 i18n（`NOTICE_SINK` 接收字典键）。
+
+## v5.34
+- 围栏代码块新增 `⧉` 一键复制（悬停显现）。
+
+## v5.33
+- `/doctor` 实测目录后端：输出 `directoryBackend: ok (N entries)` 或具体失败原因。
+
+## v5.32
+- `/help` 增加快捷键段（`Ctrl+R/O/T/G`、`Alt+P`、`Esc Esc`、`Tab`）。
+
+## v5.31.1
+- 修崩溃：`currentTurn` 在声明前被赋值（TDZ），面板整块报错；渲染台加入 `turn/start` 夹具。
+
+## v5.31
+- 工具行状态点：运行中黄、成功绿、失败红；与耗时、折叠并存。
+
+## v5.30
+- HUD 上下文占比 ≥85% 显示 `⚠ /compact`。
+
+## v5.29
+- 思考行独立样式（左侧竖线 + 斜体），仍可展开全文。
+
+## v5.28
+- 编辑 diff 增加行号列。
+
+## v5.27
+- 面板接收拖拽：图片转附件、小文本折叠插入、大文件插文件名。
+
+## v5.26
+- 超过 800 字的粘贴折叠为 `[pasted #N +行数]`，发送时展开。
+
+## v5.25
+- 工具输出解析 ANSI SGR 并着色。
+
+## v5.24
+- 提交前校验会话就绪；未就绪保留草稿并提示，不再静默丢弃。
+
+## v5.23
+- 绝对路径改用 `dsh-resource://file/absolute/…`；此前放进 session 作用域导致路径被截断、文件"不存在"。
+
+## v5.22
+- `Ctrl+G` 回合列表，按 `turn/start` 自建索引并滚动定位。
+
+## v5.21
+- `Ctrl+T` 待办浮层，取最近一条 `todo/write`。
+
+## v5.20
+- 连续的工具/输出/编辑行折叠成"N 步"过程组。
+
+## v5.19
+- 编辑行可展开为着色 diff；修 Fragment 子节点导致的渲染崩溃。
+
+## v5.18
+- 变更行带 `↗`，在右栏打开该文件。
+
+## v5.17
+- `write`/`edit`/`apply_patch` 等渲染成 `✎ 文件 +N −M` 变更摘要，不再打印整段 JSON。
+
+## v5.16
+- `Ctrl+O` 一键展开/收起所有可折叠行。
+
+## v5.15
+- `@` 浮层恢复渲染并支持逐层进入；审计启动脚本 `scripts/audit.sh`。
+
+## v5.14
+- `/cost`、`/doctor`、`/init`。
+
+## v5.13
+- HTML 预览改用 blob URL（`data:` 被应用内标签拒绝）；提示 4 秒自动消失；粘贴图片插入 `[img#N]`。
+
+## v5.12 / v5.12.1
+- 选择器每个工作区可 `+` 直接在该目录新建会话；修工作区标题换行。
+
+## v5.11
+- 面板窗口打开自己的会话（恢复上次标签，否则新建），不再镜像对话列。
+
+## v5.10
+- `Ctrl+R` 打开时自动往前翻 3 页；输入历史按会话持久化到 `localStorage`。

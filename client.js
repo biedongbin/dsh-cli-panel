@@ -1,0 +1,7126 @@
+/**
+ * Client half of the `dsh-cli-panel` bundle.
+ *
+ * Registers one full-window terminal-style panel:
+ *
+ *   - `main` key `cli`            the panel itself (central column, full bleed)
+ *   - `sidebar.panellist` id `cli`  the sidebar button that selects it
+ *
+ * The panel binds one Session through `ctx.sessions`, subscribes to that
+ * Session's contiguous event window (`binding.eventSource`) and renders the
+ * durable log as terminal lines. Input either runs a slash command against the
+ * Session or sends a prompt.
+ *
+ * Everything under "pure core" is deliberately free of React and of the slot
+ * runtime: the same line model can drive a real TUI process later.
+ */
+
+
+// ---------------------------------------------------------------- pure core
+// The whole pure core lives outside the module-loader factory so Node can
+// import this file directly and exercise the real logic (test/core.mjs).
+// Nothing in here touches React, the DOM, window or the host.
+const CORE = (() => {
+
+    const TOOL_ARGS_MAX = 400
+    const TOOL_OUTPUT_MAX = 600
+
+    /** Flatten whatever message shape the log carries into plain text. */
+    function asText(value, depth) {
+      const level = depth === undefined ? 0 : depth
+      if (level > 6 || value === null || value === undefined) return ''
+      if (typeof value === 'string') return value
+      if (Array.isArray(value)) {
+        return value.map(item => asText(item, level + 1)).filter(Boolean).join('\n')
+      }
+      if (typeof value !== 'object') return ''
+      if (typeof value.text === 'string') return value.text
+      for (const key of ['content', 'blocks', 'message', 'value', 'data']) {
+        if (key in value) {
+          const inner = asText(value[key], level + 1)
+          if (inner !== '') return inner
+        }
+      }
+      return ''
+    }
+
+    /** Turn-end reasons are unions of strings and objects; only a real problem deserves a row. */
+    function describeEnd(reason) {
+      const normal = /^(ok|done|complete|completed|success|succeeded|stop|end)$/i
+      if (reason === undefined || reason === null) return ''
+      if (typeof reason === 'string') return normal.test(reason) ? '' : reason
+      if (typeof reason === 'object') {
+        const kind = reason.kind ?? reason.type ?? reason.reason ?? reason.code
+        if (typeof kind === 'string') return normal.test(kind) ? '' : kind
+      }
+      return ''
+    }
+
+    function clip(text, max) {
+      if (typeof text !== 'string') return ''
+      const single = text.length > max ? `${text.slice(0, max)}…` : text
+      return single
+    }
+
+    function previewArguments(raw) {
+      if (typeof raw !== 'string' || raw === '') return ''
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const parts = Object.entries(parsed).map(([key, value]) => {
+            if (typeof value === 'string') return `${key}=${clip(value, 60)}`
+            return `${key}=${clip(JSON.stringify(value), 60)}`
+          })
+          return clip(parts.join(' '), TOOL_ARGS_MAX)
+        }
+      } catch {
+        // Not JSON: fall through to the raw text.
+      }
+      return clip(raw, TOOL_ARGS_MAX)
+    }
+
+    /**
+     * Shared edit-call summary. The terminal row, `native` mode cards and the
+     * `/diff` listing all read this one derivation instead of parsing arguments
+     * three times.
+     * @param data - a `tool/call` event payload.
+     * @returns `{ file, added, removed, diff }`, or null when this is not an edit.
+     */
+    function editSummaryOf(data) {
+      if (!data || typeof data !== 'object') return null
+      const name = String(data.name || '')
+      if (!/(write|edit|patch|str_replace|create_file)/i.test(name) || /(read|list|search|grep)/i.test(name)) return null
+      let parsed
+      try {
+        parsed = JSON.parse(String(data.arguments || '{}'))
+      } catch {
+        return null
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+      const file = String(parsed.file_path || parsed.path || parsed.file || '')
+      if (file === '') return null
+      const oldText = String(parsed.old_string || parsed.old_str || '')
+      const newText = String(parsed.content || parsed.new_string || parsed.new_str || '')
+      const diff = [
+        ...oldText.split('\n').filter(line => line !== '').map(line => `- ${line}`),
+        ...newText.split('\n').filter(line => line !== '').map(line => `+ ${line}`),
+      ].slice(0, 200)
+      return {
+        file,
+        added: newText.split('\n').length,
+        removed: oldText.split('\n').length,
+        diff: diff.length > 0 ? diff : undefined,
+      }
+    }
+
+    /**
+     * One durable (or transient) log entry as terminal rows.
+     * @param entry - `SessionEventLikeEntry`.
+     * @returns zero or more `{ tone, text }` rows.
+     */
+    function rowsOfEntry(entry, translate) {
+      const tr = typeof translate === 'function' ? translate : key => key
+      if (entry && entry.type === 'transient') {
+        // Live assistant frames arrive outside the durable cursor; render whatever
+        // text they carry so the transcript is not blank while the model types.
+        const event = entry.event
+        if (!event || event.type !== 'assistant/live-chunk') return []
+        const chunk = event.data && event.data.chunk
+        const text = asText(chunk)
+        if (text === '') return []
+        const kind = String(chunk && chunk.type || '')
+        if (/reason|thinking/i.test(kind)) {
+          return [{ tone: 'reason', text: `⋯ ${tr('row.thinking')} · ${text.length}`, full: text, chars: text.length, streaming: true }]
+        }
+        if (/tool.*(result|output)/i.test(kind)) {
+          return [{ tone: 'output', text, streaming: true }]
+        }
+        if (/tool.*call/i.test(kind)) {
+          const name = String(chunk && chunk.name || 'tool')
+          return [{ tone: 'tool', text: `⏺ ${name}…`, toolName: name, toolArgs: '', streaming: true }]
+        }
+        return [{ tone: 'assistant', text, streaming: true }]
+      }
+      if (!entry || entry.type !== 'event') return []
+      const event = entry.event
+      if (!event || typeof event.type !== 'string') return []
+      const data = event.data || {}
+      switch (event.type) {
+        case 'user/message': {
+          const source = data.source ?? data.origin ?? data.kind
+          // Synthetic turns (reminders, context injections) are not "the user's
+          // own instructions" and must not pollute the transcript or Ctrl+R.
+          const synthetic = typeof source === 'string' && /inject|system|goal|cron|reminder|schedule|team|subagent|continuation/i.test(source)
+          if (synthetic) return []
+          const blocks = Array.isArray(data.content) ? data.content : null
+          const rows = []
+          if (blocks !== null) {
+            const images = blocks.filter(block => block && block.type === 'image').length
+            if (images > 0) rows.push({ tone: 'dim', text: `🖼 ${images} ${tr(images === 1 ? 'row.image' : 'row.images')}` })
+          }
+          const raw = blocks !== null ? asText(blocks.filter(block => !block || block.type !== 'image')) : asText(data.content ?? data.message ?? data)
+          if (/^\s*\[SCHEDULE REMINDER BATCH\]/.test(String(raw)) || String(raw).includes('This is a scheduled message from the user')) return []
+          const text = String(raw)
+            .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
+            .replace(/Time sampled while preparing turn[^\n]*/g, ' ')
+            .replace(/Browser time zone for this request:[^\n]*/g, ' ')
+            .replace(/Elapsed since the preceding[^\n]*/g, ' ')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim()
+          if (text !== '') {
+            rows.push({
+              tone: 'user',
+              text: `❯ ${text}`,
+              at: typeof entry.event.time === 'number' ? entry.event.time : undefined,
+            })
+          }
+          const shaMatch = /sha256:([0-9a-fA-F]{64})/.exec(String(raw))
+          if (shaMatch !== null) rows.push({ tone: 'image', sha: shaMatch[1].toLowerCase() })
+          return rows
+        }
+        case 'assistant/message': {
+          const message = data.message ?? data
+          const blocks = message && Array.isArray(message.content) ? message.content : null
+          const rows = []
+          if (blocks !== null) {
+            const reasoning = blocks
+              .filter(block => block && (block.type === 'reasoning' || block.type === 'thinking'))
+              .map(block => asText(block)).join('\n').trim()
+            if (reasoning !== '') {
+              rows.push({
+                tone: 'reason',
+                text: `⋯ ${tr('row.thinking')} · ${reasoning.length}`,
+                full: reasoning.slice(0, 4000),
+                chars: reasoning.length,
+              })
+            }
+          }
+          const text = blocks !== null
+            ? blocks.filter(block => !block || (block.type !== 'reasoning' && block.type !== 'thinking')).map(block => asText(block)).join('\n')
+            : asText(message)
+          if (text !== '') rows.push({ tone: 'assistant', text })
+          if (data.interrupted === true) rows.push({ tone: 'dim', text: `· ${tr('row.interrupted')}` })
+          return rows
+        }
+        case 'tool/call': {
+          const edit = editSummaryOf(data)
+          if (edit !== null) {
+            return [{
+              tone: 'edit',
+              text: `✎ ${edit.file}  +${edit.added}${edit.removed > 1 ? ` −${edit.removed}` : ''}`,
+              path: edit.file,
+              file: edit.file,
+              added: edit.added,
+              removed: edit.removed,
+              diff: edit.diff,
+            }]
+          }
+          const name = String(data.name || 'tool')
+          const args = previewArguments(data.arguments)
+          const fullLine = `⏺ ${name}(${args})`
+          const shortLine = fullLine.length > 140 ? `${fullLine.slice(0, 140)}…` : fullLine
+          return [{ tone: 'tool', text: shortLine, full: fullLine.length > 140 ? fullLine : undefined, dot: 'run', toolName: name, toolArgs: args }]
+        }
+        case 'tool/result': {
+          const raw = asText(data.message ?? data).trim()
+          const failed = data.isError === true || (data.message && data.message.isError === true) || data.reason !== undefined
+          if (raw === '') return []
+          const lines = raw.split('\n')
+          const head = lines.length > 6 ? lines.slice(0, 6) : lines
+          const clipped = head.join('\n').slice(0, TOOL_OUTPUT_MAX)
+          const more = lines.length > 6 ? `\n… +${lines.length - 6} lines (${tr('row.more')})` : ''
+          const row = { tone: failed ? 'error' : 'output', text: clipped + more, toolId: data.id || data.toolId || data.name }
+          if (lines.length > 6) row.full = raw.slice(0, TOOL_OUTPUT_MAX * 4)
+          return [row]
+        }
+        case 'turn/end': {
+          const reason = describeEnd(data.reason)
+          return reason === '' ? [] : [{ tone: 'dim', text: `· ${tr('row.turnEnded', { turn: String(data.turn ?? ''), reason })}` }]
+        }
+        case 'llm/retry':
+          return [{ tone: 'dim', text: `· ${tr('row.retrying')}` }]
+        case 'compaction/summary':
+          return [{ tone: 'dim', text: `· ${tr('row.compacted')}` }]
+        default:
+          return []
+      }
+    }
+
+    /**
+     * Fold the whole event window into display rows.
+     * @param entries - window entries in log order.
+     * @param limit - maximum rows to keep (the tail wins).
+     */
+    function buildRows(entries, limit, translate) {
+      const max = limit === undefined ? 600 : limit
+      const rows = []
+      const tr = typeof translate === 'function' ? translate : key => key
+      const turnStart = new Map()
+      let pendingCallTime = null
+      let lastCallRow = null
+      // Live frames stay in the window after their durable message lands; drop the
+      // duplicate instead of showing the answer twice.
+      const settled = []
+      for (const entry of entries || []) {
+        const event = entry && entry.type === 'event' ? entry.event : null
+        if (event && event.type === 'assistant/message') {
+          const text = asText(event.data && (event.data.message ?? event.data)).trim()
+          if (text !== '') settled.push(text)
+        }
+      }
+      let currentTurn = null
+      let currentStep = null
+      for (const entry of entries || []) {
+        const event = entry && entry.type === 'event' ? entry.event : null
+        if (event && event.type === 'turn/start' && event.data && event.data.turn !== undefined) currentTurn = event.data.turn
+        if (event && event.type === 'step/start' && event.data) currentStep = event.data.step !== undefined ? event.data.step : currentStep
+        if (event && event.type === 'turn/start' && typeof event.time === 'number') {
+          turnStart.set(event.data && event.data.turn, event.time)
+        }
+        if (event && event.type === 'turn/end') {
+          const started = turnStart.get(event.data && event.data.turn)
+          if (typeof started === 'number' && typeof event.time === 'number') {
+            const seconds = Math.max(0, Math.round((event.time - started) / 100) / 10)
+            rows.push({ tone: 'dim', text: `· ${tr('row.elapsed')} ${seconds}s` })
+            continue
+          }
+        }
+        if (event && event.type === 'tool/call' && typeof event.time === 'number') pendingCallTime = event.time
+        if (event && event.type === 'tool/call') lastCallRow = null
+        if (event && event.type === 'tool/result' && typeof event.time === 'number' && pendingCallTime !== null) {
+          const seconds = Math.max(0, Math.round((event.time - pendingCallTime) / 100) / 10)
+          pendingCallTime = null
+          const produced = rowsOfEntry(entry, tr)
+          const failed = Boolean(event.data && event.data.isError)
+          if (lastCallRow !== null) lastCallRow.dot = failed ? 'fail' : 'ok'
+          if (failed) produced.push({ tone: 'dim', text: `· ${tr('row.failHint')}` })
+          if (produced.length > 0) {
+            produced[0].text = `${produced[0].text}\n  ${tr('row.toolTook')} ${seconds}s`
+            produced[0].seconds = seconds
+          }
+          for (const row of produced) {
+            if (currentTurn !== null) row.turn = currentTurn
+            if (row.step === undefined) row.step = event.data && event.data.step !== undefined ? event.data.step : currentStep
+            row.transient = false
+            rows.push(row)
+          }
+          continue
+        }
+        for (const row of rowsOfEntry(entry, tr)) {
+          if (entry && entry.type === 'transient' && settled.some(text => text.includes(String(row.text).trim()))) continue
+          if (currentTurn !== null) row.turn = currentTurn
+          if (row.step === undefined) row.step = event && event.data && event.data.step !== undefined ? event.data.step : currentStep
+          row.transient = entry && entry.type === 'transient'
+          if (row.tone === 'tool') lastCallRow = row
+          rows.push(row)
+        }
+      }
+      const merged = []
+      for (const row of rows) {
+        const previous = merged[merged.length - 1]
+        const foldable = row.tone === 'reason' || row.tone === 'output'
+        const sameGroup = previous !== undefined && foldable && previous.tone === row.tone
+          && previous.turn === row.turn
+          && (previous.step === row.step || (previous.step === undefined && row.step === undefined))
+          && (row.tone !== 'output' || previous.toolId === undefined || row.toolId === undefined || previous.toolId === row.toolId)
+        if (!sameGroup) { merged.push(row); continue }
+        // Once a durable block lands, it replaces the transient chunks for that
+        // step instead of appearing as a second copy.
+        if (previous.transient === true && row.transient !== true) {
+          merged[merged.length - 1] = row
+          continue
+        }
+        if (previous.transient !== true && row.transient === true) continue
+        previous.full = [previous.full, row.full].filter(value => typeof value === 'string' && value !== '').join('\n')
+        const chars = (previous.chars || 0) + (row.chars || 0)
+        if (row.tone === 'reason') {
+          previous.chars = chars
+          previous.text = `⋯ ${tr('row.thinking')} · ${chars}`
+        } else {
+          previous.text = `${previous.text || ''}${previous.text ? '\n' : ''}${row.text || ''}`
+        }
+        previous.streaming = previous.streaming === true || row.streaming === true
+        if (previous.at === undefined && row.at !== undefined) previous.at = row.at
+      }
+      return merged.length > max ? merged.slice(merged.length - max) : merged
+    }
+
+    /**
+     * Focus view (`/focus`): keep only the latest prompt and its final answer.
+     * Shared by all three render modes, and it never touches local command rows.
+     * @param rows - display rows in log order.
+     * @returns the two rows that survive focus, in order.
+     */
+    function focusRows(rows) {
+      let lastPrompt = -1
+      let lastAnswer = -1
+      for (let index = 0; index < (rows || []).length; index += 1) {
+        if (rows[index].tone === 'user') lastPrompt = index
+        if (rows[index].tone === 'assistant') lastAnswer = index
+      }
+      const kept = []
+      if (lastPrompt >= 0) kept.push(rows[lastPrompt])
+      if (lastAnswer > lastPrompt) kept.push(rows[lastAnswer])
+      return kept
+    }
+
+
+    // ---------------------------------------------------------- markdown
+
+    const SAFE_URL = /^(https?:\/\/|mailto:)/i
+    const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\)|https?:\/\/[^\s)>\]]+|(?:~\/|\/(?:Users|home|private|tmp|var|opt|etc|usr)\u002f)[^\s)"'\]]+)/g
+
+    /** Placeholder sink for callers that only need the markup, not routing. */
+    const NO_LINKS = Object.freeze({})
+
+    /** Inline markdown: code, bold, [text](url), bare URLs. */
+    function inlineNodes(h, text, links) {
+      const open = links || NO_LINKS
+      const out = []
+      let last = 0
+      let match
+      INLINE.lastIndex = 0
+      while ((match = INLINE.exec(text)) !== null) {
+        if (match.index > last) out.push(text.slice(last, match.index))
+        const token = match[0]
+        if (token.charAt(0) === '`') {
+          out.push(h('code', { key: match.index, className: 'dsh-cli-code' }, token.slice(1, -1)))
+        } else if (token.slice(0, 2) === '**') {
+          out.push(h('strong', { key: match.index }, token.slice(2, -2)))
+        } else if (token.charAt(0) === '/' || token.slice(0, 2) === '~/') {
+          out.push(h('a', {
+            key: match.index,
+            className: 'dsh-cli-link',
+            title: token,
+            onClick: event => {
+              event.preventDefault()
+              if (open.file) open.file(token)
+            },
+          }, token))
+        } else if (token.charAt(0) === '[') {
+          const parts = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token)
+          const href = parts ? parts[2] : ''
+          out.push(h('a', {
+            key: match.index,
+            className: 'dsh-cli-link',
+            href: SAFE_URL.test(href) ? href : undefined,
+            target: '_blank',
+            rel: 'noreferrer',
+            onClick: event => {
+              event.preventDefault()
+              if (SAFE_URL.test(href) && open.url) open.url(href)
+              else if (href !== '') open.file && open.file(href)
+            },
+          }, parts ? parts[1] : token))
+        } else {
+          out.push(h('a', {
+            key: match.index,
+            className: 'dsh-cli-link',
+            title: token,
+            onClick: event => {
+              event.preventDefault()
+              if (open.url) open.url(token)
+            },
+          }, token))
+        }
+        last = match.index + token.length
+      }
+      if (last < text.length) out.push(text.slice(last))
+      return out
+    }
+
+    const LINK_ONLY = /(https?:\/\/[^\s)>\]]+|(?:~\/|\/(?:Users|home|private|tmp|var|opt|etc|usr)\/)[^\s)"'\]]+)/g
+
+    const ANSI_CLASSES = {
+      30: 'ansi-black', 31: 'ansi-red', 32: 'ansi-green', 33: 'ansi-yellow',
+      34: 'ansi-blue', 35: 'ansi-magenta', 36: 'ansi-cyan', 37: 'ansi-white',
+      90: 'ansi-dim', 91: 'ansi-red', 92: 'ansi-green', 93: 'ansi-yellow',
+      94: 'ansi-blue', 95: 'ansi-magenta', 96: 'ansi-cyan',
+    }
+
+    /** Split text on ANSI SGR codes; everything else is rendered as plain text. */
+    function ansiSegments(text) {
+      const source = String(text)
+      if (source.indexOf('\u001b[') < 0) return [{ text: source }]
+      const out = []
+      let current = { text: '' }
+      let index = 0
+      while (index < source.length) {
+        if (source[index] === '\u001b' && source[index + 1] === '[') {
+          const end = source.indexOf('m', index)
+          if (end > 0) {
+            const code = Number(source.slice(index + 2, end))
+            if (current.text !== '') out.push(current)
+            current = code === 0 || code === 39 ? { text: '' } : { text: '', className: ANSI_CLASSES[code] }
+            index = end + 1
+            continue
+          }
+        }
+        current.text += source[index]
+        index += 1
+      }
+      if (current.text !== '') out.push(current)
+      return out
+    }
+
+    function stripAnsi(text) {
+      return String(text).replace(/\u001b\[[0-9;]*m/g, '')
+    }
+
+    function linkify(h, text, links) {
+      const open = links || NO_LINKS
+      const source = String(text)
+      const out = []
+      let last = 0
+      let match
+      LINK_ONLY.lastIndex = 0
+      while ((match = LINK_ONLY.exec(source)) !== null) {
+        if (match.index > last) out.push(source.slice(last, match.index))
+        const token = match[0]
+        const isUrl = token.slice(0, 4) === 'http'
+        out.push(h('a', {
+          key: match.index,
+          className: 'dsh-cli-link',
+          title: token,
+          onClick: event => {
+            event.preventDefault()
+            if (isUrl) { if (open.url) open.url(token) } else if (open.file) open.file(token)
+          },
+        }, token))
+        last = match.index + token.length
+      }
+      if (last < source.length) out.push(source.slice(last))
+      return out
+    }
+
+    /**
+     * Block markdown subset: fences, headings, rules, tables, lists, paragraphs.
+     * @param h - `React.createElement`, or a compatible test double.
+     * @param text - markdown source.
+     * @param prefix - React key prefix (one namespace per block group).
+     * @param options - `{ native, copyLabel, links, copy }`: native code frame,
+     *   copy button label, route handlers and the clipboard callback. The parser
+     *   itself is shared by every mode.
+     */
+    function markdownBlocks(h, text, prefix, options) {
+      const settings = options || {}
+      const lines = String(text).split('\n')
+      const blocks = []
+      let i = 0
+      let k = 0
+      const key = () => prefix + (k += 1)
+      const chat = settings.native === true
+      const copy = typeof settings.copy === 'function' ? settings.copy : () => false
+      const links = settings.links || NO_LINKS
+      const labels = settings.labels || {}
+      const copyText = typeof settings.copyLabel === 'string' && settings.copyLabel !== '' ? settings.copyLabel : (typeof labels.copy === 'string' ? labels.copy : 'copy')
+      while (i < lines.length) {
+        const line = lines[i]
+        if (/^\s*$/.test(line)) { i += 1; continue }
+
+        if (/^\s*```/.test(line)) {
+          const language = line.replace(/^\s*```/, '').trim().toLowerCase()
+          const body = []
+          i += 1
+          while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) { body.push(lines[i]); i += 1 }
+          i += 1
+          const source = body.join('\n')
+          if (language === 'diff' && source.trim() !== '') {
+            blocks.push(h('pre', { key: key(), className: 'dsh-cli-pre dsh-cli-diff' },
+              source.split('\n').map((line, index) => h('div', {
+                key: index,
+                className: line.startsWith('+') ? 'dsh-cli-add'
+                  : line.startsWith('-') ? 'dsh-cli-del'
+                    : line.startsWith('@@') ? 'dsh-cli-hunk' : undefined,
+              }, line))))
+            continue
+          }
+          if (language === 'html' && source.trim() !== '') {
+            blocks.push(h('div', { key: key(), className: 'dsh-cli-html' },
+              h('div', { className: 'dsh-cli-html-bar' },
+                h('span', null, typeof labels.html === 'string' ? labels.html : 'html'),
+                h('button', {
+                  type: 'button',
+                  onClick: () => { if (links.html) links.html(source) },
+                }, typeof labels.open === 'string' ? labels.open : 'open')),
+              h('iframe', {
+                className: 'dsh-cli-frame',
+                sandbox: 'allow-scripts',
+                srcDoc: source,
+                title: typeof labels.preview === 'string' ? labels.preview : 'html preview',
+              })))
+            continue
+          }
+          const fenceKey = key()
+          if (chat) {
+            blocks.push(h('div', { key: fenceKey, className: 'dsh-cli-native-code' }, [
+              h('div', { key: 'bar', className: 'dsh-cli-native-code-bar' }, [
+                h('span', { key: 'lang', className: 'dsh-cli-native-code-lang' }, language === '' ? 'text' : language),
+                h('button', {
+                  key: 'copy',
+                  type: 'button',
+                  className: 'dsh-cli-native-code-copy',
+                  onClick: () => copy(source),
+                }, copyText),
+              ]),
+              h('pre', { key: 'pre', className: 'dsh-cli-native-code-pre' }, h('code', null, source)),
+            ]))
+            continue
+          }
+        blocks.push(h('div', { key: fenceKey, className: 'dsh-cli-pre-wrap' }, [
+          h('button', {
+            key: 'copy',
+            type: 'button',
+            className: 'dsh-cli-more dsh-cli-pre-copy',
+            title: typeof labels.copy === 'string' ? labels.copy : 'copy',
+            onClick: () => copy(source),
+          }, '⧉'),
+          h('pre', { key: 'pre', className: 'dsh-cli-pre' }, h('code', null, source)),
+        ]))
+          continue
+        }
+
+        const heading = /^(#{1,6})\s+(.*)$/.exec(line)
+        if (heading) {
+          blocks.push(h('div', {
+            key: key(),
+            className: `dsh-cli-h dsh-cli-h${heading[1].length}`,
+          }, inlineNodes(h, heading[2], links)))
+          i += 1
+          continue
+        }
+
+        if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { blocks.push(h('hr', { key: key() })); i += 1; continue }
+
+        if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+          const split = row => row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(cell => cell.trim())
+          const head = split(line)
+          i += 2
+          const body = []
+          while (i < lines.length && /^\s*\|/.test(lines[i])) { body.push(split(lines[i])); i += 1 }
+          blocks.push(h('table', { key: key(), className: 'dsh-cli-table' },
+            h('thead', null, h('tr', null, head.map((cell, index) => h('th', { key: index }, inlineNodes(h, cell, links))))),
+            h('tbody', null, body.map((row, rowIndex) => h('tr', { key: rowIndex },
+              row.map((cell, cellIndex) => h('td', { key: cellIndex }, inlineNodes(h, cell, links)))))))
+          )
+          continue
+        }
+
+        if (/^\s*([-*]|\d+\.)\s+/.test(line)) {
+          const items = []
+          const ordered = /^\s*\d+\./.test(line)
+          while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) {
+            items.push(lines[i].replace(/^\s*([-*]|\d+\.)\s+/, ''))
+            i += 1
+          }
+          blocks.push(h(ordered ? 'ol' : 'ul', { key: key(), className: 'dsh-cli-list' },
+            items.map((item, index) => h('li', { key: index }, inlineNodes(h, item, links)))))
+          continue
+        }
+
+        if (/^\s*>\s?/.test(line)) {
+          const body = []
+          while (i < lines.length && /^\s*>\s?/.test(lines[i])) { body.push(lines[i].replace(/^\s*>\s?/, '')); i += 1 }
+          blocks.push(h('blockquote', { key: key(), className: 'dsh-cli-quote' }, inlineNodes(h, body.join(' '), links)))
+          continue
+        }
+
+        const para = []
+        while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*(#{1,6}\s|```|\||>\s?|([-*]|\d+\.)\s)/.test(lines[i])) {
+          para.push(lines[i])
+          i += 1
+        }
+        if (para.length === 0) { para.push(lines[i]); i += 1 }
+        blocks.push(h('p', { key: key(), className: 'dsh-cli-p' }, inlineNodes(h, para.join('\n'), links)))
+      }
+      return blocks
+    }
+
+    /** Consecutive same-tone rows become one card; tool/output rows stay monospace. */
+    function groupRows(rows) {
+      const groups = []
+      for (const row of rows) {
+        const tone = row.tone === 'user' || row.tone === 'assistant' ? row.tone : 'meta'
+        const last = groups.length > 0 ? groups[groups.length - 1] : null
+        if (tone !== 'meta' && last !== null && last.tone === tone) last.rows.push(row)
+        else groups.push({ tone, rows: [row] })
+      }
+      return groups
+    }
+
+
+    function shortNumber(value) {
+      const number = typeof value === 'number' ? value : Number(value)
+      if (!Number.isFinite(number)) return ''
+      if (number >= 1e6) return `${(number / 1e6).toFixed(1)}M`
+      if (number >= 1e3) return `${(number / 1e3).toFixed(1)}k`
+      return String(number)
+    }
+
+  return {
+    asText,
+    describeEnd,
+    clip,
+    previewArguments,
+    editSummaryOf,
+    rowsOfEntry,
+    buildRows,
+    focusRows,
+    ansiSegments,
+    stripAnsi,
+    groupRows,
+    shortNumber,
+    inlineNodes,
+    linkify,
+    markdownBlocks,
+  }
+})()
+
+// ------------------------------------------------------------- registries
+// The four tables are plain data plus functions that take an explicit context.
+// They live at file scope so the factory, the shortcut service and Node tests
+// all read the same entries.
+
+// ------------------------------------------------------------------ modes
+// Validation, cycling and rendering all read this one table. A mode is a label
+// key plus a projection from the shared row model to a view.
+const DEFAULT_MODE = 'native'
+const MODE_ORDER = ['native', 'cards', 'log']
+const MODES = {
+  native: { id: 'native', labelKey: 'mode.native', project: view => view.native(view) },
+  cards: { id: 'cards', labelKey: 'mode.cards', project: view => view.cards(view) },
+  log: { id: 'log', labelKey: 'mode.log', project: view => view.log(view) },
+}
+
+/** The only mode validation in the plugin. */
+function normalizeMode(id, fallback = DEFAULT_MODE) {
+  if (typeof id === 'string' && Object.prototype.hasOwnProperty.call(MODES, id)) return id
+  if (typeof fallback === 'string' && Object.prototype.hasOwnProperty.call(MODES, fallback)) return fallback
+  return DEFAULT_MODE
+}
+
+function nextMode(id) {
+  const current = normalizeMode(id)
+  return MODE_ORDER[(MODE_ORDER.indexOf(current) + 1) % MODE_ORDER.length]
+}
+
+const HELP_GROUPS = [
+  { id: 'session', titleKey: 'help.group.session' },
+  { id: 'display', titleKey: 'help.group.display' },
+  { id: 'input', titleKey: 'help.group.input' },
+  { id: 'diag', titleKey: 'help.group.diag' },
+]
+
+/** Render the grouped /help listing from the command table itself. */
+function formatHelp(commands, groups, t, skills) {
+  const lines = []
+  const listed = new Set()
+  for (const group of groups) {
+    lines.push(`[${t(group.titleKey)}]`)
+    const rows = commands
+      .filter(command => command.group === group.id)
+      .sort((left, right) => (left.order || 0) - (right.order || 0))
+    for (const command of rows) {
+      listed.add(command.name)
+      lines.push(`  /${command.name}  ${t(command.hintKey)}`)
+    }
+  }
+  const extra = commands.filter(command => !listed.has(command.name))
+  if (extra.length > 0) {
+    lines.push(`[${t('help.group.other')}]`)
+    for (const command of extra) lines.push(`  /${command.name}  ${t(command.hintKey)}`)
+  }
+  lines.push('', `[${t('help.group.missing')}]`, `  !  ${t('help.missingShell')}`)
+  lines.push('', t('help.keys'), `  ${t('help.keysList')}`)
+  if (skills.length > 0) lines.push('', `${t('overlay.skills')}: ${skills.slice(0, 8).map(skill => skill.name).join(', ')}${skills.length > 8 ? ' …' : ''}`)
+  lines.push('', t('help.tail'))
+  return lines
+}
+
+    async function runHelp(cmd, arg) {
+      const { t, skills, setLocal } = cmd
+      setLocal(previous => previous.concat({
+        tone: 'dim',
+        text: formatHelp(cmd.commands, cmd.helpGroups, t, skills).join('\n'),
+      }))
+    }
+
+    async function runStatus(cmd, arg) {
+      const { setOverlay } = cmd
+      const rest = arg.rest
+      setOverlay('status')
+    }
+
+    async function runCost(cmd, arg) {
+      const { projectionOf, faceRef, sessionId, t, setLocal } = cmd
+      const rest = arg.rest
+      const meter = projectionOf(faceRef.current, 'tokenMeter') || projectionOf(faceRef.current, 'usage')
+      const lines = [`session ${sessionId}`]
+      if (meter && typeof meter === 'object') {
+        for (const key of ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'totalTokens', 'contextUsedRatio']) {
+          if (meter[key] !== undefined) lines.push(`${key}: ${typeof meter[key] === 'number' ? Math.round(meter[key] * 100) / 100 : meter[key]}`)
+        }
+      } else {
+        lines.push(t('cmd.noUsage'))
+      }
+      setLocal(previous => previous.concat({ tone: 'dim', text: lines.join('\n') }))
+    }
+
+    async function runUsage(cmd, arg) {
+      const { usageNow, pressureNow, sessionId, shortNumber, t, setLocal } = cmd
+      const rest = arg.rest
+      const usage = usageNow()
+      const pressure = pressureNow()
+      const lines = [`session ${sessionId}`]
+      if (usage) {
+        for (const key of ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'totalTokens']) {
+          if (usage[key] !== undefined && usage[key] !== null) lines.push(`${key}: ${shortNumber(usage[key])}`)
+        }
+      }
+      if (pressure) {
+        const windowTokens = Number(pressure.contextWindow)
+        const rawTokens = pressure.pressureTokens ?? pressure.projectedTokens
+        const usedTokens = Number(rawTokens)
+        if (Number.isFinite(windowTokens) && Number.isFinite(usedTokens) && windowTokens > 0) {
+          lines.push(`context: ${Math.round((usedTokens / windowTokens) * 100)}% (${shortNumber(usedTokens)} / ${shortNumber(windowTokens)})`)
+        }
+      }
+      if (usage === null && pressure === null) lines.push(t('cmd.noUsage'))
+      // There is no billing projection in the Session, so cost is reported as absent.
+      lines.push(t('cmd.noCost'))
+      setLocal(previous => previous.concat({ tone: 'dim', text: lines.join('\n') }))
+    }
+
+    async function runContext(cmd, arg) {
+      const { pressureNow, breakdownNow, shortNumber, setLocal, t } = cmd
+      const rest = arg.rest
+      const pressure = pressureNow()
+      const breakdown = breakdownNow()
+      const lines = []
+      if (pressure) {
+        const windowTokens = Number(pressure.contextWindow)
+        const pressureTokens = Number(pressure.pressureTokens)
+        const projected = Number(pressure.projectedTokens)
+        if (Number.isFinite(windowTokens)) lines.push(`window: ${shortNumber(windowTokens)}`)
+        if (Number.isFinite(pressureTokens)) lines.push(`pressure: ${shortNumber(pressureTokens)}`)
+        if (Number.isFinite(projected)) lines.push(`projected: ${shortNumber(projected)}`)
+        if (Number.isFinite(windowTokens) && windowTokens > 0 && Number.isFinite(projected)) {
+          lines.push(`percent: ${Math.round((projected / windowTokens) * 100)}%`)
+        }
+      }
+      if (breakdown) {
+        for (const key of ['systemTokens', 'toolsTokens', 'messageTokens']) {
+          if (breakdown[key] !== undefined) lines.push(`${key}: ${shortNumber(breakdown[key])}`)
+        }
+      }
+      setLocal(previous => previous.concat({ tone: 'dim', text: lines.length > 0 ? lines.join('\n') : t('cmd.noContext') }))
+    }
+
+    async function runPlan(cmd, arg) {
+      const { projectionOf, faceRef, todosNow, t, setLocal } = cmd
+      const rest = arg.rest
+      const plan = projectionOf(faceRef.current, 'plan')
+      const todos = todosNow()
+      const lines = []
+      if (plan && typeof plan === 'object') {
+        const state = plan.active === true ? t('status.active') : t('status.inactive')
+        lines.push(`plan: ${state}${plan.pending === true ? ` · ${t('status.pending')}` : ''}`)
+      }
+      for (const todo of todos) {
+        const mark = todo.status === 'completed' ? '☑' : todo.status === 'in_progress' ? '◐' : '☐'
+        lines.push(`${mark} ${String(todo.content || todo.text || todo.title || '')}`)
+      }
+      if (lines.length === 0) lines.push(t('cmd.noPlan'))
+      setLocal(previous => previous.concat({ tone: 'dim', text: lines.join('\n') }))
+    }
+
+    async function runDiff(cmd, arg) {
+      const { entries, editSummaryOf, setLocal, t } = cmd
+      const rest = arg.rest
+      const edits = []
+      for (const entry of entries) {
+        if (!entry || entry.type !== 'event' || !entry.event || entry.event.type !== 'tool/call') continue
+        const edit = editSummaryOf(entry.event.data)
+        if (edit === null) continue
+        edits.push({
+          tone: 'edit',
+          text: `✎ ${edit.file}  +${edit.added}${edit.removed > 1 ? ` −${edit.removed}` : ''}`,
+          path: edit.file,
+          file: edit.file,
+          added: edit.added,
+          removed: edit.removed,
+          diff: edit.diff,
+        })
+      }
+      if (edits.length === 0) {
+        setLocal(previous => previous.concat({ tone: 'dim', text: t('cmd.noDiff') }))
+        return
+      }
+      setLocal(previous => previous.concat(
+        { tone: 'dim', text: t('cmd.diffHeader', { count: edits.length }) },
+        edits.slice(-40),
+      ))
+    }
+
+    async function runCopy(cmd, arg) {
+      const { assistantTexts, setLocal, t, setNotice, copyToClipboard } = cmd
+      const rest = arg.rest
+      const replies = assistantTexts()
+      if (replies.length === 0) {
+        setLocal(previous => previous.concat({ tone: 'dim', text: t('cmd.noCopy') }))
+        return
+      }
+      const index = rest === '' ? 1 : Number(rest)
+      if (!Number.isInteger(index) || index < 1) {
+        setLocal(previous => previous.concat({ tone: 'error', text: t('cmd.copyUsage') }))
+        return
+      }
+      if (index > replies.length) {
+        setNotice(t('cmd.copyOutOfRange', { count: replies.length }))
+        return
+      }
+      const body = replies[replies.length - index]
+      copyToClipboard(body).then(ok => setNotice(ok ? t('cmd.copyDone', { index }) : t('cmd.exportFailed')))
+    }
+
+    async function runModel(cmd, arg) {
+      const { setCursor, setOverlay } = cmd
+      const rest = arg.rest
+      setCursor(0)
+      setOverlay('model')
+    }
+
+    async function runEffort(cmd, arg) {
+      const { effortNow, serviceOf, ctx, t, setLocal } = cmd
+      const rest = arg.rest
+      const current = effortNow()
+      const sessionService = serviceOf(ctx, 'remote.session')
+      const lines = []
+      if (current === null) {
+        lines.push(t('cmd.effortUnavailable'))
+      } else {
+        lines.push(`model: ${current.provider} / ${current.model}`)
+        lines.push(`effort: ${current.effort === '' ? t('status.defaultEffort') : current.effort}`)
+        let note = ''
+        let options = null
+        if (!sessionService || typeof sessionService.modelCatalog !== 'function') {
+          note = t('cmd.effortUnavailable')
+        } else {
+          try {
+            const result = await sessionService.modelCatalog()
+            if (!cmd.isAlive || !cmd.isAlive()) return
+            if (!result || result.ok === false) {
+              note = result && result.error ? `${result.error.code}: ${result.error.message}` : t('cmd.effortUnavailable')
+            } else {
+              for (const group of result.value.groups || []) {
+                for (const model of group.models || []) {
+                  if (group.id !== current.provider || model.id !== current.model) continue
+                  if (model.reasoning && Array.isArray(model.reasoning.efforts)) {
+                    options = { efforts: model.reasoning.efforts, defaultEffort: model.reasoning.defaultEffort }
+                  }
+                }
+              }
+            }
+          } catch (error) {
+            note = String(error && error.message || error)
+          }
+        }
+        if (options === null) {
+          lines.push(note === '' ? t('cmd.effortUnavailable') : note)
+        } else {
+          lines.push('options:')
+          for (const effort of options.efforts) {
+            const id = String(effort.id)
+            const name = effort.name ? ` (${effort.name})` : ''
+            const active = current.effort !== '' && id === current.effort
+            const fallback = options.defaultEffort !== undefined && String(options.defaultEffort) === id
+            lines.push(`  ${id}${name}${active ? ' ←' : fallback ? ` · ${t('status.defaultEffort')}` : ''}`)
+          }
+        }
+      }
+      setLocal(previous => previous.concat({ tone: 'dim', text: lines.join('\n') }))
+    }
+
+    async function runFocus(cmd, arg) {
+      const { focus, setFocus, sessionId, setNotice, t } = cmd
+      const rest = arg.rest
+      const next = !focus
+      setFocus(next)
+      try { localStorage.setItem(`dsh-cli.focus.${sessionId}`, next ? '1' : '0') } catch { /* optional */ }
+      setNotice(next ? t('cmd.focusOn') : t('cmd.focusOff'))
+    }
+
+    async function runBranch(cmd, arg) {
+      const { fixedSessionId, props, setNotice, t, sessions, maxSeqNow, sessionId, branchEchoRef, addTab, setSessionId, title, serviceOf, ctx, setTabTitles } = cmd
+      const rest = arg.rest
+      // The pane layout owns its active session; only the in-column view is
+      // a true read-only view that cannot switch away.
+      const canSwitch = fixedSessionId === null || typeof props.onSwitch === 'function'
+      if (!canSwitch) { setNotice(t('cmd.fixedViewNoSwitch')); return }
+      if (!sessions || typeof sessions.fork !== 'function') { setNotice(t('cmd.branchFailed')); return }
+      const cut = maxSeqNow()
+      try {
+        const request = { sessionId }
+        if (cut > 0) request.atSeq = cut
+        const child = await sessions.fork(request)
+        if (!cmd.isAlive || !cmd.isAlive()) return
+        const created = typeof child === 'string'
+          ? child
+          : child && (child.sessionId || child.id || (child.session && child.session.sessionId))
+        if (typeof created !== 'string' || created === '') { setNotice(t('rewind.failed')); return }
+        const oldId = String(sessionId)
+        // Full ids: the echo tells the user to run /resume <old>, so a
+        // truncated suffix would not be usable.
+        const echo = t('cmd.branchDone', { id: created, old: oldId })
+        // The session switch resets local rows; hand the echo across that reset.
+        branchEchoRef.current.push({ tone: 'dim', text: echo })
+        addTab(created)
+        if (typeof props.onSwitch === 'function') props.onSwitch(created)
+        else setSessionId(created)
+        const oldTitle = title || ''
+        const sessionService = serviceOf(ctx, 'remote.session')
+        if (oldTitle !== '' && sessionService && typeof sessionService.rename === 'function') {
+          let renamed = null
+          try {
+            renamed = await sessionService.rename({ sessionId: created, title: `${oldTitle} (Branch)` })
+            if (!cmd.isAlive || !cmd.isAlive()) return
+          } catch (error) {
+            renamed = { ok: false, error: { message: String(error && error.message || error) } }
+          }
+          if (renamed && renamed.ok !== false) setTabTitles(titles => ({ ...titles, [created]: `${oldTitle} (Branch)` }))
+          else setNotice(t('cmd.branchRenameFailed'))
+        }
+      } catch (reason) {
+        setNotice(String(reason && reason.message || reason))
+      }
+    }
+
+    async function runDoctor(cmd, arg) {
+      const { VERSION, sessionId, summary, sessions, serviceOf, ctx, PROBLEMS, TABS, setLocal } = cmd
+      const rest = arg.rest
+      const checks = [
+        ['version', VERSION],
+        ['session', sessionId === null ? '-' : sessionId],
+        ['cwd', summary && summary.cwd ? summary.cwd : '-'],
+        ['sessions', sessions ? 'ok' : 'missing'],
+        ['remote', serviceOf(ctx, 'remote') ? 'ok' : 'missing'],
+        ['sidebarRight', serviceOf(ctx, 'sidebarRight') ? 'ok' : 'missing'],
+        ['uiWorkspace', serviceOf(ctx, 'uiWorkspace') ? 'ok' : 'missing'],
+        ['shortcuts', serviceOf(ctx, 'shortcuts') ? 'ok' : 'missing'],
+        ['problems', String(PROBLEMS.length)],
+        ['tabs', String(TABS.list.length)],
+      ]
+      // @ needs a directory backend; report it instead of failing silently later.
+      let backend = 'unknown'
+      try {
+        const workspace = serviceOf(ctx, 'uiWorkspace')
+        const host = serviceOf(ctx, 'remote')
+        const home = host && host.$host && host.$host.home ? host.$host.home : undefined
+        if (workspace && typeof workspace.listDirectory === 'function' && home) {
+          const listing = await workspace.listDirectory(home)
+          if (!cmd.isAlive || !cmd.isAlive()) return
+          const count = listing && Array.isArray(listing.entries) ? listing.entries.length : 0
+          backend = `ok (${count} entries)`
+        } else {
+          backend = 'missing'
+        }
+      } catch (error) {
+        backend = String(error && error.message || error).slice(0, 60)
+      }
+      checks.push(['directoryBackend', backend])
+      setLocal(previous => previous.concat({ tone: 'dim', text: checks.map(([k, v]) => `${k}: ${v}`).join('\n') }))
+    }
+
+    async function runProbe(cmd, arg) {
+      const { faceRef, setLocal } = cmd
+      const rest = arg.rest
+      const face = faceRef.current
+      const lines = []
+      try {
+        lines.push(`face keys: ${Object.keys(face).sort().join(', ')}`)
+      try {
+        const projections = face.projections
+        lines.push(`projection object: ${projections ? Object.keys(projections).sort().join(', ') : 'none'}`)
+        const known = ['tokenMeter', 'usage', 'sessionStats', 'plan', 'todo', 'todos', 'context', 'model']
+        for (const key of known) {
+          try {
+            const value = projections && typeof projections.faceOf === 'function' ? projections.faceOf(key) : undefined
+            if (value !== undefined && value !== null) lines.push(`proj ${key}: ${JSON.stringify(value).slice(0, 140)}`)
+          } catch (error) {
+            lines.push(`proj ${key} threw`)
+          }
+        }
+      } catch (error) {
+        lines.push(`projection probe failed: ${String(error && error.message || error).slice(0, 60)}`)
+      }
+      } catch (error) {
+        lines.push(`face keys failed: ${String(error && error.message || error)}`)
+      }
+      try {
+        const snapshot = face.getSnapshot()
+        lines.push(`snapshot keys: ${Object.keys(snapshot).sort().join(', ')}`)
+      } catch (error) {
+        lines.push(`snapshot failed: ${String(error && error.message || error)}`)
+      }
+      try {
+        const remote = face && face.remote
+        if (remote && typeof remote === 'object') {
+          lines.push(`remote keys: ${Object.keys(remote).sort().join(', ')}`)
+          if (remote.session && typeof remote.session === 'object') {
+            lines.push(`fn search: ${typeof remote.session.search}, fn control: ${typeof remote.session.control}, fn page: ${typeof remote.session.page}`)
+            if (remote.session.control && typeof remote.session.control === 'object') {
+              lines.push(`control keys: ${Object.keys(remote.session.control).sort().join(', ')}`)
+            }
+          }
+          if (remote.session && typeof remote.session === 'object') {
+            lines.push(`remote.session keys: ${Object.keys(remote.session).sort().join(', ')}`)
+          }
+        }
+      } catch (error) {
+        lines.push(`remote failed: ${String(error && error.message || error)}`)
+      }
+      try {
+        const remote = face && face.remote
+        if (remote && remote.session && typeof remote.session.search === 'function') {
+          const shapes = [
+            ['string', 'test'],
+            ['{text}', { text: 'test' }],
+            ['{q}', { q: 'test' }],
+            ['{query,limit}', { query: 'test', limit: 5 }],
+            ['{query,scope}', { query: 'test', scope: 'all' }],
+          ]
+          for (const [label, arg] of shapes) {
+            try {
+              const outcome = await remote.session.search(arg)
+              const code = outcome && outcome.ok === false ? `ERR ${outcome.error && outcome.error.code}` : `OK ${JSON.stringify(outcome).slice(0, 80)}`
+              lines.push(`search ${label} → ${code}`)
+            } catch (error) {
+              lines.push(`search ${label} threw: ${String(error && error.message || error).slice(0, 60)}`)
+            }
+          }
+        }
+      } catch (error) {
+        lines.push(`search error: ${String(error && error.message || error).slice(0, 200)}`)
+      }
+      try {
+        const remote = face && face.remote
+        if (remote && remote.session && typeof remote.session.control === 'function') {
+          try {
+            const outcome = await remote.session.control()
+            lines.push(`control() → ${outcome && outcome.ok === false ? `ERR ${outcome.error && outcome.error.code}` : JSON.stringify(outcome).slice(0, 220)}`)
+          } catch (error) {
+            lines.push(`control() threw: ${String(error && error.message || error).slice(0, 90)}`)
+          }
+        }
+      } catch (error) {
+        lines.push(`control probe failed: ${String(error && error.message || error).slice(0, 60)}`)
+      }
+      for (const name of ['clear', 'reset', 'compact', 'fork', 'rewind', 'setPermissionPreset', 'setPreset']) {
+        if (face && typeof face[name] === 'function') lines.push(`fn ${name}: yes`)
+      }
+      if (!cmd.isAlive || !cmd.isAlive()) return
+      setLocal(previous => previous.concat({ tone: 'dim', text: lines.join('\n') }))
+    }
+
+    async function runJobs(cmd, arg) {
+      const { projectionOf, faceRef, setLocal, t } = cmd
+      const rest = arg.rest
+      const candidates = ['jobs', 'backgroundJobs', 'tasks', 'subagents', 'agents', 'plan', 'tokenMeter']
+      const lines = []
+      for (const key of candidates) {
+        const value = projectionOf(faceRef.current, key)
+        if (value !== undefined && value !== null) {
+          const text = typeof value === 'object' ? JSON.stringify(value).slice(0, 120) : String(value)
+          lines.push(`${key}: ${text}`)
+        }
+      }
+      setLocal(previous => previous.concat({ tone: 'dim', text: lines.length > 0 ? lines.join('\n') : t('cmd.noJobs') }))
+    }
+
+    async function runVim(cmd, arg) {
+      const { setVim, setVimNormal, setNotice, vim, t } = cmd
+      const rest = arg.rest
+      setVim(value => !value)
+      setVimNormal(false)
+      setNotice(vim ? t('cmd.vimOff') : t('cmd.vimOn'))
+    }
+
+    async function runExport(cmd, arg) {
+      const { displayRows, setNotice, t, copyToClipboard } = cmd
+      const rest = arg.rest
+      const body = displayRows.map(row => row.text).join('\n')
+      if (body.trim() === '') {
+        setNotice(t('cmd.nothingToExport'))
+        return
+      }
+      copyToClipboard(body).then(ok => setNotice(ok ? t('cmd.exported') : t('cmd.exportFailed')))
+    }
+
+    async function runNew(cmd, arg) {
+      const { fixedSessionId, setNotice, t, setOverlay, openNewSession } = cmd
+      const rest = arg.rest
+      if (fixedSessionId !== null) {
+        setNotice(t('cmd.fixedViewNoSwitch'))
+        return
+      }
+      setOverlay(null)
+      await openNewSession()
+    }
+
+    async function runInit(cmd, arg) {
+      const { submit, t } = cmd
+      const rest = arg.rest
+      // Ask the agent directly instead of leaving a prompt in the box.
+      await submit(t('cmd.initPrompt'))
+    }
+
+    async function runClear(cmd, arg) {
+      const { face, setLocal, setExpanded, setViewCleared, setNotice, t } = cmd
+      const rest = arg.rest
+      // Prefer a Host /clear (which drops context); fall back to clearing the view.
+      let handled = false
+      try {
+        const result = await face.command('/clear')
+        if (!cmd.isAlive || !cmd.isAlive()) return
+        handled = Boolean(result && result.ok !== false && result.value && result.value.matched !== false)
+      } catch {
+        handled = false
+      }
+      setLocal([])
+      setExpanded({})
+      setViewCleared(true)
+      setNotice(handled ? t('cmd.clearedHost') : t('cmd.cleared'))
+    }
+
+    async function runCompact(cmd, arg) {
+      const { face, setNotice, t } = cmd
+      const rest = arg.rest
+      try {
+        const result = await face.command('/compact')
+        if (!cmd.isAlive || !cmd.isAlive()) return
+        if (result && result.ok === false) setNotice(`${result.error.code}: ${result.error.message}`)
+        else if (result && result.value && result.value.matched === false) setNotice(t('cmd.noCompact'))
+        else setNotice(t('cmd.compacted'))
+      } catch (reason) {
+        setNotice(String(reason && reason.message || reason))
+      }
+    }
+
+    async function runResume(cmd, arg) {
+      const { fixedSessionId, props, setNotice, t, setPickQuery, setPicking } = cmd
+      const rest = arg.rest
+      // The in-column view cannot switch Sessions, so it says so instead of
+      // showing a list whose rows would silently do nothing.
+      if (fixedSessionId !== null
+        && typeof props.onSwitch !== 'function'
+        && typeof props.onPick !== 'function') {
+        setNotice(t('cmd.fixedViewNoSwitch'))
+        return
+      }
+      setPickQuery('')
+      setPicking(true)
+    }
+
+    async function runRename(cmd, arg) {
+      const { face, setLocal, setNotice, setTabTitles, sessionId, t } = cmd
+      const rest = arg.rest
+      if (rest === '') {
+        setLocal(previous => previous.concat({ tone: 'error', text: t('cmd.renameUsage') }))
+        return
+      }
+      try {
+        const result = await face.rename(rest)
+        if (!cmd.isAlive || !cmd.isAlive()) return
+        if (result && result.ok === false) setNotice(`${result.error.code}: ${result.error.message}`)
+        else {
+          setTabTitles(titles => ({ ...titles, [sessionId]: rest }))
+          setLocal(previous => previous.concat({ tone: 'dim', text: t('cmd.renamedTo', { title: rest }) }))
+        }
+      } catch (reason) {
+        setNotice(String(reason && reason.message || reason))
+      }
+    }
+
+    async function runRewind(cmd, arg) {
+      const { openRewind } = cmd
+      const rest = arg.rest
+      openRewind()
+    }
+
+const COMMAND_SPECS = [
+  { name: 'status', hintKey: 'cmd.status', group: 'display', order: 0, run: runStatus },
+  { name: 'rename', hintKey: 'cmd.rename', group: 'session', order: 3, run: runRename },
+  { name: 'resume', hintKey: 'cmd.resume', group: 'session', order: 2, run: runResume },
+  { name: 'rewind', hintKey: 'cmd.rewind', group: 'session', order: 1, run: runRewind },
+  { name: 'branch', hintKey: 'cmd.branch', group: 'session', order: 0, run: runBranch },
+  { name: 'help', hintKey: 'cmd.help', group: 'input', order: 0, run: runHelp },
+  { name: 'clear', hintKey: 'cmd.clear', group: 'session', order: 5, run: runClear },
+  { name: 'compact', hintKey: 'cmd.compact', group: 'session', order: 6, run: runCompact },
+  { name: 'cost', hintKey: 'cmd.cost', group: 'display', order: 3, run: runCost },
+  { name: 'usage', hintKey: 'cmd.usage', group: 'display', order: 1, run: runUsage },
+  { name: 'context', hintKey: 'cmd.context', group: 'display', order: 2, run: runContext },
+  { name: 'plan', hintKey: 'cmd.plan', group: 'display', order: 9, run: runPlan },
+  { name: 'diff', hintKey: 'cmd.diff', group: 'display', order: 4, run: runDiff },
+  { name: 'copy', hintKey: 'cmd.copy', group: 'display', order: 5, run: runCopy },
+  { name: 'focus', hintKey: 'cmd.focus', group: 'display', order: 6, run: runFocus },
+  { name: 'model', hintKey: 'cmd.model', group: 'display', order: 7, run: runModel },
+  { name: 'effort', hintKey: 'cmd.effort', group: 'display', order: 8, run: runEffort },
+  { name: 'doctor', hintKey: 'cmd.doctor', group: 'diag', order: 0, run: runDoctor },
+  { name: 'init', hintKey: 'cmd.init', group: 'diag', order: 3, run: runInit },
+  { name: 'new', hintKey: 'cmd.new', group: 'session', order: 4, run: runNew },
+  { name: 'export', hintKey: 'cmd.export', group: 'display', order: 11, run: runExport },
+  { name: 'vim', hintKey: 'cmd.vim', group: 'display', order: 10, run: runVim },
+  { name: 'jobs', hintKey: 'cmd.jobs', group: 'diag', order: 1, run: runJobs },
+  { name: 'probe', hintKey: 'cmd.probe', group: 'diag', order: 2, run: runProbe },
+]
+
+// ---------------------------------------------------------------- overlays
+// One entry per `setOverlay(id)` value. Unknown ids resolve to nothing; there
+// is deliberately no "default to the model picker" branch any more.
+
+const HIST_SCOPES = ['anywhere', 'session', 'project']
+
+const KEY_SHEET = [
+  ['!', 'for shell mode'],
+  ['/', 'for commands'],
+  ['@', 'for file paths'],
+  ['/btw', 'for side question'],
+  ['esc esc', 'to clear input'],
+  ['shift+tab', 'to cycle modes'],
+  ['ctrl+o', 'to see full transcript'],
+  ['ctrl+t', 'to toggle tasks'],
+  ['opt+p', 'to switch model'],
+  ['backslash (\\) then enter', 'for newline'],
+  ['ctrl+shift+_', 'to undo'],
+  ['ctrl+z', 'to suspend'],
+  ['ctrl+v', 'to paste images'],
+  ['ctrl+s', 'to stash prompt'],
+  ['ctrl+g', 'to edit in $EDITOR'],
+  ['/keybindings', 'to customize'],
+]
+
+/** The table key for one keyboard event; history uses Ctrl+S as a scope key. */
+function overlayKeyId(event) {
+  if ((event.ctrlKey || event.metaKey) && event.code === 'KeyS') return 'Ctrl+S'
+  return event.key
+}
+
+/** Dispatch one overlay key through its table entry. Unknown ids/keys are no-ops. */
+function dispatchOverlayKey(id, event, view) {
+  const spec = OVERLAY_SPECS[id]
+  if (!spec) return false
+  const handler = spec.keys[overlayKeyId(event)]
+  if (typeof handler !== 'function') return false
+  handler(event, view)
+  return true
+}
+
+function overlayTitleFor(id, view) {
+  const spec = OVERLAY_SPECS[id]
+  return spec ? spec.title(view) : ''
+}
+
+function overlayBodyFor(id, view) {
+  const spec = OVERLAY_SPECS[id]
+  return spec ? spec.body(view) : null
+}
+
+const OVERLAY_SPECS = {
+  preview: {
+    id: 'preview',
+    titleKey: 'overlay.preview',
+    title: view => `${view.t('overlay.preview')} · ${view.preview ? view.preview.path : ''}`,
+    body: view => {
+      const { h, t, setOverlay, preview } = view
+      return h('div', { className: 'dsh-cli-file-view' }, [
+        h('pre', { key: 't', className: 'dsh-cli-pre' }, preview ? String(preview.text).slice(0, 20000) : ''),
+        h('div', { key: 'f', className: 'dsh-cli-file-foot' }, [
+          h('span', { key: 'n' }, preview ? `${String(preview.text).split('\n').length} ${t('preview.lines')} · ${preview.size} B` : ''),
+          h('button', { key: 'x', type: 'button', className: 'dsh-cli-cta', onClick: () => setOverlay(null) }, t('preview.close')),
+        ]),
+      ])
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+    },
+  },
+
+  turns: {
+    id: 'turns',
+    titleKey: 'overlay.turns',
+    title: view => view.t('overlay.turns'),
+    body: view => {
+      const { h, t, setOverlay, turnNumbers, flowRef, groupRows, displayRows, setGroups } = view
+      return h('div', { className: 'dsh-cli-matches' }, turnNumbers.length === 0
+        ? [h('div', { key: 'none', className: 'dsh-cli-empty' }, t('overlay.noTurns'))]
+        : turnNumbers.slice().reverse().map(turn => h('button', {
+          key: turn,
+          type: 'button',
+          onClick: () => {
+            setOverlay(null)
+            const findTarget = () => flowRef.current && flowRef.current.querySelector(`[data-turn="${turn}"]`)
+            const target = findTarget()
+            if (!target) {
+              // The row may live inside a collapsed process group; open them and retry once.
+              setGroups(() => {
+                const next = {}
+                for (const group of groupRows(displayRows)) next[group.key] = true
+                return next
+              })
+              setTimeout(() => {
+                const later = findTarget()
+                if (later && typeof later.scrollIntoView === 'function') later.scrollIntoView({ block: 'center' })
+              }, 120)
+            } else if (typeof target.scrollIntoView === 'function') {
+              target.scrollIntoView({ block: 'center' })
+            }
+          },
+        }, `${t('overlay.turn')} ${turn}`)))
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+    },
+  },
+
+  todos: {
+    id: 'todos',
+    titleKey: 'overlay.todos',
+    title: view => view.t('overlay.todos'),
+    body: view => {
+      const { h, t, todosNow } = view
+      return h('div', { className: 'dsh-cli-matches' }, todosNow().length === 0
+        ? [h('div', { key: 'none', className: 'dsh-cli-empty' }, t('overlay.noTodos'))]
+        : todosNow().map((todo, index) => h('div', {
+          key: index,
+          className: 'dsh-cli-todo',
+        }, `${todo.status === 'completed' ? '☑' : todo.status === 'in_progress' ? '◐' : '☐'} ${String(todo.content || todo.text || todo.title || '')}`)))
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+    },
+  },
+
+  files: {
+    id: 'files',
+    titleKey: 'overlay.files',
+    title: view => view.t('overlay.files'),
+    body: view => {
+      const { h, t, atEntries, atNote, query, atDir, setDraft, setQuery, loadAtEntries, setOverlay } = view
+      return h('div', { className: 'dsh-cli-matches' }, [
+        atEntries.length === 0
+          ? h('div', { key: 'none', className: 'dsh-cli-empty' }, `${t('overlay.noFiles')} · ${atNote}`)
+          : null,
+        ...atEntries
+          .filter(name => query === '' || name.toLowerCase().includes(query.toLowerCase()))
+          .map((name, index) => h('button', {
+            key: index,
+            type: 'button',
+            onClick: () => {
+              const full = atDir ? `${String(atDir).replace(/\/+$/, '')}/${name}` : name
+              setDraft(value => value.replace(/@[^\s@]*$/, `@${full}${full.endsWith('/') ? '' : '/'}`))
+              setQuery('')
+              loadAtEntries(full)
+              setOverlay('files')
+            },
+          }, `${name}${name.endsWith('/') ? '' : '/'}`)),
+      ])
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+    },
+  },
+
+  history: {
+    id: 'history',
+    titleKey: 'overlay.history',
+    title: view => `${view.t('overlay.history')} · ${view.historyList === null ? 0 : view.historyList.unified.length}`,
+    body: view => {
+      const { h, t, historyList, cursor, query, setQuery, setCursor, setDraft, setAutoPick, setSessionId, setOverlay, setNotice, relativeAgo, dispatchOverlayKey } = view
+      const localMatches = historyList === null ? [] : historyList.local
+      const scoped = historyList === null ? [] : historyList.scoped
+      const unified = historyList === null ? [] : historyList.unified
+      const selected = unified.length === 0 ? '' : unified[Math.max(0, Math.min(cursor, unified.length - 1))].text
+      return h('div', { className: 'dsh-cli-hist', ref: view.historyRef }, [
+        h('div', { key: 'left', className: 'dsh-cli-hist-left' }, [
+          h('input', {
+            key: 'q',
+            className: 'dsh-cli-search',
+            autoFocus: true,
+            value: query,
+            placeholder: t('overlay.search'),
+            onChange: event => setQuery(event.target.value),
+            onKeyDown: event => { dispatchOverlayKey('history', event) },
+          }),
+          scoped.length === 0 ? null : h('div', { key: 'rh', className: 'dsh-cli-empty' }, `${t('overlay.crossSession')} ${scoped.length}`),
+          scoped.length === 0 ? null : h('div', { key: 'rl', className: 'dsh-cli-matches' }, scoped.map((hit, index) => h('button', {
+            key: `r${index}`,
+            type: 'button',
+            className: `dsh-cli-hist-hit${cursor === index ? ' dsh-cli-match-active' : ''}`,
+            onClick: () => {
+              // A mouse click keeps the "jump to that session" shortcut;
+              // Enter above adopts the prompt into this session instead.
+              setAutoPick(true)
+              setSessionId(hit.sessionId)
+              setOverlay(null)
+              setNotice(`${t('overlay.openedFrom')} ${String(hit.sessionId).slice(-8)}`)
+            },
+          }, [
+            h('span', { key: 't', className: 'dsh-cli-hist-time' }, relativeAgo(hit.at)),
+            h('span', { key: 'x', className: 'dsh-cli-hist-text' }, `${String(hit.sessionId).slice(-6)} · ${hit.text}`),
+          ]))),
+          h('div', { key: 'm', className: 'dsh-cli-matches' },
+            localMatches.map((text, index) => {
+              const at = unified[scoped.length + index] ? unified[scoped.length + index].at : undefined
+              return h('button', {
+                key: index,
+                type: 'button',
+                className: scoped.length + index === cursor ? 'dsh-cli-match-active' : undefined,
+                onClick: () => { setDraft(text); setOverlay(null) },
+              }, at === undefined
+                ? h('span', { key: 'x', className: 'dsh-cli-hist-text' }, text)
+                : [h('span', { key: 't', className: 'dsh-cli-hist-time' }, relativeAgo(at)), h('span', { key: 'x', className: 'dsh-cli-hist-text' }, text)])
+            })),
+          view.remoteLoading ? h('div', { key: 'searching', className: 'dsh-cli-hist-searching' }, t('overlay.searching')) : null,
+        ]),
+        view.historyNarrow ? null : h('div', { key: 'preview', className: 'dsh-cli-hist-preview' }, selected || t('overlay.noMatch')),
+      ])
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+      'Ctrl+S': (event, view) => {
+        event.preventDefault()
+        view.setHistScope(value => HIST_SCOPES[(HIST_SCOPES.indexOf(value) + 1) % HIST_SCOPES.length])
+      },
+      ArrowDown: (event, view) => {
+        event.preventDefault()
+        const length = view.historyList === null ? 0 : view.historyList.unified.length
+        view.setCursor(value => Math.max(0, Math.min(length - 1, value + 1)))
+      },
+      ArrowUp: (event, view) => {
+        event.preventDefault()
+        const length = view.historyList === null ? 0 : view.historyList.unified.length
+        view.setCursor(value => Math.max(0, Math.min(length - 1, value - 1)))
+      },
+      Tab: (event, view) => {
+        event.preventDefault()
+        const length = view.historyList === null ? 0 : view.historyList.unified.length
+        const step = event.shiftKey ? -1 : 1
+        view.setCursor(value => Math.max(0, Math.min(length - 1, value + step)))
+      },
+      Enter: (event, view) => {
+        event.preventDefault()
+        const list = view.historyList === null ? [] : view.historyList.unified
+        const pick = list[Math.max(0, Math.min(view.cursor, list.length - 1))]
+        if (pick !== undefined) { view.setDraft(pick.text); view.setOverlay(null) }
+      },
+    },
+  },
+
+  commands: {
+    id: 'commands',
+    titleKey: 'overlay.commands',
+    title: view => view.t('overlay.commands'),
+    body: view => {
+      const { h, t, commands, query, cursor, setDraft, setOverlay, hostCommands, skills } = view
+      const visibleCommands = commands.filter(command => query === '' || `/${command.name}`.startsWith(`/${query}`))
+      const visibleHost = hostCommands.filter(name => query === '' || name.startsWith(query))
+      const visibleSkills = skills.filter(skill => query === '' || skill.name.startsWith(query))
+      let index = 0
+      const row = (key, className, label, onClick) => {
+        const active = index === cursor
+        index += 1
+        return h('button', {
+          key,
+          type: 'button',
+          className: active ? `dsh-cli-match-active${className ? ` ${className}` : ''}` : className,
+          onClick,
+        }, label)
+      }
+      return h('div', { className: 'dsh-cli-matches' }, [
+        ...visibleCommands.map((command, itemIndex) => row(
+          `c${itemIndex}`,
+          undefined,
+          `/${command.name}  ${command.hint}`,
+          () => { setDraft(`/${command.name} `); setOverlay(null) },
+        )),
+        visibleHost.length === 0 ? null : h('div', { key: 'hst', className: 'dsh-cli-empty' }, t('overlay.hostCmds')),
+        ...visibleHost.map((name, itemIndex) => row(
+          `h${itemIndex}`,
+          undefined,
+          `/${name}  ${t('overlay.fromHost')}`,
+          () => { setDraft(`/${name}`); setOverlay(null) },
+        )),
+        visibleSkills.length === 0 ? null : h('div', { key: 'sh', className: 'dsh-cli-empty' }, t('overlay.skills')),
+        ...visibleSkills.map((skill, itemIndex) => row(
+          `s${itemIndex}`,
+          undefined,
+          `⌁ ${skill.name}  ${skill.description}`,
+          () => { setDraft(`${t('skill.prefix')}${skill.name}`); setOverlay(null) },
+        )),
+      ])
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+      ArrowDown: (event, view) => {
+        event.preventDefault()
+        view.paletteMoved.current = true
+        const length = commandPaletteLength(view)
+        view.setCursor(value => Math.max(0, Math.min(length - 1, value + 1)))
+      },
+      ArrowUp: (event, view) => {
+        event.preventDefault()
+        view.paletteMoved.current = true
+        const length = commandPaletteLength(view)
+        view.setCursor(value => Math.max(0, Math.min(length - 1, value - 1)))
+      },
+      Tab: (event, view) => {
+        event.preventDefault()
+        const item = commandPaletteItems(view)[view.cursor]
+        const next = item === undefined
+          ? ''
+          : item.kind === 'command' ? `/${item.command.name} `
+            : item.kind === 'host' ? `/${item.name}`
+              : `${view.t('skill.prefix')}${item.skill.name}`
+        if (next !== '') {
+          view.setDraft(next)
+          view.setOverlay(null)
+          view.setQuery('')
+        }
+      },
+      Enter: (event, view) => {
+        event.preventDefault()
+        const typed = view.query.trim()
+        const moved = view.paletteMoved.current
+        if (!moved) {
+          const exactHost = view.hostCommands.find(name => name === typed)
+          if (exactHost !== undefined) {
+            view.paletteMoved.current = false
+            view.setOverlay(null)
+            view.setDraft('')
+            view.submit(`/${exactHost}`)
+            return
+          }
+          const exact = view.commands.find(command => command.name === typed)
+          if (exact !== undefined) {
+            view.paletteMoved.current = false
+            view.setOverlay(null)
+            view.setDraft('')
+            view.submit(`/${exact.name}`)
+            return
+          }
+        }
+        const item = commandPaletteItems(view)[view.cursor]
+        if (item) {
+          view.paletteMoved.current = false
+          if (item.kind === 'command') view.setDraft(`/${item.command.name} `)
+          else if (item.kind === 'host') view.setDraft(`/${item.name}`)
+          else view.setDraft(`${view.t('skill.prefix')}${item.skill.name}`)
+          view.setOverlay(null)
+        }
+      },
+    },
+  },
+
+  status: {
+    id: 'status',
+    titleKey: 'overlay.status',
+    title: view => view.t('overlay.status'),
+    body: view => {
+      const { h, statusSections } = view
+      return h('div', { className: 'dsh-cli-status' }, statusSections().map((section, index) => h('section', {
+        key: index,
+        className: 'dsh-cli-status-section',
+      }, [
+        h('h4', { key: 't', className: 'dsh-cli-status-title' }, section.title),
+        ...(section.rows || []).map((row, rowIndex) => h('div', {
+          key: `r${rowIndex}`,
+          className: 'dsh-cli-status-row',
+        }, [
+          h('span', { key: 'k', className: 'dsh-cli-status-k' }, row[0]),
+          h('span', { key: 'v', className: 'dsh-cli-status-v', title: row[1] }, row[1]),
+        ])),
+        section.list === undefined ? null : h('ul', { key: 'l', className: 'dsh-cli-status-list' },
+          section.list.map((item, itemIndex) => h('li', { key: itemIndex }, item))),
+        section.pre === undefined ? null : h('pre', { key: 'p', className: 'dsh-cli-status-pre' }, section.pre),
+      ])))
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+    },
+  },
+
+  keys: {
+    id: 'keys',
+    titleKey: 'overlay.keys',
+    title: view => view.t('overlay.keys'),
+    body: view => {
+      const { h, t, keySheet } = view
+      const half = Math.ceil(keySheet.length / 2)
+      const cells = []
+      for (let index = 0; index < half; index += 1) {
+        const left = keySheet[index]
+        const right = keySheet[index + half]
+        cells.push(h('span', { key: `k${index}`, className: 'dsh-cli-keys-key' }, left[0]))
+        cells.push(h('span', { key: `d${index}`, className: 'dsh-cli-keys-desc' }, left[1]))
+        if (right !== undefined) {
+          cells.push(h('span', { key: `k${index}r`, className: 'dsh-cli-keys-key' }, right[0]))
+          cells.push(h('span', { key: `d${index}r`, className: 'dsh-cli-keys-desc' }, right[1]))
+        }
+      }
+      return h('div', null, [
+        h('div', { key: 'grid', className: 'dsh-cli-keys' }, cells),
+        h('div', { key: 'foot', className: 'dsh-cli-hist-more' }, t('overlay.keysFoot')),
+      ])
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+      '?': (event, view) => { event.preventDefault(); view.setOverlay(null) },
+    },
+  },
+
+  rewind: {
+    id: 'rewind',
+    titleKey: 'overlay.rewind',
+    title: view => view.t('overlay.rewind'),
+    body: view => {
+      const { h, t, targets, rewindTo } = view
+      return h('div', { className: 'dsh-cli-matches' }, targets.length === 0
+        ? [h('div', { key: 'e', className: 'dsh-cli-empty' }, t('overlay.noRewind'))]
+        : targets.map((target, index) => h('button', {
+          key: index, type: 'button',
+          onClick: () => { rewindTo(target.seq) },
+        }, target.text)))
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+    },
+  },
+
+  model: {
+    id: 'model',
+    titleKey: 'overlay.model',
+    title: view => view.t('overlay.model'),
+    body: view => {
+      const { h, t, models, modelNote, cursor, describeModel, faceRef, chooseModel } = view
+      return h('div', { className: 'dsh-cli-matches' }, [
+        h('div', { key: 'n', className: 'dsh-cli-empty' }, `${t('overlay.modelNow')} ${describeModel(faceRef.current)}`),
+        modelNote === '' ? null : h('div', { key: 'e', className: 'dsh-cli-empty' }, modelNote),
+        ...models.map((entry, index) => h('button', {
+          key: index, type: 'button',
+          className: index === cursor ? 'dsh-cli-match-active' : undefined,
+          onClick: () => { chooseModel(entry) },
+        }, `${entry.provider} / ${entry.name}`)),
+      ])
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+      ArrowDown: (event, view) => {
+        event.preventDefault()
+        view.setCursor(value => Math.max(0, Math.min(view.models.length - 1, value + 1)))
+      },
+      ArrowUp: (event, view) => {
+        event.preventDefault()
+        view.setCursor(value => Math.max(0, Math.min(view.models.length - 1, value - 1)))
+      },
+      Enter: (event, view) => {
+        event.preventDefault()
+        const pick = view.models[Math.max(0, Math.min(view.cursor, view.models.length - 1))]
+        if (pick !== undefined) view.chooseModel(pick)
+      },
+    },
+  },
+}
+
+function commandPaletteItems(view) {
+  const commands = view.commands.filter(command => view.query === '' || `/${command.name}`.startsWith(`/${view.query}`))
+  const host = view.hostCommands.filter(name => view.query === '' || name.startsWith(view.query))
+  const skills = view.skills.filter(skill => view.query === '' || skill.name.startsWith(view.query))
+  return [
+    ...commands.map(command => ({ kind: 'command', command })),
+    ...host.map(name => ({ kind: 'host', name })),
+    ...skills.map(skill => ({ kind: 'skill', skill })),
+  ]
+}
+
+function commandPaletteLength(view) {
+  return commandPaletteItems(view).length
+}
+
+
+// ------------------------------------------------------------------- keys
+// Every key that the panel handles is one row here. The textarea dispatcher,
+// the single window listener and shortcuts.register all read this table.
+
+function dispatchKeys(specs, context, event, surface) {
+  for (const spec of specs) {
+    if (!spec.surface.includes(surface)) continue
+    if (surface === 'textarea' && spec.beforeComposition !== true
+      && event.nativeEvent && event.nativeEvent.isComposing) continue
+    if (!spec.when(context, event, surface)) continue
+    spec.run(context, event, surface)
+    return true
+  }
+  return false
+}
+
+function fallbackShortcutOf(event) {
+  if (!event) return ''
+  if (event.code === 'KeyR' && (event.ctrlKey === true || event.metaKey === true)
+    && event.altKey !== true && event.shiftKey !== true) return 'KeyR+ctrl/meta'
+  if (event.code === 'KeyP' && event.altKey === true
+    && event.ctrlKey !== true && event.metaKey !== true && event.shiftKey !== true) return 'KeyP+alt'
+  return ''
+}
+
+function isEditableTarget(target) {
+  if (!target || typeof target !== 'object') return false
+  const tag = String(target.tagName || '').toUpperCase()
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable === true
+}
+
+function referencedImageIds(text) {
+  return new Set([...String(text || '').matchAll(/\[img#([^\]]+)\]/g)].map(match => String(match[1])))
+}
+
+function referencedPasteIds(text) {
+  return new Set([...String(text || '').matchAll(/\[pasted #([^\s+\]]+)/g)].map(match => String(match[1])))
+}
+
+function referencedImages(pastes, text) {
+  const ids = referencedImageIds(text)
+  return (pastes || []).filter(image => image && ids.has(String(image.id)))
+}
+
+function restoredScrollTop(snapshot, scrollHeight, clientHeight) {
+  if (!snapshot) return 0
+  if (snapshot.pinned === true) return Math.max(0, Number(scrollHeight) || 0)
+  const oldMax = Math.max(1, Number(snapshot.height) - Number(snapshot.client))
+  const nextMax = Math.max(0, Number(scrollHeight) - Number(clientHeight))
+  const ratio = Math.max(0, Math.min(1, Number(snapshot.top) / oldMax))
+  return Math.min(nextMax, Math.round(ratio * nextMax))
+}
+
+function activityText(elapsed, steps, stalled) {
+  return stalled === true
+    ? `● 等待响应 · ${elapsed}s`
+    : `● 工作中 · ${elapsed}s · 步骤 ${steps}/99`
+}
+
+function shouldShowScrollButton(node) {
+  if (!node) return false
+  const top = Number(node.scrollTop)
+  const client = Number(node.clientHeight)
+  const height = Number(node.scrollHeight)
+  if (!Number.isFinite(top) || !Number.isFinite(client) || !Number.isFinite(height)) return false
+  return top + client < height - 24
+}
+
+/**
+ * A host composer that the CLI view has hidden is not an external editable
+ * field for ownership purposes: focus can remain inside it while display:none,
+ * and rejecting every window shortcut there was the "nothing works" failure.
+ */
+function isVisibleEditable(target) {
+  if (!isEditableTarget(target)) return false
+  try {
+    if (typeof target.closest === 'function' && target.closest('.dsh-cli-hide-composer')) return false
+    if (target.offsetParent === null) return false
+    if (typeof target.getBoundingClientRect === 'function') {
+      const rect = target.getBoundingClientRect()
+      if (!rect || rect.width === 0 || rect.height === 0) return false
+    }
+  } catch {
+    return false
+  }
+  return true
+}
+
+/**
+ * One key event belongs to one panel only.
+ * - focus inside a panel root: that panel owns it;
+ * - focus in any other editable field: nobody owns it;
+ * - focus on the page/browser chrome: the active panel (or the sole panel).
+ */
+function ownsWindow(ctx, event) {
+  const target = event && event.target
+  const root = target && typeof target.closest === 'function'
+    ? target.closest('.dsh-cli-root[data-panel-id]')
+    : null
+  if (root) return root.getAttribute('data-panel-id') === String(ctx.panelId)
+  const active = typeof document !== 'undefined' && document ? document.activeElement : null
+  if (isVisibleEditable(target) || isVisibleEditable(active)) return false
+  return ctx.active() === true || ctx.sole() === true
+}
+
+const HISTORY_SHORTCUT = {
+  id: 'dsh-cli.history',
+  labelKey: 'shortcut.history',
+  intent: 'history',
+  defaults: {
+    'desktop:macos': { code: 'KeyR', modifiers: ['control'] },
+    'desktop:windows': { code: 'KeyR', modifiers: ['control', 'shift'] },
+    'desktop:linux': { code: 'KeyR', modifiers: ['control', 'shift'] },
+  },
+}
+const MODEL_SHORTCUT = {
+  id: 'dsh-cli.model',
+  labelKey: 'shortcut.model',
+  intent: 'model',
+  defaults: {
+    'desktop:macos': { code: 'KeyP', modifiers: ['alt'] },
+    'desktop:windows': { code: 'KeyP', modifiers: ['alt'] },
+    'desktop:linux': { code: 'KeyP', modifiers: ['alt'] },
+  },
+}
+
+const KEY_SPECS = [
+  {
+    id: 'pickingEscape',
+    surface: ['window'],
+    when: (ctx, event) => {
+      if (!ctx.picking || event.key !== 'Escape') return false
+      const node = event.target
+      if (node && node.closest && node.closest('.dsh-cli-search')) return false
+      return ownsWindow(ctx, event)
+    },
+    run: (ctx, event) => {
+      event.preventDefault()
+      ctx.setPicking(false)
+    },
+  },
+  {
+    id: 'overlayEscapeWindow',
+    surface: ['window'],
+    when: (ctx, event) => {
+      if (ctx.overlay === null || event.key !== 'Escape') return false
+      const input = ctx.inputRef.current
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      if (input && active === input) return false
+      return ownsWindow(ctx, event)
+    },
+    run: (ctx, event) => {
+      event.preventDefault()
+      if (!ctx.dispatchOverlayKey(ctx.overlay, event)) ctx.setOverlay(null)
+    },
+  },
+  {
+    id: 'history',
+    surface: ['textarea', 'window'],
+    beforeComposition: true,
+    code: 'KeyR',
+    mods: ['ctrl', 'meta'],
+    shortcut: HISTORY_SHORTCUT,
+    when: (ctx, event, surface) => (event.ctrlKey || event.metaKey) && event.code === 'KeyR'
+      && (surface === 'textarea' || (event.target !== ctx.inputRef.current && ownsWindow(ctx, event))),
+    run: (ctx, event, surface) => {
+      event.preventDefault()
+      if (surface === 'window') event.stopPropagation()
+      ctx.setQuery('')
+      ctx.setCursor(0)
+      ctx.setOverlay('history')
+      const face = ctx.faceRef.current
+      if (face && typeof face.loadOlder === 'function') {
+        for (let page = 0; page < 6; page += 1) face.loadOlder().catch(() => {})
+      }
+    },
+  },
+  {
+    id: 'model',
+    surface: ['textarea', 'window'],
+    beforeComposition: true,
+    code: 'KeyP',
+    mods: ['alt'],
+    shortcut: MODEL_SHORTCUT,
+    when: (ctx, event, surface) => event.altKey && (event.code === 'KeyP' || event.key === 'π')
+      && (surface === 'textarea' || (event.target !== ctx.inputRef.current && ownsWindow(ctx, event))),
+    run: (ctx, event, surface) => {
+      event.preventDefault()
+      if (surface === 'window') event.stopPropagation()
+      // Open locally in every panel; the shortcut service still routes through
+      // the intent channel when it owns the key outside the textarea.
+      ctx.setCursor(0)
+      ctx.setOverlay('model')
+    },
+  },
+  {
+    id: 'overlayKeys',
+    surface: ['textarea'],
+    when: (ctx, event) => {
+      if (ctx.overlay === null) return false
+      const key = overlayKeyId(event)
+      if (key === 'Ctrl+S') return false
+      return Boolean(OVERLAY_SPECS[ctx.overlay] && OVERLAY_SPECS[ctx.overlay].keys[key])
+    },
+    run: (ctx, event) => { ctx.dispatchOverlayKey(ctx.overlay, event) },
+  },
+  {
+    id: 'keysOpen',
+    surface: ['textarea'],
+    when: (ctx, event) => event.key === '?' && !event.altKey && !event.ctrlKey && !event.metaKey
+      && ctx.overlay === null && ctx.draft === '',
+    run: (ctx, event) => {
+      event.preventDefault()
+      ctx.setOverlay('keys')
+    },
+  },
+  {
+    id: 'turns',
+    surface: ['textarea', 'window'],
+    code: 'KeyG',
+    mods: ['ctrl', 'meta'],
+    when: (ctx, event, surface) => (event.ctrlKey || event.metaKey) && event.code === 'KeyG'
+      && (surface === 'textarea' || (event.target !== ctx.inputRef.current && ownsWindow(ctx, event))),
+    run: (ctx, event, surface) => {
+      event.preventDefault()
+      if (surface === 'window') {
+        event.stopPropagation()
+        ctx.setOverlay('turns')
+      } else {
+        ctx.setOverlay(value => (value === 'turns' ? null : 'turns'))
+      }
+    },
+  },
+  {
+    id: 'todos',
+    surface: ['textarea', 'window'],
+    code: 'KeyT',
+    mods: ['ctrl', 'meta'],
+    when: (ctx, event, surface) => (event.ctrlKey || event.metaKey) && event.code === 'KeyT'
+      && (surface === 'textarea' || (event.target !== ctx.inputRef.current && ownsWindow(ctx, event))),
+    run: (ctx, event, surface) => {
+      event.preventDefault()
+      if (surface === 'window') {
+        event.stopPropagation()
+        ctx.setOverlay('todos')
+      } else {
+        ctx.setOverlay(value => (value === 'todos' ? null : 'todos'))
+      }
+    },
+  },
+  {
+    id: 'expand',
+    surface: ['textarea', 'window'],
+    code: 'KeyO',
+    mods: ['ctrl', 'meta'],
+    when: (ctx, event, surface) => (event.ctrlKey || event.metaKey) && event.code === 'KeyO'
+      && (surface === 'textarea' || (event.target !== ctx.inputRef.current && ownsWindow(ctx, event))),
+    run: (ctx, event, surface) => {
+      event.preventDefault()
+      if (surface === 'window') event.stopPropagation()
+      const rows = surface === 'textarea' ? ctx.allRows : (ctx.rowsRef.current || [])
+      const targets = rows.map((row, index) => (row.full !== undefined || row.diff !== undefined ? index : -1)).filter(index => index >= 0)
+      ctx.setExpanded(value => {
+        const anyOpen = targets.some(index => value[index] === true)
+        const next = {}
+        for (const index of targets) next[index] = !anyOpen
+        return next
+      })
+    },
+  },
+  {
+    id: 'stash',
+    surface: ['textarea'],
+    code: 'KeyS',
+    mods: ['ctrl', 'meta'],
+    when: (ctx, event) => (event.ctrlKey || event.metaKey) && event.code === 'KeyS',
+    run: (ctx, event) => {
+      event.preventDefault()
+      const stash = ctx.stashFor(`${ctx.paneKey}:${ctx.sessionId}`)
+      if (ctx.draft.trim() !== '') {
+        stash.push(ctx.draft)
+        ctx.setDraft('')
+        ctx.setNotice(`${ctx.t('input.stashed')} ${stash.length}`)
+      } else if (stash.length > 0) {
+        ctx.setDraft(stash.pop())
+        ctx.setNotice(ctx.t('input.restored'))
+      } else {
+        ctx.setNotice(ctx.t('input.stashEmpty'))
+      }
+    },
+  },
+  {
+    id: 'clearView',
+    surface: ['textarea', 'window'],
+    code: 'KeyL',
+    mods: ['ctrl', 'meta'],
+    when: (ctx, event, surface) => (event.ctrlKey || event.metaKey) && event.code === 'KeyL'
+      && (surface === 'textarea' || (event.target !== ctx.inputRef.current && ownsWindow(ctx, event))),
+    run: (ctx, event, surface) => {
+      event.preventDefault()
+      if (surface === 'window') {
+        event.stopPropagation()
+        ctx.setViewCleared(true)
+        return
+      }
+      ctx.setViewCleared(true)
+      ctx.setLocal([])
+      ctx.setExpanded({})
+    },
+  },
+  {
+    id: 'clearDraft',
+    surface: ['textarea'],
+    code: 'KeyC',
+    mods: ['ctrl', 'meta'],
+    when: (ctx, event) => (event.ctrlKey || event.metaKey) && event.code === 'KeyC'
+      && String(event.target && event.target.value || '') !== '',
+    run: (ctx, event) => {
+      event.preventDefault()
+      ctx.setDraft('')
+    },
+  },
+  {
+    id: 'vim',
+    surface: ['textarea'],
+    when: (ctx, event) => ctx.vim && ctx.overlay === null
+      && (event.key === 'Escape'
+        || (ctx.vimNormal && ['i', 'a', 'h', 'l', '0', '$', 'x'].includes(event.key))),
+    run: (ctx, event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        ctx.setVimNormal(true)
+        return
+      }
+      const node = event.currentTarget
+      const start = node.selectionStart
+      const value = node.value
+      if (event.key === 'i') { event.preventDefault(); ctx.setVimNormal(false); return }
+      if (event.key === 'a') {
+        event.preventDefault()
+        ctx.setVimNormal(false)
+        node.setSelectionRange(Math.min(value.length, start + 1), Math.min(value.length, start + 1))
+        return
+      }
+      if (event.key === 'h') { event.preventDefault(); node.setSelectionRange(Math.max(0, start - 1), Math.max(0, start - 1)); return }
+      if (event.key === 'l') { event.preventDefault(); node.setSelectionRange(Math.min(value.length, start + 1), Math.min(value.length, start + 1)); return }
+      if (event.key === '0') { event.preventDefault(); node.setSelectionRange(0, 0); return }
+      if (event.key === '$') { event.preventDefault(); node.setSelectionRange(value.length, value.length); return }
+      if (event.key === 'x') {
+        event.preventDefault()
+        if (start < value.length) {
+          const next = value.slice(0, start) + value.slice(start + 1)
+          ctx.setDraft(next)
+          node.setSelectionRange(start, start)
+        }
+      }
+    },
+  },
+  {
+    id: 'historyWalk',
+    surface: ['textarea'],
+    when: (ctx, event) => {
+      if (ctx.overlay !== null) return false
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return false
+      if (ctx.historyFor(ctx.sessionId).length === 0) return false
+      const node = event.currentTarget && typeof event.currentTarget.value === 'string'
+        ? event.currentTarget
+        : ctx.inputRef && ctx.inputRef.current
+      const value = node && typeof node.value === 'string' ? node.value : String(ctx.draft ?? '')
+      const start = node && Number.isInteger(node.selectionStart) ? node.selectionStart : value.length
+      const end = node && Number.isInteger(node.selectionEnd) ? node.selectionEnd : start
+      if (start !== end) return false
+      return event.key === 'ArrowUp' ? start === 0 : end === value.length
+    },
+    run: (ctx, event) => {
+      event.preventDefault()
+      // Entering the history must not destroy what the user was typing:
+      // keep it aside and put it back when they walk past the newest entry.
+      if (event.key === 'ArrowUp' && ctx.historyWalk.current < 0) ctx.historyDraft.current = ctx.draft
+      const length = ctx.historyFor(ctx.sessionId).length
+      const next = event.key === 'ArrowUp'
+        ? Math.min(length - 1, ctx.historyWalk.current + 1)
+        : Math.max(-1, ctx.historyWalk.current - 1)
+      ctx.historyWalk.current = next
+      const value = next < 0 ? ctx.historyDraft.current : ctx.historyFor(ctx.sessionId)[length - 1 - next]
+      ctx.setDraft(value)
+      // Keep the cursor at the edge the same key expects, so another ArrowUp/
+      // ArrowDown continues the walk instead of moving inside the recalled text.
+      const node = event.currentTarget && typeof event.currentTarget.setSelectionRange === 'function'
+        ? event.currentTarget
+        : ctx.inputRef && ctx.inputRef.current
+      if (node && typeof node.setSelectionRange === 'function') {
+        const position = event.key === 'ArrowUp' ? 0 : String(value || '').length
+        const place = () => { try { node.setSelectionRange(position, position) } catch { /* closed */ } }
+        place()
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(place)
+      }
+    },
+  },
+  {
+    id: 'tab',
+    surface: ['textarea'],
+    when: (ctx, event) => event.key === 'Tab',
+    run: (ctx, event) => {
+      event.preventDefault()
+      if (ctx.overlay !== 'commands') return
+      const command = ctx.commands.filter(item => ctx.query === '' || item.name.startsWith(ctx.query)).at(ctx.cursor)
+      const skill = ctx.skills.find(item => ctx.query !== '' && item.name.startsWith(ctx.query))
+      const next = command !== undefined
+        ? `/${command.name} `
+        : skill !== undefined ? `${ctx.t('skill.prefix')}${skill.name}` : ''
+      if (next !== '') {
+        ctx.setDraft(next)
+        ctx.setOverlay(null)
+        ctx.setQuery('')
+      }
+    },
+  },
+  {
+    id: 'queueNow',
+    surface: ['textarea', 'window'],
+    when: (ctx, event, surface) => event.key === 'Enter' && (event.ctrlKey || event.metaKey)
+      && (surface === 'textarea'
+        || (event.target !== ctx.inputRef.current && ownsWindow(ctx, event))),
+    run: (ctx, event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      ctx.sendQueuedNow()
+    },
+  },
+  {
+    id: 'enter',
+    surface: ['textarea'],
+    when: (ctx, event) => event.key === 'Enter' && !event.shiftKey
+      && !(event.nativeEvent && event.nativeEvent.isComposing),
+    run: (ctx, event) => {
+      const node = event.currentTarget
+      const value = node && typeof node.value === 'string' ? node.value : ctx.draft
+      const start = node && typeof node.selectionStart === 'number' ? node.selectionStart : value.length
+      const end = node && typeof node.selectionEnd === 'number' ? node.selectionEnd : start
+      if (start === end && start > 0 && value.charAt(start - 1) === '\\') {
+        // `\\` + Enter is the terminal newline: drop the backslash and break the
+        // line instead of sending. Shift+Enter keeps working as before.
+        event.preventDefault()
+        const next = `${value.slice(0, start - 1)}\n${value.slice(start)}`
+        ctx.setDraft(next)
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            try { node.setSelectionRange(start, start) } catch { /* detached */ }
+          })
+        }
+        return
+      }
+      event.preventDefault()
+      ctx.submit()
+    },
+  },
+  {
+    id: 'escape',
+    surface: ['textarea'],
+    when: (ctx, event) => event.key === 'Escape' && ctx.overlay === null,
+    run: (ctx, event) => {
+      event.preventDefault()
+      const now = Date.now()
+      if (now - ctx.lastEscapeRef.current < 500) {
+        ctx.lastEscapeRef.current = 0
+        if (ctx.runningNow()) {
+          // Double Escape stops the running turn, like the CLI habit.
+          const face = ctx.faceRef.current
+          if (face && typeof face.cancel === 'function') face.cancel().catch(() => {})
+        } else {
+          // Idle: only the second press clears the draft.
+          ctx.setDraft('')
+          ctx.setNotice('')
+        }
+        return
+      }
+      // A single Escape only arms the 500 ms window in Claude Code; it must
+      // not eat the draft.
+      ctx.lastEscapeRef.current = now
+    },
+  },
+]
+
+// Registry exit for Node tests. The live panel builds its contexts per render;
+// this exposes the tables themselves (ids, labels, projections, runners).
+    function hudSnapshot(face, entries, summary, t, tools) {
+      const describeModel = tools && typeof tools.describeModel === 'function' ? tools.describeModel : () => '—'
+      const projectionOf = tools && typeof tools.projectionOf === 'function' ? tools.projectionOf : () => undefined
+      const shortNumber = tools && typeof tools.shortNumber === 'function' ? tools.shortNumber : value => (value === undefined || value === null ? '' : String(value))
+          const segments = []
+          /** Auxiliary readouts (tokens, cache, context) go to the right edge. */
+          const meter = []
+          const model = describeModel(face)
+          if (model !== '—') segments.push(model)
+          if (summary && summary.cwd) segments.push(summary.cwd.split('/').slice(-2).join('/'))
+          let turns = 0
+          for (const entry of entries) {
+            if (entry && entry.type === 'event' && entry.event && entry.event.type === 'turn/start') turns += 1
+          }
+          let steps = 0
+          for (const entry of entries) {
+            if (entry && entry.type === 'event' && entry.event && entry.event.type === 'step/start') steps += 1
+          }
+          segments.push(`${t('hud.turns')} ${turns} / ${steps} ${t('hud.steps')}`)
+          const preset = projectionOf(face, 'permissionPreset')
+          if (preset) {
+            const effort = preset.reasoningEffort || preset.effort || preset.reasoning
+            segments.push(effort ? `${String(preset.preset || preset.id || preset)} · ${t('hud.effort')} ${effort}` : String(preset.preset || preset.id || preset))
+          }
+          try {
+            const snapshot = face.getSnapshot()
+            const rawPending = snapshot ? snapshot.pendingSubmissions : 0
+            const pending = Array.isArray(rawPending) ? rawPending.length : typeof rawPending === 'number' ? rawPending : 0
+            const sub = snapshot && snapshot.subagent
+            if (sub && sub !== null && sub !== false) {
+              const label = typeof sub === 'string' ? sub : String(sub.state || sub.status || sub.name || 'active')
+            }
+          } catch {
+            // Snapshot may be unavailable while opening.
+          }
+          const plan = projectionOf(face, 'plan')
+          if (plan && (plan.active === true || plan.pending === true)) segments.push(t('hud.plan'))
+          const usage = projectionOf(face, 'tokenUsage') || projectionOf(face, 'tokenMeter')
+            || projectionOf(face, 'usage') || projectionOf(face, 'sessionStats')
+          if (usage && typeof usage === 'object') {
+            const total = shortNumber(usage.totalTokens || usage.outputTokens)
+            if (total !== '') meter.push(`${t('hud.tokens')} ${total}`)
+            if (typeof usage.cacheReadTokens === 'number' && usage.cacheReadTokens > 0) {
+              meter.push(`${t('hud.cache')} ${shortNumber(usage.cacheReadTokens)}`)
+            }
+          }
+          const pressure = projectionOf(face, 'contextPressure') || projectionOf(face, 'context')
+          if (pressure && typeof pressure === 'object') {
+            const windowTokens = Number(pressure.contextWindow)
+            const used = Number(pressure.projectedTokens ?? pressure.pressureTokens)
+            if (Number.isFinite(windowTokens) && windowTokens > 0 && Number.isFinite(used)) {
+              const percent = Math.round((used / windowTokens) * 100)
+              meter.push(percent >= 85 ? `${percent}% ⚠ /compact` : `${percent}%`)
+            }
+          }
+      return { left: segments.filter(Boolean), right: meter.filter(Boolean) }
+    }
+
+    function createMarkdownCache() {
+      const values = new Map()
+      let hits = 0
+      let misses = 0
+      return {
+        render(key, make) {
+          if (values.has(key)) { hits += 1; return values.get(key) }
+          misses += 1
+          const value = make()
+          values.set(key, value)
+          if (values.size > 200) values.delete(values.keys().next().value)
+          return value
+        },
+        get hits() { return hits },
+        get misses() { return misses },
+        clear() { values.clear(); hits = 0; misses = 0 },
+      }
+    }
+
+    function createAliveGate() {
+      let alive = true
+      const controllers = new Set()
+      return {
+        get alive() { return alive },
+        isAlive: () => alive,
+        guard(fn) { if (alive) fn(); return alive },
+        track(controller) { if (controller) controllers.add(controller); return controller },
+        done(controller) { controllers.delete(controller) },
+        signal() {
+          if (typeof AbortController !== 'function') return undefined
+          const controller = new AbortController()
+          controllers.add(controller)
+          return controller.signal
+        },
+        dispose() {
+          alive = false
+          for (const controller of controllers) {
+            try { controller.abort() } catch { /* already gone */ }
+          }
+          controllers.clear()
+        },
+      }
+    }
+
+const REGISTRY = {
+  modes: MODES,
+  modeOrder: MODE_ORDER,
+  defaultMode: DEFAULT_MODE,
+  normalizeMode,
+  nextMode,
+  commands: COMMAND_SPECS,
+  helpGroups: HELP_GROUPS,
+  formatHelp,
+  overlays: OVERLAY_SPECS,
+  overlayIds: Object.keys(OVERLAY_SPECS),
+  overlayTitleFor,
+  overlayBodyFor,
+  overlayKeyId,
+  keySheet: KEY_SHEET,
+  keys: KEY_SPECS,
+  dispatchKeys,
+  ownsWindow,
+  isVisibleEditable,
+  shouldShowScrollButton,
+  activityText,
+  restoredScrollTop,
+  referencedImageIds,
+  referencedPasteIds,
+  referencedImages,
+  createAliveGate,
+  createMarkdownCache,
+  hudSnapshot,
+}
+if (typeof globalThis !== 'undefined') globalThis.__DSH_CLI_REGISTRY__ = REGISTRY
+
+// Dual exit: Node gets the same object the factory closes over.
+if (typeof module !== 'undefined' && module.exports) module.exports = CORE
+if (typeof globalThis !== 'undefined') globalThis.__DSH_CLI_CORE__ = CORE
+
+if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoader__.load({
+  id: 'dsh-cli-panel',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    // Same function objects as CORE, not a second definition.
+    const {
+      asText, describeEnd, clip, previewArguments, editSummaryOf, rowsOfEntry,
+      buildRows, focusRows, groupRows, shortNumber, ansiSegments, stripAnsi,
+      linkify, markdownBlocks,
+    } = CORE
+
+    /** Set by `apply`: the right-panel entry points and the Session in view. */
+    const OPEN = { url: null, file: null, html: null }
+    const CURRENT = { sessionId: null, cwd: null }
+
+    const NS = 'dsh-cli'
+    /** Single source of the displayed build marker. */
+    const VERSION = '1.0.0'
+
+    // ---------------------------------------------------------------------- css
+
+    const CSS = `
+.dsh-cli-view-host { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden; }
+.dsh-cli-view-host > .dsh-cli-root { flex: 1 1 auto; min-height: 0; height: auto; }
+/* Panel metrics and light-theme surface palette. The pane chrome wraps
+   .dsh-cli-root, so the two containers that own it seed the same block and the
+   chrome inherits from them. Host tokens win where their shipped light value is
+   identical (--dsw-alias-bg-base = #fff); the other chrome greys have no exact
+   host token in the shipped light theme, so the panel variable keeps the
+   measured value. This block is the single place a theme overrides. */
+.dsh-cli-root, .dsh-cli-panes, .dsh-cli-view-host {
+  --dcli-fs: 12.5px;
+  --dcli-lh: 1.6;
+  --dcli-row-gap: 0px;
+  --dcli-pad-x: 10px;
+  --dcli-card-pad: 6px 10px;
+  --dcli-radius: 8px;
+  --dcli-surface: var(--dsw-alias-bg-base, #ffffff);
+  --dcli-surface-2: #f6f7f9;
+  --dcli-surface-raised: #fafbfc;
+  --dcli-border: #e3e6ea;
+  --dcli-border-strong: #dfe3e8;
+  --dcli-muted: #6b7280;
+  --dcli-ink: #1d2126;
+  --dcli-ink-soft: #4b5563;
+  --dcli-subtle: #9aa3b2;
+  --dcli-hover: #f3f4f6;
+  --dcli-shadow-1: rgba(16, 24, 40, 0.06);
+  --dcli-shadow-2: rgba(16, 24, 40, 0.12);
+  --dcli-shadow-3: rgba(16, 24, 40, 0.05);
+  /* Density knobs kept with their previous computed values. */
+  --dsh-cli-flow-pad: 0 var(--dcli-pad-x) 12px;
+  --dsh-cli-row-gap: var(--dcli-row-gap);
+}
+.dsh-cli-root { position: relative; height: 100%; min-height: 0; display: flex; flex-direction: column;
+  background: var(--dcli-surface); color: var(--dsw-alias-label-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--dcli-fs); line-height: var(--dcli-lh); -webkit-font-smoothing: antialiased; }
+.dsh-cli-bar-model { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.85; }
+/* Option B: every pane owns a single-line bar pinned to its own top edge. */
+.dsh-cli-bar { display: flex; align-items: center; gap: 6px; padding: 0 var(--dcli-pad-x); min-width: 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px; flex: 0 0 34px; height: 34px; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+.dsh-cli-bar > b { flex: 1 1 auto; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-bar > span { flex: 0 0 auto; white-space: nowrap; }
+.dsh-cli-bar-cwd { flex: 0 1 auto; min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-bar button { flex: 0 0 auto; white-space: nowrap; margin-left: auto; background: none;
+  border: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); font: inherit;
+  font-size: 11px; padding: 1px 8px; border-radius: 4px; cursor: pointer; }
+.dsh-cli-tabs { display: flex; gap: 2px; align-items: center; flex: none; flex-wrap: nowrap;
+  padding: 2px 8px; border-bottom: 1px solid var(--dsw-alias-border-l1);
+  overflow: hidden; overflow-x: auto; }
+.dsh-cli-bar b { color: var(--dsw-alias-label-primary); font-weight: 500; }
+.dsh-cli-bar button:hover { border-color: var(--dsw-alias-border-l2); color: var(--dsw-alias-label-primary); }
+.dsh-cli-tab { display: inline-flex; align-items: center; border-radius: 4px; max-width: 200px; }
+.dsh-cli-tab.active { background: var(--dsw-alias-bg-layer-2); }
+.dsh-cli-tab-label { background: none; border: 0; font: inherit; font-size: 11px; color: var(--dsw-alias-label-secondary);
+  padding: 1px 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-tab.active .dsh-cli-tab-label { color: var(--dsw-alias-label-primary); }
+.dsh-cli-pane-head { display: flex; align-items: center; gap: 2px; padding: 6px 8px 0; background: var(--dcli-surface-raised); border-radius: 10px 10px 0 0; border-bottom: 1px solid var(--dsw-alias-border-l1); position: relative; }
+.dsh-cli-pane-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; flex: 0 1 auto; }
+.dsh-cli-pane-tab { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; padding: 5px 10px; border: 1px solid transparent; border-bottom: none; border-radius: var(--dcli-radius) var(--dcli-radius) 0 0; font-size: 12px; color: var(--dcli-muted); cursor: pointer; white-space: nowrap; }
+.dsh-cli-pane-tab.active { background: var(--dcli-surface); border-color: var(--dcli-border); color: var(--dcli-ink); font-weight: 500; position: relative; top: 1px; }
+.dsh-cli-pane-tab-label { overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-pane-tab-x { border: 0; background: none; color: inherit; cursor: pointer; opacity: 0; font: inherit; padding: 0 1px; }
+.dsh-cli-pane-tab:hover .dsh-cli-pane-tab-x { opacity: 0.7; }
+.dsh-cli-pane-mode { position: absolute; top: 40px; right: 10px; z-index: 3; max-width: calc(100% - 20px); }
+.dsh-cli-bar .dsh-cli-bar-mode { margin-left: 0; }
+.dsh-cli-pane-add { border: 0; background: none; color: var(--dsw-alias-label-secondary); cursor: pointer; font: inherit; padding: 2px 6px; }
+.dsh-cli-pane-menu { position: absolute; top: 38px; right: 8px; z-index: 20; width: 260px; background: var(--dcli-surface); border: 1px solid var(--dcli-border); border-radius: 9px; padding: 6px; display: flex; flex-direction: column; max-height: 260px; overflow: auto; box-shadow: 0 8px 24px var(--dcli-shadow-2); }
+.dsh-cli-pane-menu-filter { width: 100%; box-sizing: border-box; border: 1px solid var(--dcli-border); border-radius: 7px; padding: 5px 8px; font: inherit; font-size: 12px; margin-bottom: 6px; outline: none; }
+.dsh-cli-pane-menu-group-title { font-size: 11px; color: var(--dcli-muted); padding: 4px 8px 2px; }
+.dsh-cli-pane-menu-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; font: inherit; color: var(--dcli-ink); text-align: left; padding: 6px 10px; cursor: pointer; border-radius: 6px; }
+.dsh-cli-pane-menu-row:hover { background: var(--dcli-hover); }
+.dsh-cli-pane-menu-row-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-pane-menu-row-age { flex: 0 0 auto; color: var(--dcli-subtle); font-size: 11px; }
+.dsh-cli-pane-menu-empty { color: var(--dcli-subtle); font-size: 12px; padding: 6px 8px; }
+.dsh-cli-pane-empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; position: relative; }
+.dsh-cli-pane-pick { border: 1px dashed var(--dsw-alias-border-l2); border-radius: var(--dcli-radius); background: none; color: var(--dsw-alias-label-secondary); font: inherit; padding: 10px 16px; cursor: pointer; }
+.dsh-cli-panes { display: flex; flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; min-height: 0; gap: 10px; padding: var(--dcli-pad-x); position: relative; overflow: auto; background: var(--dcli-surface-2); }
+.dsh-cli-panes .dsh-cli-pane-splitter { flex: 0 0 8px; align-self: stretch; cursor: col-resize; border-radius: 4px; position: relative; z-index: 2; }
+.dsh-cli-pane-splitter-column { flex: 0 0 8px; width: auto; height: 8px; cursor: row-resize; }
+.dsh-cli-pane-splitter:hover { background: var(--dsw-alias-brand-primary); opacity: 0.35; }
+.dsh-cli-pane[data-drop-side] { outline: 2px dashed var(--dsw-alias-brand-primary); outline-offset: -3px; }
+.dsh-cli-pane { flex: 1 1 0; min-width: 0; min-height: 0; max-height: 100%; display: flex;
+  flex-direction: column; border: 1px solid var(--dcli-border-strong); border-radius: 12px;
+  overflow: visible; position: relative; background: var(--dcli-surface);
+  box-shadow: 0 1px 2px var(--dcli-shadow-1), 0 6px 16px var(--dcli-shadow-3); }
+.dsh-cli-panes-three .dsh-cli-pane { flex: 1 1 0; max-width: none; }
+.dsh-cli-panes-column { flex-direction: column; flex-wrap: nowrap; overflow: auto; }
+.dsh-cli-panes-column .dsh-cli-pane { width: 100%; max-width: 100%; flex: 1 1 auto; min-height: 120px; }
+.dsh-cli-panes-column.dsh-cli-panes-three .dsh-cli-pane { flex: 1 1 0; max-height: none; }
+.dsh-cli-panes-single .dsh-cli-pane { flex: 1 1 100%; max-width: 100%; max-height: 100%; }
+.dsh-cli-panes-dir { position: absolute; right: 8px; bottom: 6px; z-index: 3; background: none; border: 0; color: inherit; cursor: pointer; font: inherit; opacity: 0.6; }
+.dsh-cli-pane > .dsh-cli-root { flex: 1 1 auto; min-height: 0; }
+.dsh-cli-pane-close { position: absolute; top: 2px; right: 4px; z-index: 2; background: none; border: 0; color: inherit; cursor: pointer; font: inherit; }
+.dsh-cli-bar-action { background: none; border: 0; color: inherit; cursor: pointer; font: inherit; padding: 0 4px; }
+.dsh-cli-tab-add { background: none; border: 0; color: var(--dsw-alias-label-secondary); font: inherit;
+  font-size: 13px; padding: 0 8px; cursor: pointer; line-height: 1; }
+.dsh-cli-tab-add:hover { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-tab-close { background: none; border: 0; color: var(--dsw-alias-label-secondary); font: inherit;
+  font-size: 11px; padding: 0 4px; cursor: pointer; }
+.dsh-cli-flow-wrap { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
+.dsh-cli-flow { flex: 1; min-height: 0; overflow-y: auto; padding: var(--dsh-cli-flow-pad, 0 10px 12px);
+  white-space: pre-wrap; word-break: break-word; }
+.dsh-cli-scroll-bottom { position: absolute; right: 14px; bottom: 12px; z-index: 5;
+  border: 1px solid var(--dcli-border); border-radius: 999px; background: var(--dcli-surface);
+  color: var(--dsw-alias-label-secondary); box-shadow: 0 2px 8px var(--dcli-shadow-1);
+  font: inherit; font-size: 11.5px; line-height: 1.4; padding: 3px 10px; cursor: pointer; }
+.dsh-cli-scroll-bottom:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l2); }
+.dsh-cli-row { margin: 0 0 var(--dsh-cli-row-gap, 0px); }
+.dsh-cli-row.user { color: var(--dsw-alias-brand-primary); margin-top: 8px; }
+.dsh-cli-row.assistant { color: var(--dsw-alias-label-primary); margin-top: 0; }
+.dsh-cli-row.tool { color: var(--dsw-alias-state-warn-primary); margin-top: 2px; }
+.dsh-cli-todo { font-size: 12.5px; padding: 1px 0; }
+.ansi-red { color: #e5534b; }
+.ansi-green { color: #57ab5a; }
+.ansi-yellow { color: #c69026; }
+.ansi-blue { color: #539bf5; }
+.ansi-magenta { color: #b083f0; }
+.ansi-cyan { color: #39c5cf; }
+.ansi-dim { opacity: 0.65; }
+.ansi-black, .ansi-white { color: inherit; }
+.dsh-cli-row.reason { border-left: 2px solid var(--dsw-alias-border-l2); padding-left: 6px;
+  font-style: italic; opacity: 0.82; margin-top: 2px; }
+.dsh-cli-details { margin: 2px 0; }
+.dsh-cli-details > summary { list-style: none; cursor: pointer; }
+.dsh-cli-details > summary::-webkit-details-marker { display: none; }
+.dsh-cli-details > summary::before { content: '▸ '; opacity: 0.6; }
+.dsh-cli-details[open] > summary::before { content: '▾ '; }
+.dsh-cli-details-body { padding: 4px 0 4px 14px; }
+.dsh-cli-row-collapsible { cursor: pointer; }
+.dsh-cli-row-collapsible:hover { background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  margin-right: 5px; vertical-align: middle; background: var(--dsw-alias-label-secondary); }
+.dsh-cli-dot-ok { background: #57ab5a; }
+.dsh-cli-dot-fail { background: #e5534b; }
+.dsh-cli-dot-run { background: #c69026; }
+.dsh-cli-pre-wrap { position: relative; }
+.dsh-cli-pre-copy { position: absolute; top: 4px; right: 4px; opacity: 0.5; }
+.dsh-cli-pre-wrap:hover .dsh-cli-pre-copy { opacity: 1; }
+.dsh-cli-diff-n { display: inline-block; width: 30px; opacity: 0.45; user-select: none; }
+.dsh-cli-group-toggle { background: none; border: 0; color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 11.5px; padding: 2px 0; cursor: pointer; }
+.dsh-cli-group-toggle:hover { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-row.edit { color: var(--dsw-alias-state-success-primary); margin-top: 2px; }
+.dsh-cli-row.output { color: var(--dsw-alias-label-secondary); padding-left: 10px; }
+.dsh-cli-row.dim { color: var(--dsw-alias-state-idle-primary); }
+.dsh-cli-row.error { color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-cta { margin-top: 8px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: none; color: inherit; }
+.dsh-cli-cta:hover { border-color: var(--dsw-alias-brand-primary); }
+.dsh-cli-empty { color: var(--dsw-alias-state-idle-primary); }
+.dsh-cli-crash { padding: 14px; color: var(--dsw-alias-state-error-primary); white-space: pre-wrap; }
+.dsh-cli-input { display: flex; align-items: flex-start; gap: 8px; flex: none;
+  border-top: 1px solid var(--dsw-alias-border-l1); padding: 6px var(--dcli-pad-x) 8px;
+  color: var(--dsw-alias-state-success-primary); }
+.dsh-cli-input textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent;
+  color: var(--dsw-alias-label-primary); font: inherit; padding: 0; max-height: 160px;
+  overflow-y: auto; line-height: var(--dcli-lh); }
+.dsh-cli-input textarea::placeholder { color: var(--dsw-alias-state-idle-primary); }
+.dsh-cli-hud { flex: none; display: flex; gap: 12px; align-items: baseline; padding: 2px var(--dcli-pad-x) 6px;
+  font-size: 10.5px; color: var(--dsw-alias-label-secondary); opacity: .85; white-space: nowrap;
+  overflow: hidden; }
+.dsh-cli-hud-left { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-hud-right { flex: 0 0 auto; font-variant-numeric: tabular-nums; text-align: right; }
+.dsh-cli-hud-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .7; }
+.dsh-cli-pick-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .7; margin-left: auto; }
+body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !important; }
+.dsh-cli-kbd { font-size: 10.5px; opacity: 0.6; margin-left: 6px; }
+.dsh-cli-pastes { display: flex; gap: 8px; flex-wrap: wrap; }
+.dsh-cli-paste-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px;
+  border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px; font-size: 11px; }
+.dsh-cli-hint { flex: none; padding: 0 var(--dcli-pad-x) 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; }
+.dsh-cli-queue-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dsh-cli-queue-first { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-queue-toggle, .dsh-cli-queue-send { flex: 0 0 auto; border: 1px solid var(--dcli-border); background: none;
+  color: inherit; font: inherit; font-size: 10.5px; padding: 0 6px; border-radius: 4px; cursor: pointer; }
+.dsh-cli-queue-toggle:hover, .dsh-cli-queue-send:hover:not(:disabled) { border-color: var(--dsw-alias-border-l2); }
+.dsh-cli-queue-list { display: flex; flex-direction: column; gap: 2px; margin-top: 3px; }
+.dsh-cli-queue-item { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dsh-cli-queue-index { flex: none; opacity: .6; }
+.dsh-cli-queue-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-queue-age { flex: none; opacity: .6; font-size: 10.5px; }
+.dsh-cli-queue-send { flex: none; }
+.dsh-cli-queue-delete { flex: none; border: 0; background: none; color: var(--dsw-alias-label-secondary); font: inherit;
+  font-size: 13px; line-height: 1; padding: 1px 4px; cursor: pointer; }
+.dsh-cli-queue-delete:hover { color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-queue-send:disabled { opacity: .35; cursor: not-allowed; }
+.dsh-cli-pick { flex: 1; overflow-y: auto; padding: 14px; }
+.dsh-cli-pick-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; }
+.dsh-cli-pick-head b { flex: 0 0 auto; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.dsh-cli-pick-head .dsh-cli-search { flex: 1 1 auto; min-width: 60px; }
+.dsh-cli-pick-head span { font-size: 11px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-group { margin: 0 0 14px; }
+.dsh-cli-group-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 0 5px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1); margin-bottom: 4px; }
+.dsh-cli-group-head b { flex: none; white-space: nowrap; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.dsh-cli-group-path { flex: 1; min-width: 0; font-size: 10.5px; color: var(--dsw-alias-label-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-group-count { flex: none; white-space: nowrap; font-size: 10.5px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-session { display: flex; align-items: baseline; gap: 12px; width: 100%; text-align: left;
+  background: none; border: 0; border-radius: 5px; padding: 5px 8px; cursor: pointer; }
+.dsh-cli-session-active { background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-session:hover { background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-session-title { flex: 1; min-width: 0; font-size: 13px; color: var(--dsw-alias-label-primary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-session-age { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+.dsh-cli-pick h4 { margin: 0 0 8px; font-size: 11.5px; font-weight: 500;
+  color: var(--dsw-alias-label-secondary); letter-spacing: .04em; }
+.dsh-cli-pick button { display: block; width: 100%; text-align: left; background: none; border: 0;
+  border-radius: 4px; color: var(--dsw-alias-label-primary); font: inherit; padding: 4px 8px; cursor: pointer; }
+.dsh-cli-pick button:hover { background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-pick span { color: var(--dsw-alias-label-secondary); margin-left: 8px; font-size: 11px; }
+.dsh-cli-overlay { display: flex; flex-direction: column; flex: none; border-top: 1px solid var(--dsw-alias-border-l1); padding: 8px var(--dcli-pad-x);
+  max-height: 48vh; overflow: hidden; }
+.dsh-cli-overlay-head { flex: none; display: flex; align-items: baseline; gap: 10px; font-size: 11px;
+  color: var(--dsw-alias-label-secondary); margin-bottom: 4px; letter-spacing: .04em; }
+.dsh-cli-overlay-head-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-overlay-head-scope { flex: 0 0 auto; color: var(--dsw-alias-brand-primary); opacity: .9; }
+.dsh-cli-matches button { display: block; box-sizing: border-box; width: 100%; text-align: left; background: none; border: 0;
+  color: var(--dsw-alias-label-primary); font: inherit; padding: 1px 0; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-hist { display: flex; flex: 1 1 auto; gap: 12px; align-items: stretch; min-height: 0; max-height: min(46vh, 420px); overflow: hidden; }
+.dsh-cli-hist-left { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  padding-right: 4px; display: flex; flex-direction: column; gap: 4px; }
+.dsh-cli-hist .dsh-cli-matches { max-height: none; overflow: visible; }
+.dsh-cli-hist .dsh-cli-matches button { display: flex; align-items: baseline; min-width: 0; }
+.dsh-cli-hist-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-hist-left > .dsh-cli-empty { margin: 4px 0; }
+.dsh-cli-hist-more { font-size: 11px; opacity: 0.6; }
+.dsh-cli-hist-searching { font-size: 11px; opacity: 0.55; padding: 2px 0; }
+.dsh-cli-hist-preview { flex: 0 0 42%; max-width: 42%; min-width: 0; min-height: 0; max-height: 100%;
+  overflow: auto; font-size: 12px; line-height: 1.6; border-left: 1px solid var(--dsw-alias-border-l1);
+  padding-left: 10px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; opacity: 0.85; }
+.dsh-cli-search { width: 100%; border: 0; outline: 0; background: transparent;
+  color: var(--dsw-alias-label-primary); font: inherit; padding: 0 0 4px; }
+.dsh-cli-search::placeholder { color: var(--dsw-alias-state-idle-primary); }
+.dsh-cli-matches { max-height: 168px; overflow-y: auto; }
+.dsh-cli-matches button.dsh-cli-match-active { background: var(--dcli-surface-2, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-label-primary);
+  border-left: 2px solid var(--dsw-alias-brand-primary); padding-left: 8px; border-radius: 4px;
+  box-shadow: inset 0 0 0 1px var(--dcli-border); }
+.dsh-cli-matches button:hover { background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); }
+.dsh-cli-card { border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dcli-radius);
+  padding: var(--dcli-card-pad); margin: 6px 0; font-family: inherit; font-size: 13px;
+  line-height: var(--dcli-lh); }
+.dsh-cli-card.user { background: var(--dsw-alias-bg-layer-1); border-color: var(--dsw-alias-border-l2); }
+.dsh-cli-card.assistant { background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-card.meta { border: 0; padding: 0; margin: 2px 0; }
+.dsh-cli-p { margin: 0 0 4px; }
+.dsh-cli-h { margin: 8px 0 3px; font-weight: 600; }
+.dsh-cli-h1 { font-size: 16px; }
+.dsh-cli-h2 { font-size: 15px; }
+.dsh-cli-h3 { font-size: 14px; }
+.dsh-cli-h4 { font-size: 13px; }
+.dsh-cli-h5 { font-size: 12px; }
+.dsh-cli-h6 { font-size: 11px; }
+.dsh-cli-modes { display: inline-flex; align-items: center; flex: none; max-width: 100%;
+  white-space: nowrap; overflow-x: auto; overflow-y: hidden; border: 1px solid var(--dcli-border);
+  border-radius: 6px; background: transparent; }
+.dsh-cli-modes button.dsh-cli-mode { flex: 0 0 auto; margin: 0; border: 0; border-radius: 0;
+  background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px;
+  line-height: 1.5; padding: 2px 8px; opacity: .65; cursor: pointer; white-space: nowrap; }
+.dsh-cli-modes button.dsh-cli-mode + button.dsh-cli-mode { border-left: 1px solid var(--dcli-border); }
+.dsh-cli-modes button.dsh-cli-mode.active { background: var(--dcli-surface-2); color: var(--dsw-alias-label-primary);
+  opacity: 1; box-shadow: inset 0 0 0 1px var(--dcli-border); }
+.dsh-cli-modes button.dsh-cli-mode:hover { color: var(--dsw-alias-label-primary); opacity: 1; }
+.dsh-cli-hud .dsh-cli-modes { flex: none; max-width: 100%; }
+.dsh-cli-hud .dsh-cli-modes button.dsh-cli-mode { font-size: 11px; }
+.dsh-cli-view-mode { position: absolute; top: 8px; right: 10px; z-index: 4; display: flex;
+  padding: 2px; border: 1px solid var(--dcli-border); border-radius: 7px;
+  background: var(--dcli-surface); box-shadow: 0 2px 8px var(--dcli-shadow-1); }
+.dsh-cli-view-mode .dsh-cli-modes { border: 0; background: transparent; }
+.dsh-cli-bar-version { opacity: 0.55; margin-left: 4px; flex: none; }
+.dsh-cli-bar-vim { color: inherit; }
+.dsh-cli-bar-vim.is-normal { color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-bar-notice { color: var(--dsw-alias-state-error-primary); max-width: 40ch;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-bar button.dsh-cli-bar-button-flush { margin-left: 0; }
+.dsh-cli-bar button.dsh-cli-bar-button-gap { margin-left: 6px; }
+.dsh-cli-empty-hint { margin-top: 6px; opacity: 0.8; }
+.dsh-cli-img { max-width: 320px; max-height: 220px; border-radius: 6px;
+  border: 1px solid var(--dsw-alias-border-l1); margin: 4px 0; display: block; }
+.dsh-cli-file-view { max-height: 320px; overflow: auto; }
+.dsh-cli-file-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  font-size: 11px; opacity: 0.75; padding-top: 6px; }
+.dsh-cli-pre { background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 6px; padding: 6px 8px; margin: 4px 0; overflow-x: auto; font-size: 12px; }
+.dsh-cli-add { color: var(--dsw-alias-state-success-primary); }
+.dsh-cli-del { color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-hunk { color: var(--dsw-alias-label-secondary); }
+.dsh-cli-code { background: var(--dsw-alias-bg-base); border-radius: 3px; padding: 0 3px; font-size: .95em; }
+.dsh-cli-table { border-collapse: collapse; margin: 4px 0; font-size: 12.5px; }
+.dsh-cli-table th, .dsh-cli-table td { border: 1px solid var(--dsw-alias-border-l1); padding: 3px 10px; text-align: left; }
+.dsh-cli-table th { background: var(--dsw-alias-bg-layer-2); font-weight: 600; }
+.dsh-cli-list { margin: 0 0 4px 16px; padding: 0; }
+.dsh-cli-quote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary); }
+.dsh-cli-html { border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; margin: 6px 0; overflow: hidden; }
+.dsh-cli-html-bar { display: flex; align-items: center; gap: 8px; padding: 2px 8px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); font-size: 11px; }
+.dsh-cli-html-bar button { margin-left: auto; background: none; border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 4px; color: var(--dsw-alias-label-secondary); font: inherit; padding: 0 6px; cursor: pointer; }
+.dsh-cli-frame { display: block; width: 100%; height: 220px; border: 0; background: var(--dcli-surface); }
+.dsh-cli-more { background: none; border: 0; color: var(--dsw-alias-brand-primary); font: inherit;
+  font-size: 11px; padding: 0 4px; cursor: pointer; }
+.dsh-cli-link { color: var(--dsw-alias-brand-primary); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+/* native transcript: the DSH chat surface, not a terminal */
+.dsh-cli-native { white-space: normal; font-family: system-ui, -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 14px; line-height: 1.72; color: var(--dsw-alias-label-primary); }
+.dsh-cli-native-user { display: flex; justify-content: flex-end; margin: 8px 0 10px; }
+.dsh-cli-native-bubble { max-width: var(--dsh-cli-native-bubble-max, 82%); padding: 8px 12px;
+  border-radius: 11px; background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1); white-space: pre-wrap;
+  font-size: 14px; line-height: 1.66; word-break: break-word; }
+.dsh-cli-native-answer { margin: 2px 0 8px; }
+.dsh-cli-native .dsh-cli-p { margin: 0 0 0.6em; white-space: pre-wrap; }
+.dsh-cli-native .dsh-cli-p:last-child { margin-bottom: 0; }
+.dsh-cli-native .dsh-cli-h { margin: 0.9em 0 0.35em; line-height: 1.35; }
+.dsh-cli-native .dsh-cli-list { margin: 0 0 0.6em 1.3em; }
+.dsh-cli-native .dsh-cli-list li { margin: 0 0 0.2em; }
+.dsh-cli-native .dsh-cli-quote { margin: 0 0 0.6em; padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
+.dsh-cli-native .dsh-cli-table { margin: 0 0 0.7em; font-size: 13px; }
+.dsh-cli-native .dsh-cli-table th, .dsh-cli-native .dsh-cli-table td { padding: 4px 9px;
+  border: 1px solid var(--dsw-alias-border-l1); }
+.dsh-cli-native .dsh-cli-table th { background: var(--dsw-alias-bg-layer-2); }
+.dsh-cli-native .dsh-cli-table tbody tr:nth-child(even) { background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-native .dsh-cli-code { background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px; padding: 0 4px;
+  font-size: 0.92em; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.dsh-cli-native .dsh-cli-link { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-native-code { margin: 0 0 0.7em; border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dcli-radius); overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-native-code-bar { display: flex; align-items: center; gap: 8px; padding: 3px 8px;
+  background: var(--dsw-alias-bg-layer-1); border-bottom: 1px solid var(--dsw-alias-border-l1);
+  font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-native-code-lang { flex: 1 1 auto; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-native-code-copy { margin-left: auto; background: none;
+  border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px;
+  color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px;
+  padding: 0 6px; cursor: pointer; }
+.dsh-cli-native-code-copy:hover { color: var(--dsw-alias-brand-primary);
+  border-color: var(--dsw-alias-border-l2); }
+.dsh-cli-native-code-pre { margin: 0; padding: 7px 10px; overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px; line-height: 1.55; color: var(--dsw-alias-label-primary); }
+.dsh-cli-native-think { margin: 3px 0 5px; font-size: 12.5px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-native-think, .dsh-cli-native-tool-result, .dsh-cli-native-output { display: block; width: 100%; box-sizing: border-box; }
+.dsh-cli-native-think > summary, .dsh-cli-native-tool-result > summary, .dsh-cli-native-output > summary { display: block; min-width: 0; }
+.dsh-cli-native-think-body, .dsh-cli-native-tool-pre { width: 100%; box-sizing: border-box; }
+.dsh-cli-native-output { margin: 3px 0 5px; font-size: 12.5px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-native-output > summary { cursor: pointer; list-style: none; padding: 1px 0; }
+.dsh-cli-native-output > summary::-webkit-details-marker { display: none; }
+.dsh-cli-native-output > summary::before { content: '\\25B8 '; opacity: .7; }
+.dsh-cli-native-output[open] > summary::before { content: '\\25BE '; }
+.dsh-cli-pulse { color: var(--dsw-alias-brand-primary); animation: dsh-cli-pulse 1.4s ease-in-out infinite; }
+@keyframes dsh-cli-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.dsh-cli-native-think > summary { cursor: pointer; list-style: none; padding: 1px 0; }
+.dsh-cli-native-think > summary::-webkit-details-marker { display: none; }
+.dsh-cli-native-think > summary::before { content: '\\25B8 '; opacity: .7; }
+.dsh-cli-native-think[open] > summary::before { content: '\\25BE '; }
+.dsh-cli-native-think-body { margin: 3px 0 3px 4px; padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap; }
+.dsh-cli-native-tool { margin: 2px 0; border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dcli-radius); background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
+.dsh-cli-native-tool-head { display: flex; align-items: baseline; gap: 6px; padding: 4px 8px;
+  font-size: 12.5px; line-height: 1.5; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.dsh-cli-native-tool-icon { flex: 0 0 auto; opacity: .85; }
+.dsh-cli-native-tool-name { flex: 0 0 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--dsw-alias-label-primary); }
+.dsh-cli-native-tool-args { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.dsh-cli-native-tool-result { border-top: 1px solid var(--dsw-alias-border-l1); }
+.dsh-cli-native-tool-result > summary { cursor: pointer; list-style: none; padding: 2px 8px;
+  font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-native-tool-result > summary::-webkit-details-marker { display: none; }
+.dsh-cli-native-tool-result > summary::before { content: '\\25B8 '; opacity: .7; }
+.dsh-cli-native-tool-result[open] > summary::before { content: '\\25BE '; }
+.dsh-cli-native-tool-pre { margin: 0; padding: 6px 8px; border-top: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px;
+  line-height: 1.55; color: var(--dsw-alias-label-secondary); white-space: pre-wrap;
+  word-break: break-word; max-height: 320px; overflow: auto; }
+.dsh-cli-native-note { margin: 4px 0; padding: 3px 8px; border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 6px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary);
+  font-size: 12px; line-height: 1.55; white-space: pre-wrap; }
+.dsh-cli-native-note.warn { border-color: var(--dsw-alias-state-warn-primary); color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-native-note.error { border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-native-meta { display: flex; justify-content: flex-end; margin: 1px 0;
+  font-size: 11.5px; color: var(--dsw-alias-state-idle-primary); font-variant-numeric: tabular-nums; }
+.dsh-cli-native-img { max-height: 240px; max-width: 100%; border-radius: var(--dcli-radius);
+  border: 1px solid var(--dsw-alias-border-l1); }
+/* status panel (/status) and the read-only shortcut sheet (?) */
+.dsh-cli-status { display: flex; flex-direction: column; gap: 8px; }
+.dsh-cli-status-section { border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dcli-radius); padding: 6px 10px; }
+.dsh-cli-status-title { font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-secondary);
+  margin: 0 0 4px; letter-spacing: .04em; }
+.dsh-cli-activity { flex: none; padding: 2px var(--dcli-pad-x) 4px; font-size: 11px; line-height: 1.4;
+  color: var(--dsw-alias-brand-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-activity.is-warn { color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-status-pre { margin: 6px 0 0; padding: 6px 8px; border: 1px solid var(--dcli-border); border-radius: 6px;
+  background: var(--dcli-surface-2); color: var(--dsw-alias-label-secondary);
+  font: 10.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto; }
+.dsh-cli-status-row { display: flex; gap: 10px; font-size: 12px; line-height: 1.7; }
+.dsh-cli-status-k { flex: 0 0 9ch; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-status-v { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-status-list { margin: 0; padding-left: 1.2em; font-size: 12px; line-height: 1.7;
+  color: var(--dsw-alias-label-secondary); }
+.dsh-cli-keys { display: grid; grid-template-columns: max-content 1fr max-content 1fr;
+  gap: 2px 16px; font-size: 12px; line-height: 1.7; align-items: baseline; }
+.dsh-cli-keys-key { color: var(--dsw-alias-label-primary); white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.dsh-cli-keys-desc { color: var(--dsw-alias-label-secondary); }
+.dsh-cli-hist-time { flex: 0 0 auto; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; margin-right: 8px; white-space: nowrap; }
+`
+
+    // The conversation-header entry point is the one `>_` button that can exist
+    // without a mounted panel, so its stylesheet travels with it.
+    const HEADER_CSS = `
+.dsh-cli-open-button { font: inherit; font-size: 11px; padding: 1px 8px; margin-right: 4px;
+  border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px; background: none;
+  color: var(--dsw-alias-label-secondary); cursor: pointer; }
+`
+
+    // ---------------------------------------------------------------- components
+
+    function PanelIcon(props) {
+      const size = props && typeof props.size === 'number' ? props.size : 18
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+        },
+        h('path', { d: 'M5 7l4.5 5L5 17' }),
+        h('path', { d: 'M12.5 17H19' }),
+      )
+    }
+
+    function formatAge(ms) {
+      if (typeof ms !== 'number' || ms <= 0) return ''
+      const minutes = Math.max(0, Math.round((Date.now() - ms) / 60000))
+      if (minutes < 1) return 'now'
+      if (minutes < 60) return `${minutes}m`
+      const hours = Math.round(minutes / 60)
+      if (hours < 24) return `${hours}h`
+      return `${Math.round(hours / 24)}d`
+    }
+
+    /** One mode switcher for the pane header and the in-column view bar. */
+    function ModeSwitcher(props) {
+      const current = normalizeMode(props.mode)
+      return h('div', {
+        className: `dsh-cli-modes ${props.className || ''}`.trim(),
+        role: 'group',
+        'aria-label': props.title,
+      }, MODE_ORDER.map(id => h('button', {
+        key: id,
+        type: 'button',
+        className: `dsh-cli-mode${id === current ? ' active' : ''}`,
+        'aria-pressed': id === current ? 'true' : 'false',
+        title: props.t(MODES[id].labelKey),
+        onClick: () => props.onSelect(id),
+      }, props.t(MODES[id].labelKey))))
+    }
+
+    function pendingTextOf(item) {
+      if (typeof item === 'string') return item
+      if (!item || typeof item !== 'object') return ''
+      for (const key of ['text', 'prompt', 'message', 'input']) {
+        if (typeof item[key] === 'string' && item[key] !== '') return item[key]
+      }
+      const data = item.data && typeof item.data === 'object' ? item.data : {}
+      for (const key of ['text', 'prompt', 'message']) {
+        if (typeof data[key] === 'string' && data[key] !== '') return data[key]
+      }
+      for (const blocks of [item.content, data.content, item.parts, data.parts]) {
+        if (Array.isArray(blocks)) {
+          const text = blocks.map(block => (block && typeof block.text === 'string' ? block.text : '')).join(' ').trim()
+          if (text !== '') return text
+        }
+      }
+      return ''
+    }
+
+    /**
+     * Relative age in the shape Claude Code prints in the history list
+     * (`45s ago`, `1m ago`, `1h ago`, `3d ago`).
+     * @param at - epoch milliseconds, an ISO string, or undefined.
+     * @param now - reference instant, defaults to the current time.
+     * @returns the label, or '' when the instant is unknown.
+     */
+    function relativeAgo(at, now) {
+      let value = at
+      if (typeof value === 'string') value = Date.parse(value)
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return ''
+      const reference = typeof now === 'number' ? now : Date.now()
+      const seconds = Math.max(0, Math.round((reference - value) / 1000))
+      if (seconds < 60) return `${seconds}s ago`
+      const minutes = Math.round(seconds / 60)
+      if (minutes < 60) return `${minutes}m ago`
+      const hours = Math.round(minutes / 60)
+      if (hours < 24) return `${hours}h ago`
+      return `${Math.round(hours / 24)}d ago`
+    }
+
+    /**
+     * Keep a render failure visible instead of letting the panel go blank: an
+     * empty main column is indistinguishable from "the click did nothing".
+     */
+    class CliBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: null }
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+
+      render() {
+        if (this.state.error) {
+          const error = this.state.error
+          const text = String(error && error.stack || error && error.message || error)
+          return h(
+            'div',
+            { className: 'dsh-cli-root' },
+            h('style', null, CSS),
+            h('div', { className: 'dsh-cli-crash' }, `${this.props.t ? this.props.t('panel.crashed') : 'CLI panel crashed'}:\n\n${text}`),
+          )
+        }
+        return this.props.children
+      }
+    }
+
+    /**
+     * @param props - `main` slot props (`useSessions`) plus the shared runtime.
+     */
+    /** Open CLI sessions, kept across panel unmounts so tabs survive navigation. */
+    const TABS = { list: [], listeners: new Set() }
+    const TABS_KEY = 'dsh-cli.tabs'
+    try {
+      const saved = JSON.parse(localStorage.getItem(TABS_KEY) || '[]')
+      if (Array.isArray(saved)) TABS.list.push(...saved.filter(id => typeof id === 'string').slice(-8))
+    } catch {
+      // Storage is optional.
+    }
+    function touchTabs() {
+      try { localStorage.setItem(TABS_KEY, JSON.stringify(TABS.list.slice(-8))) } catch { /* optional */ }
+      for (const listener of TABS.listeners) listener()
+    }
+    function addTab(id) {
+      if (typeof id !== 'string' || id === '' || TABS.list.includes(id)) return
+      TABS.list.push(id)
+      // Keep the list itself bounded, otherwise closing a tab appears to do nothing
+      // while the render still slices the last eight.
+      while (TABS.list.length > 8) TABS.list.shift()
+      touchTabs()
+    }
+    function dropTab(id) {
+      const index = TABS.list.indexOf(id)
+      if (index < 0) return
+      TABS.list.splice(index, 1)
+      touchTabs()
+    }
+
+    /** Cross-mount intent channel: shortcuts resolve outside React. */
+    const INTENT = { kind: null, seq: 0 }
+    const INTENT_LISTENERS = new Set()
+    const HISTORIES = new Map()
+    const historyFor = id => {
+      const key = id == null ? '' : String(id)
+      if (!HISTORIES.has(key)) HISTORIES.set(key, [])
+      return HISTORIES.get(key)
+    }
+    /** Drafts survive a remount of the panel (the slot may re-render on new events). */
+    const DRAFTS = new Map()
+    /** Every mounted draft controller, so submitting in one panel clears the same session in the others. */
+    const DRAFT_CONTROLLERS = new Set()
+    /** Last raw submitted text per session; hydration drops it if an old pane copy survived. */
+    const LAST_SUBMITTED = new Map()
+    const STORAGE_VERSION_KEY = 'dsh-cli.storage.version'
+    const STORAGE_VERSION = 2
+    /** Ctrl+S stashes the draft so it can be recalled later. */
+    const STASHES = new Map()
+    const stashFor = key => {
+      if (!STASHES.has(key)) STASHES.set(key, [])
+      return STASHES.get(key)
+    }
+    /** Long pastes stay collapsed in the draft and expand on send. */
+    const PASTES = []
+    let PASTE_SEQ = 0
+    const nextPasteId = () => ++PASTE_SEQ
+    /** Registration failures worth showing, since the console is not reachable from the UI. */
+    const PROBLEMS = []
+    /** /status diagnostics: registration outcome per shortcut, newest last. */
+    const SHORTCUT_DIAG = []
+    /** Ring buffer of the last 20 window keydown events (see installKeyDiagnostics). */
+    const KEY_EVENTS = []
+    const KEY_DIAG = { installed: false }
+    const LAST_KEYDOWN = new Map()
+    let KEYUP_FALLBACK_COUNT = 0
+    let panelMounted = 0
+    // The panel touches two page-level surfaces (the host composer and the body
+    // cursor). Refcount them so two mounted panels cannot remove each other's
+    // state; one panel behaves exactly as before.
+    let composerHides = 0
+    let cursorHolds = 0
+
+    function holdComposerHidden() {
+      composerHides += 1
+      document.body.classList.add('dsh-cli-hide-composer')
+      return () => {
+        composerHides = Math.max(0, composerHides - 1)
+        if (composerHides === 0) document.body.classList.remove('dsh-cli-hide-composer')
+      }
+    }
+
+    function holdBodyCursor(value) {
+      cursorHolds += 1
+      document.body.style.cursor = value
+      return () => {
+        cursorHolds = Math.max(0, cursorHolds - 1)
+        if (cursorHolds === 0) document.body.style.cursor = ''
+      }
+    }
+
+    function emitIntent(kind, panelId) {
+      INTENT.kind = kind
+      INTENT.panel = panelId === undefined ? null : panelId
+      INTENT.seq += 1
+      for (const listener of INTENT_LISTENERS) listener()
+    }
+
+    function useIntent() {
+      const [snapshot, setSnapshot] = React.useState(INTENT)
+      React.useEffect(() => {
+        const listener = () => setSnapshot({ ...INTENT })
+        INTENT_LISTENERS.add(listener)
+        return () => { INTENT_LISTENERS.delete(listener) }
+      }, [])
+      return snapshot
+    }
+
+    /** Read the current provider/model out of the Session projection, defensively. */
+    function describeModel(face) {
+      try {
+        const raw = face && face.projections ? face.projections.faceOf('modelSelection').getSnapshot() : undefined
+        if (!raw) return '—'
+        if (typeof raw === 'string') return raw
+        const value = raw.current || raw.selection || raw.value || raw.lastUsed || raw.next || raw
+        if (!value || typeof value !== 'object') return '—'
+        const provider = value.provider || value.providerId || value.providerKey || ''
+        const model = value.model || value.modelId || value.name || value.id || ''
+        if (provider === '' && model === '') {
+          return '—'
+        }
+        return [provider, model].filter(Boolean).join(' / ')
+      } catch {
+        return '—'
+      }
+    }
+
+
+    // ------------------------------------------------- markdown (card mode)
+
+
+
+
+
+
+
+    /** Plain-text linkifier for terminal rows: URLs and absolute paths only. */
+    const PANE_STORE = 'dsh-cli.panes'
+    const MODE_STORE = 'dsh-cli.modes'
+    function loadModes() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(MODE_STORE) || '{}')
+        if (!raw || typeof raw !== 'object') return {}
+        // Only the three transcript modes are stored, so a stale value can never
+        // reach the renderer as an unknown mode.
+        const out = {}
+        for (const [key, value] of Object.entries(raw)) {
+          if (Object.prototype.hasOwnProperty.call(MODES, value)) out[key] = value
+        }
+        return out
+      } catch { return {} }
+    }
+    const MODE_LISTENERS = new Set()
+    const LEGACY_MODE_KEY = 'dsh-cli.mode'
+    function storeModes(modes) {
+      try { localStorage.setItem(MODE_STORE, JSON.stringify(modes)) } catch { /* optional */ }
+      for (const listener of [...MODE_LISTENERS]) listener()
+    }
+    function modeForSession(sid) {
+      if (sid === null || sid === undefined) return DEFAULT_MODE
+      const modes = loadModes()
+      return modes[sid] !== undefined ? modes[sid] : DEFAULT_MODE
+    }
+    function saveModeForSession(sid, next) {
+      if (sid === null || sid === undefined) return
+      const modes = loadModes()
+      modes[sid] = normalizeMode(next)
+      storeModes(modes)
+      try { localStorage.removeItem(LEGACY_MODE_KEY) } catch { /* optional */ }
+    }
+    function consumeLegacyMode() {
+      try {
+        const raw = localStorage.getItem(LEGACY_MODE_KEY)
+        if (raw === null) return null
+        localStorage.removeItem(LEGACY_MODE_KEY)
+        return normalizeMode(raw)
+      } catch { return null }
+    }
+    function loadPanes() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(PANE_STORE) || '{}')
+        // The persisted list holds pane objects (key/tabs/active/mode); the legacy
+        // form was a bare session id. Keep both, or a reload silently collapses a
+        // multi-pane layout back to one pane.
+        const list = Array.isArray(raw.list)
+          ? raw.list.filter(item => typeof item === 'string'
+            || (item !== null && typeof item === 'object' && Array.isArray(item.tabs)))
+          : []
+        // Split ratios are written by the splitter only. Keep positive finite
+        // numbers here; the pane count is checked where the panes are restored.
+        const weights = Array.isArray(raw.weights)
+          ? raw.weights.filter(value => typeof value === 'number' && Number.isFinite(value) && value > 0)
+          : []
+        return { list, stacked: raw.stacked === true, weights }
+      } catch { return { list: [], stacked: false, weights: [] } }
+    }
+    /** A per-panel lifetime gate: all async continuations check it before setState. */
+    /** Small parsed-markdown cache keyed by mode + slot + source. */
+    /** One consistent HUD read, memoized per entries/summary change. */
+    function useHud(face, entries, summary, t, deps) {
+      return React.useMemo(() => hudSnapshot(face, entries, summary, t, { describeModel, projectionOf, shortNumber }), deps)
+    }
+
+    /** One pass over the face's projections; no panel state, so tests can call it. */
+    function useAlive() {
+      const ref = React.useRef(null)
+      if (ref.current === null) ref.current = createAliveGate()
+      React.useEffect(() => () => { if (ref.current) ref.current.dispose() }, [])
+      return ref.current
+    }
+
+    const PANEL_SINKS = new Map()
+    /** Activity order; the last entry is the current panel for link/open routing. */
+    const PANEL_STACK = []
+
+    function activatePanel(id) {
+      const at = PANEL_STACK.indexOf(id)
+      if (at >= 0) PANEL_STACK.splice(at, 1)
+      PANEL_STACK.push(id)
+      activePanelId = id
+    }
+
+    function deactivatePanel(id) {
+      const at = PANEL_STACK.indexOf(id)
+      if (at >= 0) PANEL_STACK.splice(at, 1)
+      activePanelId = PANEL_STACK.length > 0 ? PANEL_STACK[PANEL_STACK.length - 1] : 0
+    }
+    const PANEL_CTX = new Map()
+    let PANEL_SEQ = 0
+    let activePanelId = 0
+
+    /** Copy helper usable from the pure renderers (they have no React state). */
+    function copyToClipboard(text) {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) return Promise.resolve(false)
+      return navigator.clipboard.writeText(text).then(() => true).catch(() => false)
+    }
+
+    /** Safe read of one Session projection value. */
+    function projectionOf(face, key) {
+      try {
+        const snapshot = face && face.projections ? face.projections.faceOf(key).getSnapshot() : undefined
+        return snapshot
+      } catch {
+        return undefined
+      }
+    }
+
+
+    /** Cordis throws for an uninjected service, so every optional lookup is guarded. */
+    function serviceOf(ctx, name) {
+      try {
+        return ctx.get(name)
+      } catch {
+        return undefined
+      }
+    }
+
+    /** Per-panel scroll-to-bottom control; rAF-throttled so a wheel burst is one render. */
+    function useScrollToBottom(flowRef, rowSignal) {
+      const [state, setState] = React.useState({ show: false, newCount: 0 })
+      const rafRef = React.useRef(0)
+      const awayRef = React.useRef(false)
+      const scrollerRef = React.useRef(null)
+      const lastSignalRef = React.useRef(rowSignal)
+      const measureRef = React.useRef(null)
+      const scheduleRef = React.useRef(null)
+      const lastMetricsRef = React.useRef({ top: 0, height: 0, client: 0, pinned: true })
+      const attachedRef = React.useRef(false)
+      const nodesRef = React.useRef(null)
+
+      const measure = () => {
+        const flow = flowRef.current
+        if (!flow) return
+        let node = flow
+        while (node) {
+          if (Number(node.scrollHeight) > Number(node.clientHeight) + 1) break
+          node = node.parentElement
+        }
+        if (!node) node = flow
+        scrollerRef.current = node
+        const show = shouldShowScrollButton(node)
+        lastMetricsRef.current = { top: Number(node.scrollTop) || 0, height: Number(node.scrollHeight) || 0, client: Number(node.clientHeight) || 0, pinned: !show }
+        awayRef.current = show
+        setState(previous => {
+          if (previous.show === show) return show ? previous : (previous.newCount === 0 ? previous : { show: false, newCount: 0 })
+          return { show, newCount: 0 }
+        })
+      }
+      measureRef.current = measure
+
+      const schedule = () => {
+        if (rafRef.current) return
+        const run = () => { rafRef.current = 0; if (measureRef.current) measureRef.current() }
+        if (typeof requestAnimationFrame === 'function') rafRef.current = requestAnimationFrame(run)
+        else rafRef.current = setTimeout(run, 16)
+      }
+      scheduleRef.current = schedule
+
+      const attach = () => {
+        if (attachedRef.current) return
+        const flow = flowRef.current
+        if (!flow) return
+        attachedRef.current = true
+        const nodes = new Set()
+        let node = flow
+        for (let depth = 0; depth < 4 && node; depth += 1) {
+          nodes.add(node)
+          node = node.parentElement
+        }
+        nodesRef.current = nodes
+        for (const target of nodes) {
+          if (target && typeof target.addEventListener === 'function') target.addEventListener('scroll', schedule, { passive: true })
+        }
+        schedule()
+      }
+
+      React.useEffect(() => {
+        attach()
+        // A memo child's ref may not be committed before the first passive
+        // effect in the host layout; retry once after the commit paint.
+        const timer = setTimeout(attach, 0)
+        return () => {
+          clearTimeout(timer)
+          if (nodesRef.current) {
+            for (const target of nodesRef.current) {
+              if (target && typeof target.removeEventListener === 'function') target.removeEventListener('scroll', schedule)
+            }
+            nodesRef.current = null
+          }
+          attachedRef.current = false
+          if (rafRef.current) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafRef.current)
+            else clearTimeout(rafRef.current)
+            rafRef.current = 0
+          }
+        }
+      }, [])
+
+      React.useEffect(() => {
+        const changed = lastSignalRef.current !== rowSignal
+        lastSignalRef.current = rowSignal
+        if (changed && awayRef.current) setState(previous => ({ ...previous, newCount: previous.newCount + 1 }))
+        attach()
+        schedule()
+      }, [rowSignal])
+
+      const toBottom = () => {
+        const node = scrollerRef.current || flowRef.current
+        if (!node) return
+        awayRef.current = false
+        setState({ show: false, newCount: 0 })
+        try {
+          if (typeof node.scrollTo === 'function') node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+          else node.scrollTop = node.scrollHeight
+        } catch {
+          node.scrollTop = node.scrollHeight
+        }
+        schedule()
+      }
+
+      return { show: state.show, newCount: state.newCount, toBottom, snapshot: () => lastMetricsRef.current }
+    }
+
+    /** The transcript: log / cards / native all project the same rows. */
+    function TranscriptView(props) {
+      const {
+        t, mode, displayRows, segments, expanded, setExpanded, groups, setGroups,
+        flowRef, pinned, setNotice, markdownCache,
+      } = props
+      const renderMarkdown = (key, text, prefix, options) => {
+        if (markdownCache === undefined || markdownCache === null) return markdownBlocks(h, text, prefix, options)
+        return markdownCache.render(key, () => markdownBlocks(h, text, prefix, options))
+      }
+        function renderLogRow(row, index) {
+          if (row.full !== undefined && row.diff === undefined) {
+            // Native <details> so expansion works even if a synthetic click is
+            // swallowed by an embedding surface.
+            return h('details', {
+              key: `r${index}`,
+              className: `dsh-cli-details ${row.tone}`,
+              'data-turn': row.turn === undefined ? undefined : String(row.turn),
+              open: expanded[index] === true,
+              onToggle: event => {
+                const next = event.currentTarget.open
+                setExpanded(value => (value[index] === next ? value : { ...value, [index]: next }))
+              },
+            }, [
+              h('summary', { key: 's', className: `dsh-cli-row ${row.tone}` }, [
+                row.dot === undefined ? null : h('span', { key: 'dot', className: `dsh-cli-dot dsh-cli-dot-${row.dot}` }),
+                h('span', { key: 'txt' }, stripAnsi(row.text)),
+              ]),
+              h('div', { key: 'body', className: 'dsh-cli-details-body' }, [
+                h('pre', { key: 'pre', className: 'dsh-cli-pre' }, ansiSegments(row.full).map((segment, order) => (
+                  segment.className === undefined
+                    ? h('span', { key: `p${order}` }, segment.text)
+                    : h('span', { key: `p${order}`, className: segment.className }, segment.text)
+                ))),
+                row.path === undefined ? null : h('button', {
+                  key: 'open',
+                  type: 'button',
+                  className: 'dsh-cli-more',
+                  title: t('row.openFile'),
+                  onClick: event => { event.stopPropagation(); if (OPEN.file) OPEN.file(row.path) },
+                }, '↗'),
+              ]),
+            ])
+          }
+          const collapsible = row.full !== undefined || row.diff !== undefined
+          return h('div', {
+            key: `r${index}`,
+            className: `dsh-cli-row ${row.tone}${collapsible ? ' dsh-cli-row-collapsible' : ''}`,
+            'data-turn': row.turn === undefined ? undefined : String(row.turn),
+            onClick: collapsible ? () => setExpanded(value => ({ ...value, [index]: !value[index] })) : undefined,
+          }, [
+            row.dot === undefined ? null : h('span', { key: 'dot', className: `dsh-cli-dot dsh-cli-dot-${row.dot}` }),
+            row.sha === undefined ? null : h('img', {
+              key: 'img',
+              className: 'dsh-cli-img',
+              loading: 'lazy',
+              src: `/api/dsh-cli/attachment?sha=${row.sha}`,
+              alt: row.sha.slice(0, 8),
+            }),
+            row.diff !== undefined && expanded[index]
+              ? h('pre', { key: 'diff', className: 'dsh-cli-pre dsh-cli-diff' }, row.diff.map((line, i) => h('div', {
+                key: i,
+                className: line.startsWith('+') ? 'dsh-cli-add' : line.startsWith('-') ? 'dsh-cli-del' : undefined,
+              }, [
+                h('span', { key: 'n', className: 'dsh-cli-diff-n' }, String(i + 1).padStart(3, ' ')),
+                line,
+              ])))
+              : h('span', { key: 'txt' }, (() => {
+                const value = row.full !== undefined && expanded[index] ? row.full : row.text
+                if (typeof value !== 'string' || value === '') return []
+                const segments = ansiSegments(value)
+                if (segments.length === 1 && segments[0].className === undefined) return linkify(h, value, OPEN)
+                return segments.map((segment, order) => (segment.className === undefined
+                  ? h('span', { key: `a${order}` }, linkify(h, segment.text, OPEN))
+                  : h('span', { key: `a${order}`, className: segment.className }, segment.text)))
+              })()),
+            row.diff === undefined ? null : h('button', {
+              key: 'diffToggle',
+              type: 'button',
+              className: 'dsh-cli-more',
+              onClick: event => { event.stopPropagation(); setExpanded(value => ({ ...value, [index]: !value[index] })) },
+            }, expanded[index] ? t('row.less') : t('row.expand')),
+            row.path === undefined ? null : h('button', {
+              key: 'open',
+              type: 'button',
+              className: 'dsh-cli-more',
+              title: t('row.openFile'),
+              onClick: event => { event.stopPropagation(); if (OPEN.file) OPEN.file(row.path) },
+            }, '↗'),
+            row.full !== undefined && row.diff === undefined ? h('button', {
+              key: 'more',
+              type: 'button',
+              className: 'dsh-cli-more',
+              onClick: () => setExpanded(value => ({ ...value, [index]: !value[index] })),
+            }, expanded[index] ? t('row.less') : t('row.expand')) : null,
+            row.tone === 'assistant' || row.tone === 'user' ? h('button', {
+              key: 'copy',
+              type: 'button',
+              className: 'dsh-cli-more',
+              title: t('row.copy'),
+              onClick: event => {
+                event.stopPropagation();
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                  navigator.clipboard.writeText(String(row.text || '').replace(/^❯ /, '')).then(() => setNotice(t('row.copied'))).catch(() => {})
+                }
+              },
+            }, '⧉') : null,
+          ])
+        }
+
+        function renderGroup(segment) {
+          const open = groups[segment.start] === true
+          return h('div', { key: `g${segment.start}`, className: 'dsh-cli-group' }, [
+            h('button', {
+              key: 'toggle',
+              type: 'button',
+              className: 'dsh-cli-group-toggle',
+              onClick: () => setGroups(value => ({ ...value, [segment.start]: !open })),
+            }, `${open ? '▾' : '▸'} ${segment.items.length} ${t('row.steps')}`),
+            ...(open ? segment.items.map(item => renderLogRow(item.row, item.index)) : []),
+          ])
+        }
+
+        /** Tool icon for the native cards; no terminal prefixes anywhere. */
+        function nativeToolIcon(name) {
+          const lower = String(name || '').toLowerCase()
+          if (lower === '') return '\u2699'
+          if (/bash|shell|exec|terminal|run/.test(lower)) return '\u203A_'
+          if (/read|cat|open|list/.test(lower)) return '\u25EB'
+          if (/grep|search|find|glob/.test(lower)) return '\u2315'
+          if (/web|fetch|http|browse/.test(lower)) return '\u2B21'
+          if (/todo|plan|task/.test(lower)) return '\u2611'
+          return '\u2699'
+        }
+
+        /**
+         * One compact tool card: icon + name + argument summary on a line, the
+         * output folded into a native `<details>`. Reads only shared row fields.
+         */
+        function renderNativeToolCard(row, index, outputs, expanded, setExpanded) {
+          const edit = row.tone === 'edit'
+          const head = edit
+            ? [
+              h('span', { key: 'i', className: 'dsh-cli-native-tool-icon' }, '\u270E'),
+              h('span', { key: 'n', className: 'dsh-cli-native-tool-name' }, t('native.edit')),
+              h('span', {
+                key: 'a',
+                className: 'dsh-cli-native-tool-args',
+                title: row.file || row.path,
+              }, `${row.file || row.path || ''}  +${row.added || 0}${row.removed > 1 ? ` \u2212${row.removed}` : ''}`),
+            ]
+            : [
+              h('span', { key: 'i', className: 'dsh-cli-native-tool-icon' }, nativeToolIcon(row.toolName)),
+              h('span', { key: 'n', className: 'dsh-cli-native-tool-name' }, `${String(row.toolName || 'tool')}${row.streaming === true ? '…' : ''}`),
+              h('span', {
+                key: 'a',
+                className: 'dsh-cli-native-tool-args',
+                title: row.toolArgs,
+              }, String(row.toolArgs || '')),
+            ]
+          const children = [h('div', { key: 'h', className: 'dsh-cli-native-tool-head' }, head)]
+          const body = []
+          if (Array.isArray(row.diff)) {
+            body.push(h('pre', { key: 'diff', className: 'dsh-cli-native-tool-pre' },
+              row.diff.map((line, order) => h('div', {
+                key: order,
+                className: line.startsWith('+') ? 'dsh-cli-add' : line.startsWith('-') ? 'dsh-cli-del' : undefined,
+              }, line))))
+          }
+          for (const output of outputs) {
+            const cls = output.row.tone === 'error'
+              ? 'dsh-cli-native-tool-pre dsh-cli-del'
+              : 'dsh-cli-native-tool-pre'
+            body.push(h('pre', { key: `o${output.key}`, className: cls },
+              linkify(h, stripAnsi(String(output.row.text || '')), OPEN)))
+          }
+          if (body.length > 0) {
+            const streaming = outputs.some(output => output.row.streaming === true)
+            const lines = outputs.reduce((count, output) => count + String(output.row.text || '').split('\n').length, 0)
+            const label = outputs.length > 0
+              ? `${streaming ? t('native.outputNow') : t('native.output')}${lines === 0 ? '' : ` \u00B7 ${lines} ${t('native.lines')}`}`
+              : t('native.diff')
+            const seconds = outputs.length > 0 && outputs[0].row.seconds !== undefined
+              ? outputs[0].row.seconds
+              : undefined
+            const detailKey = `toolout:${row.turn === undefined ? 'x' : row.turn}:${index}`
+            children.push(h('details', {
+              key: 'b',
+              className: 'dsh-cli-native-tool-result',
+              open: expanded[detailKey] === true,
+              onToggle: event => setExpanded(previous => ({ ...previous, [detailKey]: event.currentTarget.open })),
+            }, [
+              h('summary', { key: 's' }, `${label}${seconds === undefined ? '' : ` \u00B7 ${seconds}s`}`),
+              ...body,
+            ]))
+          }
+          return h('div', {
+            key: `nt${index}`,
+            className: 'dsh-cli-native-tool',
+            'data-turn': row.turn === undefined ? undefined : String(row.turn),
+          }, children)
+        }
+
+        /**
+         * Native transcript: the DSH chat surface. It consumes the same `buildRows`
+         * model as log/cards — only the presentation differs.
+         */
+        function renderNative(rows, expanded, setExpanded) {
+          const nodes = []
+          let index = 0
+          let block = 0
+          const nextKey = () => `nb${block += 1}`
+          const turnOf = row => (row.turn === undefined ? undefined : String(row.turn))
+          while (index < rows.length) {
+            const row = rows[index]
+            if (row.tone === 'user') {
+              const text = String(row.text || '').replace(/^\u276F /, '').trim()
+              nodes.push(h('div', { key: nextKey(), className: 'dsh-cli-native-user', 'data-turn': turnOf(row) },
+                h('div', { className: 'dsh-cli-native-bubble' }, text)))
+              index += 1
+              continue
+            }
+            if (row.tone === 'assistant') {
+              const group = []
+              while (index < rows.length && rows[index].tone === 'assistant') {
+                group.push(rows[index])
+                index += 1
+              }
+              const text = group.map(item => item.text).join('\n')
+              // `markdownBlocks` is the one parser all modes share.
+              nodes.push(h('div', {
+                key: nextKey(),
+                className: 'dsh-cli-native-answer',
+                'data-turn': turnOf(group[0]),
+              }, renderMarkdown(`native:${index}:${text}`, text, `nm${index}-`, { native: true, copyLabel: t('row.copy'), links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } })))
+              continue
+            }
+            if (row.tone === 'reason') {
+              const body = row.full !== undefined ? String(row.full) : String(row.text || '')
+              const chars = row.chars !== undefined ? row.chars : body.length
+              const thinkKey = `think:${row.turn === undefined ? 'x' : row.turn}:${index}`
+              nodes.push(h('details', {
+                key: nextKey(),
+                className: 'dsh-cli-native-think',
+                'data-turn': turnOf(row),
+                open: expanded[thinkKey] === true,
+                onToggle: event => setExpanded(previous => ({ ...previous, [thinkKey]: event.currentTarget.open })),
+              }, [
+                h('summary', { key: 's' }, [
+                  row.streaming === true ? h('span', { key: 'd', className: 'dsh-cli-pulse' }, '● ') : null,
+                  `${row.streaming === true ? t('native.thinkingNow') : t('native.thinking')} \u00B7 ${row.seconds !== undefined ? `${row.seconds}s` : `${chars} ${t('native.chars')}`}`,
+                ]),
+                h('div', { key: 'b', className: 'dsh-cli-native-think-body' }, body),
+              ]))
+              index += 1
+              continue
+            }
+            if (row.tone === 'tool' || row.tone === 'edit') {
+              const outputs = []
+              let cursor = index + 1
+              while (cursor < rows.length && (rows[cursor].tone === 'output' || rows[cursor].tone === 'error')) {
+                outputs.push({ row: rows[cursor], key: cursor })
+                cursor += 1
+              }
+              nodes.push(renderNativeToolCard(row, index, outputs, expanded, setExpanded))
+              index = cursor
+              continue
+            }
+            if (row.tone === 'output' || row.tone === 'error') {
+              const text = stripAnsi(String(row.text || ''))
+              if (row.tone === 'output') {
+                const lines = String(row.text || '').split('\n').length
+                const outKey = `out:${row.turn === undefined ? 'x' : row.turn}:${index}`
+                nodes.push(h('details', {
+                  key: nextKey(),
+                  className: 'dsh-cli-native-output',
+                  open: expanded[outKey] === true,
+                  onToggle: event => setExpanded(previous => ({ ...previous, [outKey]: event.currentTarget.open })),
+                }, [
+                  h('summary', { key: 's' }, [
+                    row.streaming === true ? h('span', { key: 'd', className: 'dsh-cli-pulse' }, '● ') : null,
+                    `${row.streaming === true ? t('native.outputNow') : t('native.output')} \u00B7 ${lines} ${t('native.lines')}`,
+                  ]),
+                  h('pre', { key: 'b', className: 'dsh-cli-native-tool-pre' }, text.includes('\n') ? text : linkify(h, text, OPEN)),
+                ]))
+              } else {
+                nodes.push(h('div', {
+                  key: nextKey(),
+                  className: 'dsh-cli-native-note error',
+                }, text.includes('\n') ? text : linkify(h, text, OPEN)))
+              }
+              index += 1
+              continue
+            }
+            if (row.tone === 'image' && row.sha !== undefined) {
+              nodes.push(h('img', {
+                key: nextKey(),
+                className: 'dsh-cli-native-img',
+                loading: 'lazy',
+                src: `/api/dsh-cli/attachment?sha=${row.sha}`,
+                alt: String(row.sha).slice(0, 8),
+              }))
+              index += 1
+              continue
+            }
+            const text = stripAnsi(String(row.text || '')).replace(/^\u00B7\s*/, '')
+            const warning = /fail|retry|retrying|ended|interrupt/i.test(text)
+            const longText = text.indexOf('\n') >= 0 || text.length > 80
+            const className = row.tone === 'error'
+              ? 'dsh-cli-native-note error'
+              : warning ? 'dsh-cli-native-note warn'
+                : longText ? 'dsh-cli-native-note' : 'dsh-cli-native-meta'
+            nodes.push(h('div', { key: nextKey(), className }, text))
+            index += 1
+          }
+          return nodes
+        }
+
+      return h(
+        'div',
+        {
+          className: 'dsh-cli-flow',
+          ref: flowRef,
+          onScroll: event => {
+            const node = event.currentTarget
+            pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32
+          },
+        },
+        displayRows.length === 0
+          ? h('div', { className: 'dsh-cli-empty' }, [
+            h('div', { key: 'a' }, t('panel.empty')),
+            h('div', { key: 'b', className: 'dsh-cli-empty-hint' }, t('panel.emptyHint')),
+          ])
+          : MODES[mode].project({
+            rows: displayRows,
+            native: () => h('div', { key: 'native', className: 'dsh-cli-native' }, renderNative(displayRows, expanded, setExpanded)),
+            cards: () => groupRows(displayRows).map((group, index) => h(
+              'div',
+              { key: index, className: `dsh-cli-card ${group.tone}`, 'data-turn': (group.rows.find(r => r.turn !== undefined) || {}).turn },
+              group.tone === 'meta'
+                ? group.rows.map((row, rowIndex) => renderLogRow(row, displayRows.indexOf(row) >= 0 ? displayRows.indexOf(row) : rowIndex))
+                : [
+                  ...renderMarkdown(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n').replace(/^❯ /, ''), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }),
+                  h('button', {
+                    key: 'copy',
+                    type: 'button',
+                    className: 'dsh-cli-more',
+                    title: t('row.copy'),
+                    onClick: () => {
+                      const text = group.rows.map(row => row.text).join('\n').replace(/^❯ /, '')
+                      if (navigator.clipboard && navigator.clipboard.writeText) {
+                        navigator.clipboard.writeText(text).then(() => setNotice(t('row.copied'))).catch(() => {})
+                      }
+                    },
+                  }, '⧉'),
+                ],
+            )),
+            log: () => segments.map(segment => (segment.kind === 'row' ? renderLogRow(segment.row, segment.index) : renderGroup(segment))),
+          }),
+      )
+    }
+
+    const Transcript = typeof React.memo === 'function' ? React.memo(TranscriptView) : TranscriptView
+
+    /** Session picker root: /resume, forcePicker and the "+" menu all use it. */
+    /** The composer plus its chips, notices and queue dock. */
+    /** Its own 1s tick; the panel must not re-render while running. */
+    function ActivityLine(props) {
+      const { running, steps, lastEventAt } = props
+      const [, tick] = React.useState(0)
+      const [startedAt, setStartedAt] = React.useState(() => (running ? Date.now() : null))
+      React.useEffect(() => {
+        if (!running) { setStartedAt(null); return undefined }
+        setStartedAt(Date.now())
+        const timer = setInterval(() => tick(value => value + 1), 1000)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+        return () => clearInterval(timer)
+      }, [running])
+      if (!running) return null
+      const start = startedAt === null ? Date.now() : startedAt
+      const elapsed = Math.max(0, Math.floor((Date.now() - start) / 1000))
+      const stalled = typeof lastEventAt === 'number' && Date.now() - lastEventAt > 15000
+      return h('div', { className: `dsh-cli-activity${stalled ? ' is-warn' : ''}` }, activityText(elapsed, steps, stalled))
+    }
+
+    /** One-line status bar; the build marker lives here in every pane/view. */
+    function HudBar(props) {
+      const { t, hud } = props
+      return h('div', { className: 'dsh-cli-hud' }, [
+        h('span', { key: 'l', className: 'dsh-cli-hud-left' }, hud.left.join('   ·   ')),
+        h('span', { key: 'r', className: 'dsh-cli-hud-right' }, hud.right.join(' · ')),
+        // The bar is hidden in panes (hideTabs), so the build marker lives here.
+        h('span', { key: 'v', className: 'dsh-cli-hud-version', title: t('panel.label') }, `v${VERSION}`),
+      ])
+    }
+
+    function PaneTabs(props) {
+      const { hidden, t, sessionId, setSessionId, byId, tabTitles, dropTab, setAutoPick } = props
+      if (hidden) return null
+      return h(
+        'div',
+        { className: 'dsh-cli-tabs' },
+        TABS.list.slice(-8).map(id => h(
+          'span',
+          { key: id, className: `dsh-cli-tab${id === sessionId ? ' active' : ''}`, 'data-session': id, draggable: true, onDragStart: event => { event.dataTransfer.setData('text/dsh-session', id) } },
+          h('button', {
+            type: 'button',
+            className: 'dsh-cli-tab-label',
+            title: (byId[id] && byId[id].displayTitle) || id,
+            onClick: () => setSessionId(id),
+          }, ((tabTitles[id] || (byId[id] && byId[id].displayTitle) || id)).slice(0, 16)),
+          h('button', {
+            type: 'button',
+            className: 'dsh-cli-tab-close',
+            title: t('panel.close'),
+            onClick: () => {
+              dropTab(id)
+              if (id !== sessionId) return
+              const remaining = TABS.list[TABS.list.length - 1]
+              if (remaining === undefined) {
+                setAutoPick(false)
+                setSessionId(null)
+              } else {
+                setSessionId(remaining)
+              }
+            },
+          }, '×'),
+        )),
+        h('button', {
+          type: 'button',
+          className: 'dsh-cli-tab-add',
+          title: t('panel.newHint'),
+          onClick: () => { setAutoPick(false); setSessionId(null) },
+        }, '+'),
+      )
+    }
+
+    function PaneBar(props) {
+      const {
+        hidden, t, title, vim, vimNormal, modelLabel, faceRef, mode, setMode,
+        PROBLEMS, summary, fixedSessionId, openNewSession, setAutoPick, setSessionId,
+      } = props
+      if (hidden || fixedSessionId !== null) return null
+      const modelText = modelLabel || describeModel(faceRef.current)
+      return h(
+        'div',
+        { className: 'dsh-cli-bar' },
+        h('b', null, t('panel.bar', { title: title || '—' })),
+        h('span', { className: 'dsh-cli-bar-version' }, `v${VERSION}`),
+        vim ? h('span', { key: 'vim', className: `dsh-cli-bar-model dsh-cli-bar-vim${vimNormal ? ' is-normal' : ''}` }, vimNormal ? 'NORMAL' : 'INSERT') : null,
+        h('span', { key: 'model', className: 'dsh-cli-bar-model', title: modelText }, modelText),
+        h(ModeSwitcher, {
+          key: 'mode',
+          className: 'dsh-cli-bar-mode',
+          title: t('panel.modeHint'),
+          t,
+          mode,
+          onSelect: next => setMode(next),
+        }),
+        PROBLEMS.length === 0 ? null : h('span', {
+          title: PROBLEMS.join('\n'),
+          className: 'dsh-cli-bar-notice',
+        }, `! ${PROBLEMS.length} problem${PROBLEMS.length > 1 ? 's' : ''}`),
+        summary && summary.cwd ? h('span', { key: 'cwd', className: 'dsh-cli-bar-cwd', title: summary.cwd }, summary.cwd) : null,
+        fixedSessionId === null ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'dsh-cli-bar-button-flush',
+            onClick: () => { setAutoPick(false); setSessionId(null) },
+          },
+          t('panel.switch'),
+        ) : null,
+        fixedSessionId === null ? h(
+          'button',
+          { type: 'button', className: 'dsh-cli-bar-button-gap', onClick: () => { openNewSession() } },
+          t('panel.new'),
+        ) : null,
+      )
+    }
+
+    function InputBar(props) {
+      const {
+        t, vim, vimNormal, draft, inputRef, keyCtxRef, pastes, setPastes,
+        notice, queued, queueCount, hostQueueCount, sendQueuedNow, sendQueuedItem, deleteQueued, api,
+      } = props
+      const {
+        overlay, summary, atDir, ctx, serviceOf, loadAtEntries,
+        setAtEntries, setAtNote, paletteMoved, life, setQuery, setOverlay,
+      } = api
+      const [value, setValue] = React.useState(() => draft.get())
+      const [queueOpen, setQueueOpen] = React.useState(false)
+      const totalQueued = Number.isFinite(queueCount) ? queueCount : queued.length
+      const valueRef = React.useRef(value)
+      valueRef.current = value
+      const imageSeqRef = React.useRef(0)
+
+      const setLocal = next => {
+        const current = draft.get()
+        const nextValue = typeof next === 'function' ? next(current) : String(next ?? '')
+        draft.input(nextValue)
+        valueRef.current = nextValue
+        setValue(nextValue)
+      }
+
+      React.useEffect(() => draft.attach(setValue), [draft])
+      React.useEffect(() => {
+        const node = inputRef.current
+        if (!node) return
+        node.style.height = 'auto'
+        node.style.height = `${Math.min(node.scrollHeight, 260)}px`
+      }, [value])
+
+      // Tokens are the source of truth for attachments: deleting [img#id] or
+      // [pasted #id] drops the corresponding payload immediately.
+      React.useEffect(() => {
+        const imageIds = referencedImageIds(value)
+        setPastes(list => {
+          const next = list.filter(image => imageIds.has(String(image.id)))
+          return next.length === list.length ? list : next
+        })
+        const pasteIds = referencedPasteIds(value)
+        for (let index = PASTES.length - 1; index >= 0; index -= 1) {
+          if (!pasteIds.has(String(PASTES[index].id))) PASTES.splice(index, 1)
+        }
+      }, [value])
+
+      const onKeyDown = React.useCallback(event => {
+        const keyContext = keyCtxRef.current
+        if (keyContext) dispatchKeys(KEY_SPECS, keyContext, event, 'textarea')
+      }, [keyCtxRef])
+
+      return h(React.Fragment, null,
+        pastes.length === 0 ? null : h('div', { className: 'dsh-cli-hint dsh-cli-pastes' }, pastes.map((image, index) => h('span', { key: image.id || index, className: 'dsh-cli-paste-chip' }, [
+          h('span', { key: 'l' }, `${t('input.image')}${index + 1}`),
+          h('button', {
+            key: 'x',
+            type: 'button',
+            className: 'dsh-cli-tab-close',
+            onClick: () => {
+              if (image.id !== undefined) setLocal(current => current.replace(`[img#${image.id}]`, ''))
+              setPastes(list => list.filter(item => item.id !== image.id))
+            },
+          }, '×'),
+        ]))),
+        notice === '' ? null : h('div', { className: 'dsh-cli-hint' }, notice),
+        hostQueueCount > 0 ? h('div', { className: 'dsh-cli-hint dsh-cli-host-queue' }, `${t('input.hostQueue')} ${hostQueueCount}`) : null,
+        queued.length === 0 ? null : h('div', { className: 'dsh-cli-hint dsh-cli-queued' }, [
+          h('div', { key: 'head', className: 'dsh-cli-queue-head' }, [
+            h('span', { key: 'l' }, `${t('input.queued')} ${totalQueued}: `),
+            h('span', { key: 'v', className: 'dsh-cli-queue-first', title: queued[0].text }, String(queued[0].text || '').slice(0, 90)),
+            totalQueued > 1 ? h('button', {
+              key: 'toggle',
+              type: 'button',
+              className: 'dsh-cli-queue-toggle',
+              onClick: () => setQueueOpen(open => !open),
+            }, queueOpen ? t('input.collapse') : t('input.expand')) : null,
+            h('button', {
+              key: 'send',
+              type: 'button',
+              className: 'dsh-cli-cta',
+              title: t('input.sendNowHint'),
+              onClick: () => sendQueuedNow(),
+            }, t('input.sendNow')),
+            h('span', { key: 'h', className: 'dsh-cli-kbd' }, 'Ctrl+Enter'),
+          ]),
+          queueOpen ? h('div', { key: 'list', className: 'dsh-cli-queue-list' }, queued.map((item, index) => h('div', {
+            key: item.id === undefined ? index : item.id,
+            className: 'dsh-cli-queue-item',
+          }, [
+            h('span', { key: 'n', className: 'dsh-cli-queue-index' }, `${index + 1}.`),
+            h('span', { key: 't', className: 'dsh-cli-queue-text', title: item.text }, String(item.text || '')),
+            h('span', { key: 'a', className: 'dsh-cli-queue-age' }, relativeAgo(item.at)),
+            h('button', {
+              key: 's',
+              type: 'button',
+              className: 'dsh-cli-queue-send',
+              title: t('input.sendNowHint'),
+              onClick: () => sendQueuedItem(item.id),
+            }, t('input.sendNow')),
+            h('button', {
+              key: 'x',
+              type: 'button',
+              className: 'dsh-cli-queue-delete',
+              title: t('input.queueDeleteTitle'),
+              onClick: () => deleteQueued(item.id),
+            }, '×'),
+          ]))) : null,
+        ]),
+        h(
+          'div',
+          { className: 'dsh-cli-input' },
+          h('span', { key: 'prompt' }, vim ? (vimNormal ? 'NORMAL' : 'INSERT') : '❯'),
+          h('textarea', {
+            ref: inputRef,
+            rows: 1,
+            value,
+            placeholder: t('panel.placeholder'),
+            onPaste: event => {
+              const pastedText = event.clipboardData && typeof event.clipboardData.getData === 'function' ? event.clipboardData.getData('text/plain') : ''
+              if (typeof pastedText === 'string' && pastedText.length > 800 && !(event.clipboardData && event.clipboardData.files && event.clipboardData.files.length > 0)) {
+                event.preventDefault()
+                const id = nextPasteId()
+                PASTES.push({ id, text: pastedText })
+                const lines = pastedText.split('\n').length
+                const token = `[pasted #${id} +${lines} lines]`
+                const node = event.currentTarget
+                const start = node.selectionStart == null ? 0 : node.selectionStart
+                const end = node.selectionEnd == null ? start : node.selectionEnd
+                const current = valueRef.current
+                const next = `${current.slice(0, start)}${token}${current.slice(end)}`
+                setLocal(next)
+                const caret = start + token.length
+                if (typeof node.setSelectionRange === 'function') {
+                  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => node.setSelectionRange(caret, caret))
+                  else node.setSelectionRange(caret, caret)
+                }
+                return
+              }
+              const items = event.clipboardData && event.clipboardData.files ? Array.from(event.clipboardData.files) : []
+              const files = items.filter(item => /^image\//.test(item.type))
+              if (files.length === 0) return
+              event.preventDefault()
+              const node = event.currentTarget
+              const start = node.selectionStart == null ? valueRef.current.length : node.selectionStart
+              const end = node.selectionEnd == null ? start : node.selectionEnd
+              const base = `${valueRef.current.slice(0, start)}${valueRef.current.slice(end)}`
+              const additions = []
+              for (const file of files) {
+                const id = `img-${Date.now().toString(36)}-${++imageSeqRef.current}`
+                const token = `[img#${id}]`
+                additions.push({ id, mediaType: file.type, data: '' })
+                const reader = new FileReader()
+                reader.onload = () => {
+                  if (!life.isAlive()) return
+                  const result = String(reader.result || '')
+                  const comma = result.indexOf(',')
+                  if (comma < 0) return
+                  setPastes(list => list.map(image => (image.id === id ? { ...image, data: result.slice(comma + 1) } : image)))
+                }
+                reader.readAsDataURL(file)
+              }
+              let nextValue = base
+              let cursor = start
+              for (const addition of additions) {
+                const token = `[img#${addition.id}]`
+                nextValue = `${nextValue.slice(0, cursor)}${token}${nextValue.slice(cursor)}`
+                cursor += token.length
+              }
+              setLocal(nextValue)
+              setPastes(list => list.concat(additions))
+              if (typeof node.setSelectionRange === 'function') {
+                if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => node.setSelectionRange(cursor, cursor))
+                else node.setSelectionRange(cursor, cursor)
+              }
+            },
+            onChange: event => {
+              const nextValue = event.target.value
+              setLocal(nextValue)
+              const at = /(?:^|\s)@([^\s@]*)$/.exec(nextValue)
+              if (at !== null) {
+                const workspace = serviceOf(ctx, 'uiWorkspace')
+                const dir = summary && summary.cwd ? summary.cwd : undefined
+                setQuery(at[1])
+                setOverlay('files')
+                if (atDir === null) loadAtEntries(undefined)
+                if (workspace && typeof workspace.listDirectory === 'function') {
+                  workspace.listDirectory(dir).then(listing => {
+                    if (!life.isAlive()) return
+                    const entries = Array.isArray(listing)
+                      ? listing
+                      : listing && Array.isArray(listing.entries) ? listing.entries
+                        : listing && Array.isArray(listing.items) ? listing.items
+                          : listing && Array.isArray(listing.children) ? listing.children : []
+                    setAtEntries(entries.map(entry => String(entry.name || entry.path || '')).filter(Boolean).slice(0, 40))
+                  }).catch(error => { if (life.isAlive()) { setAtEntries([]); setAtNote(`dir: ${dir || '(undefined)'} · ${String(error && error.message || error)}`) } })
+                }
+              } else if (/^\/[a-z]*$/.test(nextValue.trim())) {
+                // Typing again makes the highlight the user's own again.
+                paletteMoved.current = false
+                setQuery(nextValue.trim().slice(1))
+                setOverlay('commands')
+              } else if (overlay === 'commands') {
+                setOverlay(null)
+              }
+              const node = event.target
+              node.style.height = 'auto'
+              node.style.height = `${Math.min(node.scrollHeight, 260)}px`
+            },
+            onKeyDown,
+          }),
+        ),
+      )
+    }
+
+    function SessionPicker(props) {
+      const {
+        t, bar, tabs, panelId, ids, byId, pickQuery, setPickQuery, pickCursor,
+        setPickCursor, picking, setPicking, chooseSession, openNewSession, setPastes, setDraft,
+      } = props
+      const needle = pickQuery.trim().toLowerCase()
+      const rowsOfPicker = (ids || [])
+        .map(id => byId[id])
+        .filter(Boolean)
+        .filter(row => needle === ''
+          || String(row.displayTitle || '').toLowerCase().includes(needle)
+          || String(row.cwd || '').toLowerCase().includes(needle))
+        .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0))
+        .slice(0, 60)
+      const groups = []
+      const seen = new Map()
+      for (const row of rowsOfPicker) {
+        const key = row.cwd || ''
+        if (!seen.has(key)) { seen.set(key, { key, rows: [] }); groups.push(seen.get(key)) }
+        seen.get(key).rows.push(row)
+      }
+      const flatIndex = new Map(rowsOfPicker.map((row, index) => [row.id, index]))
+      const groupNodes = groups.map(group => h('section', { key: group.key || 'none', className: 'dsh-cli-group' }, [
+        h('header', { key: 'h', className: 'dsh-cli-group-head' }, [
+          h('b', { key: 'n' }, (group.key || '').split('/').filter(Boolean).slice(-1)[0] || t('panel.defaultWorkspace')),
+          h('span', { key: 'p', className: 'dsh-cli-group-path', title: group.key }, group.key || '—'),
+          h('span', { key: 'c', className: 'dsh-cli-group-count' }, group.rows.length),
+          h('button', {
+            key: 'add',
+            type: 'button',
+            className: 'dsh-cli-tab-add',
+            title: `${t('panel.new')} · ${group.key || t('panel.defaultWorkspace')}`,
+            onClick: () => { openNewSession(group.key || undefined) },
+          }, '+'),
+        ]),
+        ...group.rows.map(row => h('button', {
+          key: row.id,
+          type: 'button',
+          className: `dsh-cli-session${flatIndex.get(row.id) === pickCursor ? ' dsh-cli-session-active' : ''}`,
+          title: row.displayTitle + '\n' + (row.cwd || '') + '\n' + row.id,
+          onClick: () => chooseSession(row.id),
+        }, [
+          h('span', { key: 't', className: 'dsh-cli-session-title' }, row.displayTitle || row.id),
+          h('span', { key: 'a', className: 'dsh-cli-session-age' }, formatAge(row.updatedAt)),
+        ])),
+      ]))
+      return h('div', {
+            className: 'dsh-cli-root',
+            'data-panel-id': String(panelId),
+            onMouseDownCapture: () => activatePanel(panelId),
+            onFocusCapture: () => activatePanel(panelId),
+            onDragOver: event => { event.preventDefault() },
+            onDrop: event => {
+              const files = event.dataTransfer && event.dataTransfer.files
+              if (!files || files.length === 0) return
+              event.preventDefault()
+              for (const file of Array.from(files)) {
+                if (String(file.type).startsWith('image/')) {
+                  const reader = new FileReader()
+                  reader.onload = () => {
+                    const result = String(reader.result || '')
+                    const comma = result.indexOf(',')
+                    if (comma < 0) return
+                    const id = `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+                    setPastes(list => list.concat({ id, mediaType: file.type, data: result.slice(comma + 1) }))
+                    setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[img#${id}]`)
+                  }
+                  reader.readAsDataURL(file)
+                  continue
+                }
+                if (file.size <= 200000 && typeof file.text === 'function') {
+                  file.text().then(text => {
+                    const id = nextPasteId()
+                    PASTES.push({ id, text })
+                    const lines = text.split('\n').length
+                    setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[pasted #${id} +${lines} lines]`)
+                  }).catch(() => {})
+                  continue
+                }
+                setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}${file.name}`)
+              }
+            },
+          }, [
+            h('style', { key: 'css' }, CSS),
+            bar,
+            tabs,
+            h('div', { key: 'pick', className: 'dsh-cli-pick' }, [
+              h('div', { key: 'head', className: 'dsh-cli-pick-head' }, [
+                h('b', { key: 'b' }, t('panel.pick')),
+                h('input', {
+                  key: 'q',
+                  className: 'dsh-cli-search',
+                  value: pickQuery,
+                  placeholder: t('panel.filter'),
+                  autoFocus: true,
+                  onChange: event => { setPickQuery(event.target.value); setPickCursor(0) },
+                  onKeyDown: event => {
+                    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && rowsOfPicker.length > 0) {
+                      event.preventDefault()
+                      setPickCursor(value => Math.max(0, Math.min(rowsOfPicker.length - 1, value + (event.key === 'ArrowDown' ? 1 : -1))))
+                      return
+                    }
+                    if (event.key === 'Enter' && rowsOfPicker.length > 0) {
+                      event.preventDefault()
+                      const target = rowsOfPicker[Math.max(0, Math.min(pickCursor, rowsOfPicker.length - 1))]
+                      chooseSession(target.id)
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      // `Esc` closes the `/resume` picker; in the `+` menu it only
+                      // clears the filter, which is the pre-existing behaviour.
+                      if (picking) setPicking(false)
+                      else setPickQuery('')
+                    }
+                  },
+                }),
+                h('span', { key: 'c' }, `${rowsOfPicker.length} ${t('panel.sessions')} · ${groups.length} ${t('panel.workspaces')}`),
+                h('span', { key: 'v', className: 'dsh-cli-pick-version' }, `v${VERSION}`),
+              ]),
+              rowsOfPicker.length === 0
+                ? h('div', { key: 'empty', className: 'dsh-cli-empty' }, [
+                  h('div', { key: 'txt' }, `${t('panel.noSessions')} ${t('panel.pickHint')}`),
+                  h('button', {
+                    key: 'cta',
+                    type: 'button',
+                    className: 'dsh-cli-cta',
+                    onClick: () => { openNewSession() },
+                  }, t('panel.new')),
+                ])
+                : null,
+              ...groupNodes,
+            ]),
+          ])
+
+    }
+
+    /** Commands that mutate a panel; all receive the panel in one explicit api. */
+    /** Draft persistence, history recall state, paste chips and the input resize. */
+    /** Session catalog + retain/subscribe/release; the panel only reads the result. */
+    /** Overlay id + palette/picker cursors; unknown ids close themselves. */
+    function useOverlayHost() {
+      const [overlay, setOverlay] = React.useState(null)
+      const [query, setQuery] = React.useState('')
+      const [cursor, setCursor] = React.useState(0)
+      const [pickQuery, setPickQuery] = React.useState('')
+      const [pickCursor, setPickCursor] = React.useState(0)
+      const [picking, setPicking] = React.useState(false)
+      const [atEntries, setAtEntries] = React.useState([])
+      const [atDir, setAtDir] = React.useState(null)
+      const [atNote, setAtNote] = React.useState('')
+      const [hostCommands, setHostCommands] = React.useState([])
+      const [expanded, setExpanded] = React.useState({})
+      const [groups, setGroups] = React.useState({})
+      const [viewCleared, setViewCleared] = React.useState(false)
+      const [vim, setVim] = React.useState(false)
+      const [vimNormal, setVimNormal] = React.useState(false)
+      const [preview, setPreview] = React.useState(null)
+      const [targets, setTargets] = React.useState([])
+      const [histScope, setHistScope] = React.useState('anywhere')
+      const [remoteHits, setRemoteHits] = React.useState([])
+      const [remoteLoading, setRemoteLoading] = React.useState(false)
+      const [modelLabel, setModelLabel] = React.useState('')
+      const [skills, setSkills] = React.useState([])
+      const [models, setModels] = React.useState([])
+      const [modelNote, setModelNote] = React.useState('')
+      React.useEffect(() => {
+        if (overlay !== null && !Object.prototype.hasOwnProperty.call(OVERLAY_SPECS, overlay)) setOverlay(null)
+      }, [overlay])
+      return {
+        overlay, setOverlay, query, setQuery, cursor, setCursor, pickQuery,
+        setPickQuery, pickCursor, setPickCursor, picking, setPicking, atEntries,
+        setAtEntries, atDir, setAtDir, atNote, setAtNote, hostCommands,
+        setHostCommands, expanded, setExpanded, groups, setGroups, viewCleared,
+        setViewCleared, vim, setVim, vimNormal, setVimNormal, preview, setPreview,
+        targets, setTargets, histScope, setHistScope, remoteHits, setRemoteHits, remoteLoading, setRemoteLoading,
+        modelLabel, setModelLabel, skills, setSkills, models, setModels,
+        modelNote, setModelNote,
+      }
+    }
+
+    function useSessionBinding(sessions, sessionId, options) {
+      const { pendingRef, setNotice, onPending } = options
+      const [listState, setListState] = React.useState(() => (sessions ? sessions.list.getSnapshot() : null))
+      React.useEffect(() => {
+        if (!sessions) return undefined
+        setListState(sessions.list.getSnapshot())
+        return sessions.list.subscribe(() => setListState(sessions.list.getSnapshot()))
+      }, [sessions])
+      const ids = listState ? listState.ids : []
+      const byId = listState && listState.byId ? listState.byId : {}
+      const [entries, setEntries] = React.useState([])
+      const [running, setRunning] = React.useState(false)
+      const [pendingItems, setPendingItems] = React.useState(null)
+      const [pendingSessionId, setPendingSessionId] = React.useState(null)
+      const lastPendingRef = React.useRef('')
+      const faceRef = React.useRef(null)
+      const readyIdRef = React.useRef(null)
+
+      React.useEffect(() => {
+        if (sessionId === null || !sessions) return undefined
+        let alive = true
+        let unsubscribe = () => {}
+        let reference
+        setRunning(false)
+        setPendingItems(null)
+        setPendingSessionId(null)
+        lastPendingRef.current = ''
+        try {
+          reference = sessions.retain(sessionId, { source: 'gateway' })
+        } catch (reason) {
+          setNotice(t('panel.retainFailed', { message: String(reason && reason.message || reason) }))
+          return undefined
+        }
+        reference.ready
+          .then(binding => {
+            if (!alive) return
+            faceRef.current = binding.session
+            readyIdRef.current = sessionId
+            const queued = pendingRef.current
+            if (queued !== null) {
+              pendingRef.current = null
+              onPending(queued)
+            }
+            try {
+              if (sessionStorage.getItem('dsh-cli.probed') !== '1') {
+                sessionStorage.setItem('dsh-cli.probed', '1')
+                binding.session.command(`/dsh-cli-probe v${VERSION}`).catch(() => {})
+              }
+            } catch {
+              // Diagnostic only.
+            }
+            const source = binding.eventSource
+            const readPending = snapshot => {
+              const raw = snapshot && snapshot.pendingSubmissions
+              const isRunning = snapshot && snapshot.running === true
+              setRunning(previous => (previous === isRunning ? previous : isRunning))
+              // The Host publishes accepted-not-yet-settled echoes as
+              // pendingSubmissions; once an item is inserted into the durable
+              // inbox projection it leaves that array but is still queued. Read
+              // both, preferring the inbox so the dock follows the real queue.
+              let inboxItems = []
+              try {
+                const inbox = projectionOf(binding.session, 'inbox')
+                if (inbox && typeof inbox === 'object') {
+                  for (const key of ['next-turn', 'next-step']) {
+                    if (Array.isArray(inbox[key])) inboxItems = inboxItems.concat(inbox[key])
+                  }
+                }
+              } catch { inboxItems = [] }
+              const items = inboxItems.length > 0
+                ? inboxItems
+                : Array.isArray(raw)
+                  ? raw
+                  : Number.isFinite(raw) && raw > 0 ? Array.from({ length: Math.floor(raw) }, () => null) : []
+              let signature = ''
+              try { signature = JSON.stringify(items) } catch { signature = String(items.length) }
+              if (signature !== lastPendingRef.current) {
+                lastPendingRef.current = signature
+                setPendingItems(items)
+                setPendingSessionId(sessionId)
+              }
+            }
+            const read = () => {
+              const snapshot = source.getSnapshot()
+              setEntries(snapshot.entries)
+              try { readPending(binding.session.getSnapshot()) } catch { /* opening */ }
+            }
+            read()
+            unsubscribe = source.subscribe(read)
+            const pendingTimer = setInterval(() => {
+              try { readPending(binding.session.getSnapshot()) } catch { /* session closing */ }
+            }, 700)
+            if (pendingTimer && typeof pendingTimer.unref === 'function') pendingTimer.unref()
+            const oldCleanup = unsubscribe
+            unsubscribe = () => { oldCleanup(); clearInterval(pendingTimer) }
+          })
+          .catch(reason => {
+            if (!alive) return
+            setNotice(t('panel.openFailed', { message: String(reason && reason.message || reason) }))
+          })
+        return () => {
+          alive = false
+          unsubscribe()
+          faceRef.current = null
+          try {
+            reference.release()
+          } catch {
+            // The generation may already be gone.
+          }
+        }
+      }, [sessionId, sessions])
+
+      return { listState, ids, byId, entries, setEntries, faceRef, readyIdRef, running, pendingItems, pendingSessionId }
+    }
+
+    const DRAFT_DEBOUNCE_MS = 300
+
+    /** One-time migration: old draft/queue keys are not compatible with v6.15.0. */
+    function migrateStorage() {
+      try {
+        const current = Number(localStorage.getItem(STORAGE_VERSION_KEY) || 0)
+        if (Number.isFinite(current) && current >= STORAGE_VERSION) return
+        const doomed = []
+        if (typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
+          for (let index = 0; index < localStorage.length; index += 1) {
+            const key = localStorage.key(index)
+            if (typeof key === 'string' && (key.startsWith('dsh-cli.draft.') || key.startsWith('dsh-cli.queue.'))) doomed.push(key)
+          }
+        }
+        for (const key of doomed) localStorage.removeItem(key)
+        DRAFTS.clear()
+        localStorage.setItem(STORAGE_VERSION_KEY, String(STORAGE_VERSION))
+      } catch {
+        // storage is optional; never block the panel
+      }
+    }
+
+    function clearDraftForSession(sid, submittedText) {
+      if (sid === null || sid === undefined) return
+      if (typeof submittedText === 'string') LAST_SUBMITTED.set(String(sid), submittedText)
+      for (const key of [...DRAFTS.keys()]) {
+        if (key.endsWith(`:${sid}`)) DRAFTS.delete(key)
+      }
+      for (const controller of [...DRAFT_CONTROLLERS]) {
+        if (!controller || typeof controller.sessionId !== 'function') continue
+        if (controller.sessionId() !== sid) continue
+        controller.clearLocal()
+      }
+      try {
+        localStorage.removeItem(`dsh-cli.draft.${sid}`)
+        if (typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
+          for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+            const key = localStorage.key(index)
+            if (typeof key === 'string' && key.startsWith(`dsh-cli.draft.${sid}#`)) localStorage.removeItem(key)
+          }
+        }
+      } catch {
+        // storage is optional
+      }
+    }
+
+    function useDraftAndHistory(api) {
+      const {
+        sessionId, paneKey, panelIdRef,
+        setLocal, setViewCleared, branchEchoRef, setModelLabel,
+        setExpanded, setGroups, pendingRef, historyWalk, historyDraft,
+        setPreview, setNotice, setFocus, inputRef, draftHydrated, lastDraftSession,
+      } = api
+      const [pastes, setPastes] = React.useState([])
+      const valueRef = React.useRef('')
+      const setterRef = React.useRef(null)
+      const sessionRef = React.useRef(sessionId)
+      const paneKeyRef = React.useRef(paneKey)
+      const pendingWrite = React.useRef(null)
+      const writtenRef = React.useRef(new Map())
+      const scheduleRef = React.useRef(null)
+      const flushRef = React.useRef(null)
+      sessionRef.current = sessionId
+      paneKeyRef.current = paneKey
+
+      const draftKey = (sid, pane) => `dsh-cli.draft.${sid}#${pane}`
+      const sessionDraftKey = sid => `dsh-cli.draft.${sid}`
+      const writtenKey = (sid, pane) => `${sid}#${pane}`
+
+      const write = pending => {
+        if (!pending || pending.value === '') return
+        const key = writtenKey(pending.sessionId, pending.paneKey)
+        if (writtenRef.current.get(key) === pending.value) return
+        writtenRef.current.set(key, pending.value)
+        try {
+          localStorage.setItem(draftKey(pending.sessionId, pending.paneKey), pending.value)
+          // A session-level copy survives a pane whose key changed on remount.
+          localStorage.setItem(sessionDraftKey(pending.sessionId), pending.value)
+        } catch {
+          // storage is optional
+        }
+      }
+
+      const flush = () => {
+        const pending = pendingWrite.current
+        if (!pending) return
+        pendingWrite.current = null
+        if (pending.timer) clearTimeout(pending.timer)
+        write(pending)
+      }
+
+      const purge = () => {
+        const pending = pendingWrite.current
+        if (pending && pending.timer) clearTimeout(pending.timer)
+        pendingWrite.current = null
+        const sid = sessionRef.current
+        if (sid === null) return
+        const pane = paneKeyRef.current
+        DRAFTS.delete(`${panelIdRef.current}:${sid}`)
+        writtenRef.current.delete(writtenKey(sid, pane))
+        try {
+          localStorage.removeItem(draftKey(sid, pane))
+          localStorage.removeItem(sessionDraftKey(sid))
+        } catch {
+          // storage is optional
+        }
+      }
+
+      const schedule = value => {
+        const sid = sessionRef.current
+        if (sid === null) return
+        if (value === '') { purge(); return }
+        const pane = paneKeyRef.current
+        DRAFTS.set(`${panelIdRef.current}:${sid}`, value)
+        const existing = pendingWrite.current
+        if (existing && existing.timer) clearTimeout(existing.timer)
+        const timer = setTimeout(() => {
+          const pending = pendingWrite.current
+          if (!pending) return
+          pendingWrite.current = null
+          write(pending)
+        }, DRAFT_DEBOUNCE_MS)
+        pendingWrite.current = { sessionId: sid, paneKey: pane, value, timer }
+      }
+      scheduleRef.current = schedule
+      flushRef.current = flush
+
+      const controllerRef = React.useRef(null)
+      if (controllerRef.current === null) {
+        controllerRef.current = {
+          get: () => valueRef.current,
+          set: next => {
+            const value = typeof next === 'function' ? next(valueRef.current) : String(next ?? '')
+            valueRef.current = value
+            if (setterRef.current) setterRef.current(value)
+            if (value !== LAST_SUBMITTED.get(sessionRef.current)) LAST_SUBMITTED.delete(sessionRef.current)
+            if (value === '') purge()
+            else scheduleRef.current?.(value)
+            return value
+          },
+          input: value => {
+            const next = String(value ?? '')
+            valueRef.current = next
+            if (next !== LAST_SUBMITTED.get(sessionRef.current)) LAST_SUBMITTED.delete(sessionRef.current)
+            if (next === '') purge()
+            else scheduleRef.current?.(next)
+          },
+          clear: () => {
+            valueRef.current = ''
+            if (setterRef.current) setterRef.current('')
+            purge()
+          },
+          clearLocal: () => {
+            valueRef.current = ''
+            if (setterRef.current) setterRef.current('')
+            purge()
+          },
+          sessionId: () => sessionRef.current,
+          attach: setter => {
+            setterRef.current = setter
+            if (typeof setter === 'function') setter(valueRef.current)
+            return () => {
+              if (setterRef.current === setter) setterRef.current = null
+            }
+          },
+          focus: () => { if (inputRef.current) inputRef.current.focus() },
+          flush: () => flushRef.current?.(),
+        }
+      }
+
+      DRAFT_CONTROLLERS.add(controllerRef.current)
+      React.useEffect(() => () => { DRAFT_CONTROLLERS.delete(controllerRef.current) }, [])
+
+      React.useEffect(() => {
+        // Persist the previous session/pane before hydrating the next one.
+        flushRef.current?.()
+        if (sessionId === null) return undefined
+        let saved = DRAFTS.get(`${panelIdRef.current}:${sessionId}`)
+        if (typeof saved !== 'string' || saved === '') {
+          try {
+            saved = localStorage.getItem(draftKey(sessionId, paneKey)) || localStorage.getItem(sessionDraftKey(sessionId)) || ''
+          } catch { saved = '' }
+        }
+        if (typeof saved === 'string' && saved !== '' && LAST_SUBMITTED.get(sessionId) === saved) saved = ''
+        // Never replace text the user is currently typing.
+        const current = valueRef.current
+        controllerRef.current.set(current !== '' ? current : (typeof saved === 'string' ? saved : ''))
+        lastDraftSession.current = sessionId
+        draftHydrated.current = true
+        setLocal([])
+        setPastes([])
+        setViewCleared(false)
+        if (branchEchoRef.current.length > 0) {
+          setLocal(branchEchoRef.current)
+          branchEchoRef.current = []
+        }
+        setModelLabel('')
+        setExpanded({})
+        setGroups({})
+        pendingRef.current = null
+        historyWalk.current = -1
+        historyDraft.current = ''
+        setPreview(null)
+        setNotice('')
+        try { setFocus(localStorage.getItem(`dsh-cli.focus.${sessionId}`) === '1') } catch { setFocus(false) }
+        return () => { flushRef.current?.() }
+      }, [sessionId])
+
+      return { draft: controllerRef.current, pastes, setPastes }
+    }
+
+    function usePanelActions(api) {
+      const {
+        t, ctx, sessions, props, fixedSessionId, faceRef, readyIdRef, pendingRef,
+        sessionId, entries, displayRows, allRows, rows, summary, title, skills, panelIdRef,
+        PROBLEMS, TABS, VERSION, branchEchoRef, life, queued, pastes, getDraft,
+        historyWalk, historyDraft, sentQueued, paletteMoved, historyFor,
+        stashFor, PASTES, query, remoteHits, histScope, targets, tabTitles,
+        modelLabel, focus, vim, vimNormal, ids, byId, setLocal, setOverlay, setNotice, setExpanded,
+        setViewCleared, setVim, setVimNormal, setSessionId, setTabTitles,
+        setPickQuery, setPicking, setCursor, setFocus, setAutoPick, setDraft, clearDraftForSession, setPastes,
+        setQueued, nextQueueId, setTargets, setModels, setModelNote, setPreview, setAtEntries,
+        setAtDir, setAtNote, setQuery, setGroups, setModelLabel, setRemoteHits,
+        setSkills, addTab, dropTab, emitIntent, serviceOf, projectionOf,
+        describeModel, editSummaryOf, copyToClipboard, shortNumber, groupRows,
+        markdownBlocks, linkify, stripAnsi, ansiSegments, focusRows, relativeAgo,
+        formatAge, normalizeMode, nextMode, MODES, KEY_SHEET, COMMAND_SPECS,
+        HELP_GROUPS, OVERLAY_SPECS, KEY_SPECS, dispatchOverlayKey, overlayTitleFor,
+        overlayBodyFor, formatHelp,
+      } = api
+        async function chooseModel(entry) {
+          const sessionService = serviceOf(ctx, 'remote.session')
+          if (!sessionService || sessionId === null) return
+          try {
+            const result = await sessionService.selectModel({
+              sessionId,
+              provider: entry.provider,
+              model: entry.model,
+            })
+            if (!life.isAlive()) return
+            if (result && result.ok === false) {
+              setModelNote(`${result.error.code}: ${result.error.message}`)
+              return
+            }
+            setOverlay(null)
+            setModelLabel(`${entry.provider} / ${entry.name || entry.model}`)
+            setLocal(previous => previous.concat({
+              tone: 'dim',
+              text: `· model → ${entry.provider}/${entry.model}`,
+            }))
+          } catch (error) {
+            setModelNote(String(error && error.message || error))
+          }
+        }
+
+        /** A closed generation reports nothing, so every snapshot read is guarded. */
+        function runningNow() {
+          try {
+            return faceRef.current.getSnapshot().running === true
+          } catch {
+            return false
+          }
+        }
+
+        /** Usage totals: the current projection keys first, then the older aliases. */
+        function usageNow() {
+          for (const key of ['tokenUsage', 'tokenMeter', 'usage']) {
+            const value = projectionOf(faceRef.current, key)
+            if (value && typeof value === 'object') return value
+          }
+          return null
+        }
+
+        /** Occupancy projection (`contextPressure`; older runtimes exposed `context`). */
+        function pressureNow() {
+          for (const key of ['contextPressure', 'context']) {
+            const value = projectionOf(faceRef.current, key)
+            if (value && typeof value === 'object') return value
+          }
+          return null
+        }
+
+        function breakdownNow() {
+          const value = projectionOf(faceRef.current, 'contextBreakdown')
+          return value && typeof value === 'object' ? value : null
+        }
+
+        /** Effort in force: the last used selection, else the pending one. */
+        function effortNow() {
+          const selection = projectionOf(faceRef.current, 'modelSelection')
+          if (!selection || typeof selection !== 'object') return null
+          const used = selection.lastUsed && typeof selection.lastUsed === 'object' ? selection.lastUsed : null
+          const pending = selection.pending && typeof selection.pending === 'object' ? selection.pending : null
+          const value = used || pending
+          if (!value) return null
+          return {
+            provider: String(value.provider || ''),
+            model: String(value.model || ''),
+            effort: value.reasoningEffort === undefined || value.reasoningEffort === null ? '' : String(value.reasoningEffort),
+          }
+        }
+
+        /** Highest event seq in the loaded window; the `/branch` boundary. */
+        function maxSeqNow() {
+          let max = 0
+          for (const entry of entries) {
+            const seq = entry && entry.type === 'event' && entry.event ? Number(entry.event.seq) : 0
+            if (Number.isFinite(seq) && seq > max) max = seq
+          }
+          return max
+        }
+
+        /** Assistant replies as plain text, oldest first (`/copy` reads this). */
+        function assistantTexts() {
+          return allRows
+            .filter(row => row.tone === 'assistant' && typeof row.text === 'string' && row.text.trim() !== '')
+            .map(row => row.text.trim())
+        }
+
+        /** `/status` sections: one row per fact, `null` marking a host-less value. */
+        function statusSections() {
+          const face = faceRef.current
+          const usage = usageNow()
+          const pressure = pressureNow()
+          const breakdown = breakdownNow()
+          const effort = effortNow()
+          const missing = t('status.notExposed')
+          const usageRows = []
+          if (usage) {
+            const pairs = [
+              [t('status.input'), usage.uncachedInputTokens],
+              [t('status.output'), usage.outputTokens],
+              [t('status.cacheRead'), usage.cacheReadTokens],
+              [t('status.cacheWrite'), usage.cacheWriteTokens],
+              [t('status.total'), usage.totalTokens],
+            ]
+            for (const [label, value] of pairs) {
+              if (value !== undefined && value !== null) usageRows.push([label, shortNumber(value)])
+            }
+          }
+          const windowTokens = pressure && pressure.contextWindow !== undefined ? Number(pressure.contextWindow) : NaN
+          const pressureTokens = pressure && pressure.pressureTokens !== undefined
+            ? Number(pressure.pressureTokens)
+            : pressure && pressure.projectedTokens !== undefined ? Number(pressure.projectedTokens) : NaN
+          const percent = Number.isFinite(windowTokens) && windowTokens > 0 && Number.isFinite(pressureTokens)
+            ? Math.round((pressureTokens / windowTokens) * 100)
+            : null
+          let hostVersion = ''
+          try {
+            const remote = serviceOf(ctx, 'remote')
+            const host = remote && remote.$host
+            if (host) hostVersion = String(host.version || host.appVersion || host.dshVersion || '')
+          } catch {
+            hostVersion = ''
+          }
+          const contextRows = []
+          if (usageRows.length > 0) contextRows.push(...usageRows)
+          contextRows.push([t('status.window'), Number.isFinite(windowTokens) ? shortNumber(windowTokens) : missing])
+          contextRows.push([t('status.pressure'), Number.isFinite(pressureTokens) ? shortNumber(pressureTokens) : missing])
+          contextRows.push([t('status.percent'), percent === null ? missing : `${percent}%`])
+          contextRows.push([t('status.system'), breakdown ? shortNumber(breakdown.systemTokens) : missing])
+          contextRows.push([t('status.tools'), breakdown ? shortNumber(breakdown.toolsTokens) : missing])
+          contextRows.push([t('status.messages'), breakdown ? shortNumber(breakdown.messageTokens) : missing])
+          return [
+            {
+              title: t('status.session'),
+              rows: [
+                [t('status.sessionId'), sessionId === null ? '—' : String(sessionId)],
+                [t('status.title'), title || '—'],
+                [t('status.cwd'), summary && summary.cwd ? summary.cwd : '—'],
+                [t('status.running'), runningNow() ? t('status.runningNow') : t('status.idle')],
+                [t('status.events'), String(entries.length)],
+              ],
+            },
+            {
+              title: t('status.model'),
+              rows: [
+                [t('status.modelNow'), describeModel(face)],
+                [t('status.effort'), effort && effort.effort !== '' ? effort.effort : missing],
+              ],
+            },
+            { title: t('status.context'), rows: contextRows },
+            {
+              title: t('status.version'),
+              rows: [
+                [t('status.pluginVersion'), VERSION],
+                [t('status.hostVersion'), hostVersion === '' ? missing : hostVersion],
+              ],
+            },
+            {
+              title: t('status.limits'),
+              list: [
+                t('status.limit.rightPanel'),
+                t('status.limit.shell'),
+                t('status.limit.permission'),
+                t('status.limit.rewind'),
+              ],
+            },
+            {
+              title: '快捷键注册',
+              rows: (() => {
+                const nameOf = id => id === HISTORY_SHORTCUT.id
+                  ? 'HISTORY_SHORTCUT'
+                  : id === MODEL_SHORTCUT.id ? 'MODEL_SHORTCUT' : id
+                const rows = SHORTCUT_DIAG.length === 0
+                  ? [['状态', '尚未注册']]
+                  : SHORTCUT_DIAG.map(item => [nameOf(item.id), item.status === 'ok'
+                    ? 'ok'
+                    : `${item.status}: ${item.message || '—'}`])
+                rows.push(['panelMounted', String(panelMounted)])
+                rows.push(['activePanelId', String(activePanelId)])
+                rows.push(['PANEL_STACK', PANEL_STACK.length === 0 ? '（空）' : PANEL_STACK.map(id => String(id)).join(' → ')])
+                return rows
+              })(),
+            },
+            {
+              title: '按键诊断',
+              rows: [
+                ['window 监听已安装', KEY_DIAG.installed ? 'true' : 'false'],
+                ['本面板 id', String(panelIdRef.current)],
+                ['是否 sole', panelMounted <= 1 ? 'true' : 'false'],
+                ['是否 active', activePanelId === panelIdRef.current ? 'true' : 'false'],
+                ['keyup 兜底触发', String(KEYUP_FALLBACK_COUNT)],
+              ],
+              pre: (() => {
+                if (KEY_EVENTS.length === 0) return '（还没有记录。按任意键后再回来。）'
+                return KEY_EVENTS.map(event => {
+                  let stamp = ''
+                  try { stamp = new Date(event.time).toLocaleTimeString('zh-CN', { hour12: false }) } catch { stamp = String(event.time) }
+                  const mods = [event.ctrl ? 'Ctrl' : '', event.alt ? 'Alt' : '', event.meta ? 'Meta' : '', event.shift ? 'Shift' : '']
+                    .filter(Boolean).join('+')
+                  return `${stamp} ${mods ? `${mods}+` : ''}${event.code || event.key} key=${event.key} target=${event.target} active=${event.active} handled=${event.handled ? 'true' : 'false'}${event.panelId ? ` panel=${event.panelId}` : ''}`
+                }).join('\n')
+              })(),
+            },
+          ]
+        }
+
+        /** Pick one listed session: the pane layout owns the switch, the view does not. */
+        function chooseSession(id) {
+          if (typeof id !== 'string' || id === '') return
+          setPicking(false)
+          setPickQuery('')
+          if (typeof props.onPick === 'function') { props.onPick(id); return }
+          if (typeof props.onSwitch === 'function') { props.onSwitch(id); return }
+          // The in-column view follows the conversation; it cannot switch away.
+          if (fixedSessionId !== null) { setNotice(t('cmd.fixedViewNoSwitch')); return }
+          setAutoPick(true)
+          setSessionId(id)
+        }
+
+        async function openNewSession(cwdOverride) {
+          const sessionService = serviceOf(ctx, 'remote.session')
+          if (!sessionService || typeof sessionService.create !== 'function') {
+            setNotice(t('panel.createUnavailable'))
+            return
+          }
+          // A Session needs a Workspace; creating one is the fallback when the
+          // profile has none (fresh install) instead of silently doing nothing.
+          let workspaceId
+          try {
+            const workspaces = serviceOf(ctx, 'workspaces')
+            const listing = workspaces && workspaces.list ? workspaces.list.getSnapshot() : null
+            const ids = listing && Array.isArray(listing.ids) ? listing.ids : []
+            const rows = listing && Array.isArray(listing.rows) ? listing.rows
+              : listing && listing.byId && typeof listing.byId === 'object' ? Object.values(listing.byId) : []
+            const wanted = summary && summary.cwd ? String(summary.cwd) : ''
+            const match = wanted === '' ? undefined : rows.find(row => {
+              if (!row || typeof row.path !== 'string' || row.path === '') return false
+              const root = row.path.replace(/\/+$/, '')
+              return wanted === row.path || wanted.startsWith(`${root}/`)
+            })
+            workspaceId = (match && (match.id || match.workspaceId)) || (ids.length > 0 ? ids[0] : undefined)
+            if (workspaceId === undefined && workspaces && typeof workspaces.create === 'function') {
+              const host = serviceOf(ctx, 'remote')
+              const home = host && host.$host && host.$host.home ? host.$host.home : undefined
+              const path = (summary && summary.cwd) || home
+              if (path) {
+                const created = await workspaces.create({ path })
+                if (!life.isAlive()) return
+                workspaceId = created && (created.id || created.workspaceId)
+              }
+            }
+          } catch (error) {
+            setNotice(String(error && error.message || error))
+          }
+          const targetCwd = cwdOverride || (summary && summary.cwd)
+          const request = cwdOverride !== undefined
+            ? { cwd: cwdOverride }
+            : workspaceId !== undefined ? { workspaceId } : targetCwd ? { cwd: targetCwd } : {}
+          try {
+            const result = await sessionService.create(request)
+            if (!life.isAlive()) return
+            if (result && result.ok === false) {
+              setNotice(`${result.error.code}: ${result.error.message}`)
+              return
+            }
+            const created = result && result.value ? result.value.sessionId : ''
+            if (!created) {
+              setNotice(t('panel.createNoId'))
+              return
+            }
+            setLocal([])
+            if (typeof props.onPick === 'function') props.onPick(created)
+            else if (typeof props.onSwitch === 'function') props.onSwitch(created)
+            else setSessionId(created)
+            setPicking(false)
+          } catch (error) {
+            setNotice(String(error && error.message || error))
+          }
+        }
+
+        function openRewind() {
+          const list = []
+          for (const entry of entries) {
+            if (!entry || entry.type !== 'event') continue
+            const event = entry.event
+            if (!event || event.type !== 'user/message') continue
+            const data = event.data || {}
+            const blocks = Array.isArray(data.content) ? data.content : null
+            const raw = blocks !== null
+              ? blocks.map(block => (block && typeof block.text === 'string' ? block.text : '')).join(' ')
+              : asText(data.content ?? data.message ?? data)
+            const source = String(data.source ?? data.origin ?? data.kind ?? '')
+            if (/inject|system|goal|cron|reminder|schedule|team|subagent|continuation/i.test(source)) continue
+            const text = String(raw)
+              .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+            if (text === '' || text.startsWith('[SCHEDULE REMINDER BATCH]') || text.includes('This is a scheduled message from the user')) continue
+            list.push({ seq: event.seq, text: text.slice(0, 90) })
+          }
+          setTargets(list.slice(-30).reverse())
+          setOverlay('rewind')
+        }
+
+        async function rewindTo(atSeq) {
+          setOverlay(null)
+          if (fixedSessionId !== null) { setNotice(t('cmd.fixedViewNoSwitch')); return }
+          try {
+            const created = await sessions.fork({ sessionId, atSeq })
+            if (!life.isAlive()) return
+            const childId = typeof created === 'string'
+              ? created
+              : created && (created.sessionId || created.id || (created.session && created.session.sessionId))
+            if (typeof childId !== 'string' || childId === '') {
+              setNotice(t('rewind.failed'))
+              return
+            }
+            setLocal([])
+            setSessionId(childId)
+            addTab(childId)
+            setNotice(`${t('rewind.done', { seq: atSeq })} (${String(childId).slice(-8)})`)
+          } catch (reason) {
+            setNotice(String(reason && reason.message || reason))
+          }
+        }
+
+
+        function handleDroppedFiles(files) {
+          for (const file of files) {
+            if (String(file.type).startsWith('image/')) {
+              const reader = new FileReader()
+              reader.onload = () => {
+                if (!life.isAlive()) return
+                const result = String(reader.result || '')
+                const comma = result.indexOf(',')
+                if (comma < 0) return
+                setPastes(list => {
+                  const next = list.concat({ mediaType: file.type, data: result.slice(comma + 1) })
+                  setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[img#${next.length}]`)
+                  return next
+                })
+              }
+              reader.readAsDataURL(file)
+              continue
+            }
+            if (file.size <= 200000 && typeof file.text === 'function') {
+              file.text().then(text => {
+                if (!life.isAlive()) return
+                const id = nextPasteId()
+                PASTES.push({ id, text })
+                const lines = text.split('\n').length
+                setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[pasted #${id} +${lines} lines]`)
+              }).catch(() => {})
+              continue
+            }
+            setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}${file.name}`)
+          }
+        }
+
+        const flushGuard = React.useRef(false)
+
+        async function sendQueuedItem(itemId) {
+          const face = faceRef.current
+          const item = queued.find(entry => entry.id === itemId)
+          if (!face || !item) return
+          if (sentQueued.current.has(item.id)) return
+          sentQueued.current.add(item.id)
+          const parts = []
+          if (String(item.text || '').trim() !== '') parts.push({ type: 'text', text: item.text })
+          for (const image of item.images || []) parts.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+          const remove = () => setQueued(list => list.filter(entry => entry.id !== item.id))
+          const restore = () => setQueued(list => [item, ...list.filter(entry => entry.id !== item.id)])
+          const failure = result => result && result.error
+            ? `${result.error.code}: ${result.error.message}`
+            : t('input.sendFailed')
+          let running = false
+          try { running = face.getSnapshot().running === true } catch { running = false }
+          if (!running) {
+            try {
+              const result = await face.prompt(parts, 'queue')
+              if (!life.isAlive()) return
+              if (result && result.ok === false) {
+                sentQueued.current.delete(item.id)
+                setNotice(failure(result))
+                return
+              }
+              remove()
+              setNotice(t('input.sentNow'))
+            } catch (error) {
+              sentQueued.current.delete(item.id)
+              setNotice(String(error && error.message || error))
+            }
+            return
+          }
+          let steered
+          try {
+            steered = await face.prompt(parts, 'steer')
+          } catch (error) {
+            steered = null
+          }
+          if (steered && steered.ok !== false) {
+            if (!life.isAlive()) return
+            remove()
+            setNotice(t('input.steered'))
+            return
+          }
+          let canceled = false
+          try {
+            const result = await face.cancel()
+            canceled = !result || result.ok !== false
+          } catch {
+            canceled = false
+          }
+          try {
+            const result = await face.prompt(parts, 'queue')
+            if (!life.isAlive()) return
+            if (result && result.ok === false) {
+              sentQueued.current.delete(item.id)
+              restore()
+              setNotice(failure(result))
+              return
+            }
+            remove()
+            setNotice(canceled ? t('input.steerFallback') : t('input.sentNow'))
+          } catch (error) {
+            sentQueued.current.delete(item.id)
+            restore()
+            setNotice(String(error && error.message || error))
+          }
+        }
+
+        async function sendQueuedNow() {
+          if (queued.length === 0) return
+          await sendQueuedItem(queued[0].id)
+        }
+
+        function deleteQueued(itemId) {
+          setQueued(list => list.filter(item => item.id !== itemId))
+        }
+
+        async function flushQueued() {
+          const face = faceRef.current
+          if (!face || readyIdRef.current !== sessionId || flushGuard.current) return
+          const items = queued.slice()
+          if (items.length === 0) return
+          const text = items.map(item => String(item.text || '')).filter(value => value.trim() !== '').join('\n\n').trim()
+          const images = items.flatMap(item => item.images || [])
+          if (text === '' && images.length === 0) return
+          flushGuard.current = true
+          const parts = []
+          if (text !== '') parts.push({ type: 'text', text })
+          for (const image of images) parts.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+          try {
+            const result = await face.prompt(parts, 'queue')
+            if (!life.isAlive()) return
+            if (result && result.ok === false) {
+              setNotice(`${result.error.code}: ${result.error.message}`)
+              return
+            }
+            const sent = new Set(items.map(item => item.id))
+            setQueued(list => list.filter(item => !sent.has(item.id)))
+            setNotice(t('input.mergedSent', { count: items.length }))
+          } catch (error) {
+            setNotice(String(error && error.message || error))
+          } finally {
+            flushGuard.current = false
+          }
+        }
+
+        async function submit(override) {
+          const rawDraft = typeof override === 'string' ? override : getDraft()
+          const text = rawDraft.trim()
+          const activePastes = referencedImages(pastes, rawDraft)
+          if (text === '' && activePastes.length === 0) return
+          const face = faceRef.current
+          if (!face || readyIdRef.current !== sessionId) {
+            // Queue it: the session may still be opening right after a switch.
+            pendingRef.current = text
+            setNotice(t('panel.queued'))
+            return
+          }
+          setViewCleared(false)
+          setNotice('')
+          const mine = historyFor(sessionId)
+          mine.push(text)
+          if (mine.length > 200) mine.shift()
+          try {
+            localStorage.setItem(`dsh-cli.history.${sessionId}`, JSON.stringify(mine.slice(-200)))
+          } catch {
+            // optional
+          }
+
+          const pasteById = new Map(PASTES.map(item => [String(item.id), item.text]))
+          const missing = [...referencedPasteIds(text)].filter(id => !pasteById.has(String(id)))
+          if (missing.length > 0) {
+            setDraft(text)
+            setNotice(t('panel.pasteLost'))
+            return
+          }
+          clearDraftForSession(sessionId, rawDraft)
+          const expandedText = text.replace(/\[pasted #([^\s+\]]+) \+\d+ lines?\]/g, (match, id) => pasteById.get(String(id)) || match)
+          const [head, ...tail] = expandedText.replace(/\[img#[^\]]+\]/g, ' ').trim().split(/\s+/)
+          const rest = tail.join(' ').trim()
+
+          const command = head.startsWith('/')
+            ? COMMAND_SPECS.find(item => `/${item.name}` === head)
+            : undefined
+          if (command !== undefined) {
+            await command.run(cmdCtx, { text, rest, expandedText })
+            return
+          }
+
+          try {
+            if (text.startsWith('/')) {
+              const result = await face.command(text)
+              if (!life.isAlive()) return
+              if (result && result.ok === false) {
+                setNotice(`${result.error.code}: ${result.error.message}`)
+              } else if (result && result.value && result.value.matched === false) {
+                setNotice(t('cmd.unknown', { name: text.split(/\s+/)[0] }))
+              }
+            } else {
+              // Declared before the queue branch: React may evaluate a state
+              // updater eagerly, and a temporal-dead-zone read of cleanText threw
+              // away the whole send whenever a turn was running.
+              const cleanText = expandedText.replace(/\[img#[^\]]+\]/g, ' ').replace(/\s+/g, ' ').trim()
+              let running = false
+              try { running = face.getSnapshot().running === true } catch { running = false }
+              if (running) {
+                setQueued(list => list.concat({
+                  id: nextQueueId(),
+                  text: cleanText === '' ? '[image]' : cleanText,
+                  images: activePastes.slice(),
+                  at: Date.now(),
+                }))
+                setPastes([])
+                setNotice(t('input.queued'))
+                return
+              }
+              const parts = []
+              if (cleanText !== '') parts.push({ type: 'text', text: cleanText })
+              for (const image of activePastes) parts.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+              const result = await face.prompt(parts, 'queue')
+              if (!life.isAlive()) return
+              setPastes([])
+              if (result && result.ok === false) {
+                setNotice(`${result.error.code}: ${result.error.message}`)
+              }
+            }
+          } catch (reason) {
+            setNotice(String(reason && reason.message || reason))
+          }
+        }
+
+        function loadAtEntries(requested) {
+          const workspace = serviceOf(ctx, 'uiWorkspace')
+          if (!workspace || typeof workspace.listDirectory !== 'function') return
+          const host = serviceOf(ctx, 'remote')
+          const home = host && host.$host && host.$host.home ? host.$host.home : undefined
+          const dir = requested || (summary && summary.cwd) || home
+          setAtDir(dir)
+          setAtNote(`dir: ${dir || '(undefined)'}`)
+          workspace.listDirectory(dir).then(listing => {
+            if (!life.isAlive()) return
+            const entries = Array.isArray(listing)
+              ? listing
+              : listing && Array.isArray(listing.entries) ? listing.entries
+                : listing && Array.isArray(listing.items) ? listing.items : []
+            setAtEntries(entries.map(entry => String(entry.name || entry.path || '')).filter(Boolean).slice(0, 60))
+          }).catch(error => { if (life.isAlive()) { setAtEntries([]); setAtNote(`dir: ${dir || '(undefined)'} · ${String(error && error.message || error)}`) } })
+        }
+
+        function todosNow() {
+          for (let index = entries.length - 1; index >= 0; index -= 1) {
+            const entry = entries[index]
+            if (!entry || entry.type !== 'event' || !entry.event || entry.event.type !== 'todo/write') continue
+            const data = entry.event.data || {}
+            const list = data.todos || data.items || data.list
+            if (Array.isArray(list)) return list.slice(0, 30)
+          }
+          return []
+        }
+
+        function historyMatches() {
+          const needle = query.trim().toLowerCase()
+          const source = historyFor(sessionId).slice().reverse()
+            .concat(rows.filter(row => row.tone === 'user').map(row => row.text.replace(/^❯ /, '')).reverse())
+          const seen = new Set()
+          const out = []
+          for (const candidate of source) {
+            const text = String(candidate || '').trim()
+            if (text === '' || seen.has(text)) continue
+            if (needle !== '' && !text.toLowerCase().includes(needle)) continue
+            seen.add(text)
+            out.push(text)
+            if (out.length >= 10) break
+          }
+          return out
+        }
+
+        /**
+         * The ONE derivation behind the history overlay: scope filter, keyword
+         * filter, dedupe across hosts and this session, and the unified list the
+         * title, the cursor bounds, the rendered rows and Enter all read.
+         * @returns `{ local, scoped, unified }`.
+         */
+        function historyEntries() {
+          const needle = query.trim().toLowerCase()
+          const matches = historyMatches()
+          const projectCwd = summary && summary.cwd ? String(summary.cwd).replace(/\/+$/, '') : ''
+          // The Host indexes sessions by directory name, which decodes separators
+          // lossily, so compare a collapsed form as well as the raw path.
+          const canonical = value => String(value || '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+          const scoped = []
+          const seen = new Set()
+          for (const hit of remoteHits) {
+            if (!hit || typeof hit !== 'object') continue
+            const text = String(hit.text || '')
+            // Client-side guard: the Host reply may still be the previous query's
+            // list while its scan runs, so the keyword must narrow it here too.
+            if (needle !== '' && !text.toLowerCase().includes(needle)) continue
+            if (histScope === 'session' && String(hit.sessionId) !== String(sessionId)) continue
+            if (histScope === 'project') {
+              const hitCwd = String(hit.cwd || '').replace(/\/+$/, '')
+              if (projectCwd === '' || hitCwd === '') continue
+              const samePath = hitCwd === projectCwd
+                || hitCwd.startsWith(`${projectCwd}/`)
+                || projectCwd.startsWith(`${hitCwd}/`)
+              if (!samePath && (canonical(hitCwd) === '' || canonical(hitCwd) !== canonical(projectCwd))) continue
+            }
+            const key = text.trim().toLowerCase()
+            if (key === '' || seen.has(key)) continue
+            seen.add(key)
+            scoped.push(hit)
+          }
+          const local = matches.filter(text => !seen.has(String(text).trim().toLowerCase()))
+          const timeOfLocal = text => {
+            const row = rows.find(item => item.tone === 'user' && item.text === `❯ ${text}`)
+            return row && typeof row.at === 'number' ? row.at : undefined
+          }
+          const unified = scoped.map((hit, index) => ({
+            kind: 'remote',
+            index,
+            text: hit.text,
+            sessionId: hit.sessionId,
+            at: hit.at,
+          })).concat(local.map((text, index) => ({ kind: 'local', index, text, at: timeOfLocal(text) })))
+          return { local, scoped, unified }
+        }
+
+
+      // The command context is built here, from the same values the panel uses.
+      const cmdCtx = {
+        t, ctx, sessions, props, fixedSessionId, face: faceRef.current,
+        faceRef, sessionId, entries, displayRows, title, summary, skills,
+        PROBLEMS, TABS, VERSION, branchEchoRef,
+        addTab, openNewSession, openRewind, rewindTo,
+        setOverlay, setLocal, setNotice, setExpanded, setViewCleared,
+        setVim, setVimNormal, setSessionId, setTabTitles, setPickQuery,
+        setPicking, setCursor, setFocus, setAutoPick, focus: api.focus, vim: api.vim,
+        usageNow, pressureNow, breakdownNow, effortNow, maxSeqNow,
+        assistantTexts, todosNow, statusSections,
+        projectionOf, serviceOf, editSummaryOf, copyToClipboard, shortNumber,
+        submit, commands: COMMAND_SPECS, helpGroups: HELP_GROUPS,
+        isAlive: () => life.isAlive(),
+      }
+      return {
+        chooseModel, runningNow, usageNow, pressureNow, breakdownNow, effortNow,
+        maxSeqNow, assistantTexts, statusSections, chooseSession, openNewSession,
+        openRewind, rewindTo, handleDroppedFiles, sendQueuedNow, sendQueuedItem, deleteQueued, flushQueued, submit,
+        loadAtEntries, todosNow, historyEntries, cmdCtx,
+      }
+    }
+
+    function createPanel(ctx, t) {
+      const sessions = serviceOf(ctx, 'sessions')
+
+      function CliPanel(props) {
+        const life = useAlive()
+        const markdownCacheRef = React.useRef(null)
+        if (markdownCacheRef.current === null) markdownCacheRef.current = createMarkdownCache()
+        const fixedSessionId = props && props.fixedSessionId !== undefined ? props.fixedSessionId : null
+        const overlayHost = useOverlayHost()
+        const {
+          overlay, setOverlay, query, setQuery, cursor, setCursor, pickQuery,
+          setPickQuery, pickCursor, setPickCursor, picking, setPicking, atEntries,
+          setAtEntries, atDir, setAtDir, atNote, setAtNote, hostCommands,
+          setHostCommands, expanded, setExpanded, groups, setGroups, viewCleared,
+          setViewCleared, vim, setVim, vimNormal, setVimNormal, preview, setPreview,
+          targets, setTargets, histScope, setHistScope, remoteHits, setRemoteHits, remoteLoading, setRemoteLoading,
+          modelLabel, setModelLabel, skills, setSkills, models, setModels,
+          modelNote, setModelNote,
+        } = overlayHost
+        // Read the catalog from the service directly instead of relying on the
+        // slot's standard props: the panel must survive a runtime that does not
+        // hand `useSessions` to a root panel.
+        const [sessionIdState, setSessionId] = React.useState(null)
+        const [autoPick, setAutoPick] = React.useState(() => props.forcePicker !== true)
+        /** `/resume` opens the session list in place without dropping this pane's session. */
+        const forcedPicker = props.forcePicker === true
+        const sessionId = fixedSessionId !== null && !forcedPicker ? fixedSessionId : sessionIdState
+        const [notice, setNotice] = React.useState('')
+        const [queued, setQueued] = React.useState([])
+        const queuedRef = React.useRef([])
+        const queueSessionRef = React.useRef(null)
+        const queueSeqRef = React.useRef(0)
+        const writeQueue = items => {
+          const sid = queueSessionRef.current
+          if (sid === null) return
+          const key = `dsh-cli.queue.${sid}`
+          try {
+            if (items.length === 0) { localStorage.removeItem(key); return }
+            localStorage.setItem(key, JSON.stringify(items.map(item => ({
+              text: String(item.text || ''),
+              at: Number.isFinite(item.at) ? item.at : Date.now(),
+            }))))
+          } catch {
+            // storage is optional
+          }
+        }
+        const nextQueueId = () => `q-${Date.now().toString(36)}-${(queueSeqRef.current++).toString(36)}`
+        const updateQueued = next => {
+          const sid = queueSessionRef.current
+          if (sid === null || sid !== sessionId) return
+          const items = typeof next === 'function' ? next(queuedRef.current) : next
+          queuedRef.current = items
+          setQueued(items)
+          writeQueue(items)
+        }
+        const draftHydrated = React.useRef(false)
+        const lastDraftSession = React.useRef(null)
+        const rowsRef = React.useRef([])
+        const paneKey = typeof props.paneKey === 'string' && props.paneKey !== '' ? props.paneKey : 'main'
+        const cwdRef = React.useRef(null)
+        React.useEffect(() => {
+          if (typeof fetch !== 'function') return undefined
+          const controller = typeof AbortController === 'function' ? new AbortController() : null
+          const signal = controller ? controller.signal : undefined
+          fetch('/api/dsh-cli/commands', signal ? { signal } : undefined)
+            .then(response => response.json())
+            .then(payload => {
+              if (!life.isAlive()) return
+              const names = []
+              for (const attempt of (payload && payload.attempts) || []) {
+                for (const name of attempt.names || []) {
+                  const clean = String(name || '')
+                  if (clean === '' || names.includes(clean)) continue
+                  if (COMMAND_SPECS.some(command => command.name === clean)) continue
+                  names.push(clean)
+                }
+              }
+              setHostCommands(names)
+            })
+            .catch(() => {})
+          return () => { if (controller) controller.abort() }
+        }, [])
+
+        const panelIdRef = React.useRef(null)
+        if (panelIdRef.current === null) panelIdRef.current = ++PANEL_SEQ
+        // Mounting is activity: a panel opened from the sidebar owns page-level
+        // keys even before the user clicks its body.
+        React.useEffect(() => {
+          const id = panelIdRef.current
+          activatePanel(id)
+          return () => deactivatePanel(id)
+        }, [])
+        React.useEffect(() => {
+          const id = panelIdRef.current
+          // Each panel owns its sink; the module only keeps the id -> sink route.
+          PANEL_SINKS.set(id, {
+            preview: payload => { if (life.isAlive()) { setPreview(payload); setOverlay('preview') } },
+            local: payload => { if (life.isAlive()) setLocal(previous => previous.concat(payload)) },
+            notice: key => { if (life.isAlive()) setNotice(t(key)) },
+            isAlive: () => life.isAlive(),
+            track: controller => life.track(controller),
+          })
+          return () => {
+            PANEL_SINKS.delete(id)
+            PANEL_CTX.delete(id)
+            deactivatePanel(id)
+          }
+        }, [setNotice, life])
+        React.useEffect(() => {
+          if (sessionId === null) return
+          try {
+            const saved = JSON.parse(localStorage.getItem(`dsh-cli.history.${sessionId}`) || '[]')
+            if (Array.isArray(saved)) {
+              const restore = historyFor(sessionId)
+              restore.length = 0
+              restore.push(...saved.filter(line => typeof line === 'string').slice(-200))
+            }
+          } catch {
+            // optional
+          }
+        }, [sessionId])
+        const historyWalk = React.useRef(-1)
+        const historyDraft = React.useRef('')
+        const pinned = React.useRef(true)
+        /** `/branch` echo must survive the session-switch reset of `local`. */
+        const branchEchoRef = React.useRef([])
+        /** Queue entries already handed to the model, so `turn/end` retires only those. */
+        const sentQueued = React.useRef(new Set())
+        /** The term the overlay is actually showing: a late reply for another term is dropped. */
+        const histSearchTerm = React.useRef('')
+        /** Set once the user moves the `/` palette highlight, so Enter cannot execute by accident. */
+        const paletteMoved = React.useRef(false)
+        const [local, setLocal] = React.useState([])
+        const [tabTitles, setTabTitles] = React.useState({})
+        /** `Ctrl+S` inside the history overlay cycles these three scopes. */
+        /** `/focus` hides tools and thinking, remembered per session. */
+        const [focus, setFocus] = React.useState(false)
+        // The table is the single source for the palette, /help and dispatch;
+        // `hint` is the only rendered value, resolved through the host locale.
+        const COMMANDS = COMMAND_SPECS.map(command => ({ ...command, hint: t(command.hintKey) }))
+        React.useEffect(() => {
+          if (overlay !== 'commands' || skills.length > 0) return undefined
+          const controller = typeof AbortController === 'function' ? new AbortController() : null
+          fetch('/api/dsh-cli/catalog', controller ? { signal: controller.signal } : undefined)
+            .then(response => (response.ok ? response.json() : null))
+            .then(payload => {
+              if (!life.isAlive() || !payload || !Array.isArray(payload.skills)) return
+              setSkills(payload.skills.slice(0, 60))
+            })
+            .catch(() => {})
+          return () => { if (controller) controller.abort() }
+        }, [overlay, skills.length])
+
+        const submitRef = React.useRef(null)
+        const pendingRef = React.useRef(null)
+        const binding = useSessionBinding(sessions, sessionId, {
+          pendingRef,
+          setNotice,
+          onPending: text => { const run = submitRef.current; if (run) run(text) },
+        })
+        const { listState, ids, byId, entries, setEntries, faceRef, readyIdRef, running, pendingItems, pendingSessionId } = binding
+
+        React.useEffect(() => {
+          if (overlay !== 'model' || models.length > 0) return
+          const sessionService = serviceOf(ctx, 'remote.session')
+          if (!sessionService || typeof sessionService.modelCatalog !== 'function') {
+            setModelNote(t('panel.modelCatalogUnavailable'))
+            return
+          }
+          sessionService.modelCatalog().then(result => {
+            if (!life.isAlive()) return
+            if (!result.ok) {
+              setModelNote(`${result.error.code}: ${result.error.message}`)
+              return
+            }
+            const flat = []
+            for (const group of result.value.groups || []) {
+              for (const model of group.models || []) {
+                flat.push({ provider: group.id, model: model.id, name: model.name || model.id })
+              }
+            }
+            setModels(flat)
+          }).catch(error => { if (life.isAlive()) setModelNote(String(error && error.message || error)) })
+        }, [overlay, models.length])
+
+        const [modeState, setModeState] = React.useState(() => modeForSession(sessionId))
+        const mode = props.mode === undefined ? normalizeMode(modeState, DEFAULT_MODE) : normalizeMode(props.mode, modeState)
+        const setMode = next => {
+          const value = normalizeMode(next, DEFAULT_MODE)
+          setModeState(value)
+          saveModeForSession(sessionId, value)
+        }
+        React.useEffect(() => {
+          if (sessionId === null) { setModeState(DEFAULT_MODE); return undefined }
+          const modes = loadModes()
+          if (modes[sessionId] !== undefined) {
+            // A session record wins; the old global key is retired.
+            try { localStorage.removeItem(LEGACY_MODE_KEY) } catch { /* optional */ }
+            setModeState(modes[sessionId])
+            return undefined
+          }
+          const legacy = consumeLegacyMode()
+          if (legacy !== null) {
+            setModeState(legacy)
+            saveModeForSession(sessionId, legacy)
+          } else {
+            setModeState(DEFAULT_MODE)
+          }
+          return undefined
+        }, [sessionId])
+        React.useEffect(() => {
+          const listener = () => {
+            if (sessionId === null) return
+            const next = loadModes()[sessionId]
+            if (next !== undefined) setModeState(next)
+          }
+          MODE_LISTENERS.add(listener)
+          return () => { MODE_LISTENERS.delete(listener) }
+        }, [sessionId])
+
+        // A shorter filtered command list must never leave the cursor pointing
+        // past the end (which looked like "nothing is selected").
+        React.useEffect(() => {
+          if (overlay === 'commands') setCursor(0)
+        }, [overlay, query])
+
+        const intent = useIntent()
+
+        React.useEffect(() => {
+          panelMounted += 1
+          return () => { panelMounted -= 1 }
+        }, [])
+
+        React.useEffect(() => {
+          if (intent.kind === null) return
+          const focusedNode = typeof document !== 'undefined' ? document.activeElement : null
+          const focusedRoot = focusedNode && focusedNode.closest ? focusedNode.closest('.dsh-cli-root[data-panel-id]') : null
+          const focusedIsMine = Boolean(focusedRoot && focusedRoot.getAttribute('data-panel-id') === String(panelIdRef.current))
+          if (typeof intent.panel === 'number' && intent.panel !== panelIdRef.current && !focusedIsMine) return
+          if (intent.kind === 'history') {
+            setQuery('')
+            setCursor(0)
+            setOverlay('history')
+            // The window may hold only the newest turns; page back so the search
+            // actually covers the conversation instead of two entries.
+            const face = faceRef.current
+            if (face && typeof face.loadOlder === 'function') {
+              for (let page = 0; page < 6; page += 1) {
+                face.loadOlder().catch(() => {})
+              }
+            }
+          } else if (intent.kind === 'model') {
+            setCursor(0)
+            setOverlay('model')
+          }
+          INTENT.kind = null
+        }, [intent.seq])
+
+        const lastEscapeRef = React.useRef(0)
+        const flowRef = React.useRef(null)
+        const inputRef = React.useRef(null)
+        const historyRef = React.useRef(null)
+        const [historyNarrow, setHistoryNarrow] = React.useState(false)
+        const historySelectedRef = React.useRef('')
+        const lastHistoryLengthRef = React.useRef(0)
+
+        // No "current session" is readable from a root panel, so open the most
+        // recently updated Session and let the picker change it.
+        const openedOnce = React.useRef(false)
+        React.useEffect(() => {
+          if (fixedSessionId !== null) return
+          if (picking) return
+          if (!autoPick || openedOnce.current) return
+          if (sessionId !== null) return
+          openedOnce.current = true
+          // A panel window is a conversation of its own, not a lens on whatever the
+          // conversation column happens to show: reopen the last tab, else create one.
+          const lastTab = TABS.list[TABS.list.length - 1]
+          if (lastTab !== undefined) {
+            setSessionId(lastTab)
+            return
+          }
+          openNewSession()
+        }, [ids, byId, sessionId, autoPick, fixedSessionId, picking])
+
+        React.useEffect(() => { setPicking(false) }, [sessionId])
+
+        const [tabVersion, setTabVersion] = React.useState(0)
+        React.useEffect(() => {
+          const listener = () => setTabVersion(v => v + 1)
+          TABS.listeners.add(listener)
+          return () => { TABS.listeners.delete(listener) }
+        }, [])
+
+        React.useEffect(() => {
+          if (notice === '') return undefined
+          const timer = setTimeout(() => setNotice(''), 4000)
+          return () => clearTimeout(timer)
+        }, [notice])
+
+        React.useEffect(() => { CURRENT.sessionId = sessionId }, [sessionId])
+        React.useEffect(() => {
+          if (typeof sessionId === 'string' && sessionId !== '' && typeof props.onSession === 'function') props.onSession(sessionId)
+        }, [sessionId])
+        const keyCtxRef = React.useRef(null)
+        // The single window listener: every window-level binding comes from KEY_SPECS.
+        React.useEffect(() => {
+          if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+          const onKey = event => {
+            const keyContext = keyCtxRef.current
+            const handled = keyContext ? dispatchKeys(KEY_SPECS, keyContext, event, 'window') : false
+            const diag = event && event.__dshCliKeyDiag
+            if (diag) {
+              if (handled) diag.handled = true
+              diag.panelId = String(panelIdRef.current)
+            }
+          }
+          const onKeyUp = event => {
+            const combo = fallbackShortcutOf(event)
+            if (combo === '') return
+            const seen = LAST_KEYDOWN.get(combo)
+            // A normal keydown (handled locally or by the host shortcut layer)
+            // must never be re-fired from keyup.
+            if (seen !== undefined && Date.now() - seen < 600) return
+            const keyContext = keyCtxRef.current
+            if (!keyContext) return
+            const input = keyContext.inputRef && keyContext.inputRef.current
+            const surface = input && (event.target === input
+              || (typeof document !== 'undefined' && document.activeElement === input)) ? 'textarea' : 'window'
+            const handled = dispatchKeys(KEY_SPECS, keyContext, event, surface)
+            if (handled) {
+              KEYUP_FALLBACK_COUNT += 1
+              event.preventDefault()
+            }
+          }
+          window.addEventListener('keydown', onKey, true)
+          window.addEventListener('keyup', onKeyUp, true)
+          return () => {
+            window.removeEventListener('keydown', onKey, true)
+            window.removeEventListener('keyup', onKeyUp, true)
+          }
+        }, [])
+
+        React.useEffect(() => {
+          const term = query.trim()
+          // Bind every reply to the term in the box right now: the 180 ms debounce
+          // is much shorter than one Host scan, so an empty-query answer can land
+          // after the user already typed a keyword.
+          histSearchTerm.current = term
+          if (overlay !== 'history') {
+            setRemoteHits([])
+            setRemoteLoading(false)
+            return undefined
+          }
+          // Keep the previous hits visible until this query's response lands;
+          // replacing them with [] first caused the "local list flash" on open.
+          setRemoteLoading(true)
+          let alive = true
+          const controller = typeof AbortController === 'function' ? new AbortController() : null
+          const timer = setTimeout(() => {
+            const request = controller === null ? undefined : { signal: controller.signal }
+            fetch(`/api/dsh-cli/search?q=${encodeURIComponent(term)}`, request)
+              .then(response => response.json())
+              .then(payload => {
+                if (!alive || histSearchTerm.current !== term) return
+                setRemoteHits(payload && Array.isArray(payload.hits) ? payload.hits : [])
+                setRemoteLoading(false)
+              })
+              .catch(() => { if (alive && histSearchTerm.current === term) setRemoteLoading(false) })
+          }, 180)
+          return () => { alive = false; clearTimeout(timer); if (controller !== null) controller.abort() }
+        }, [overlay, query])
+
+        const { draft, pastes, setPastes } = useDraftAndHistory({
+          sessionId, paneKey, panelIdRef,
+          setLocal, setViewCleared, branchEchoRef, setModelLabel,
+          setExpanded, setGroups, pendingRef, historyWalk, historyDraft,
+          setPreview, setNotice, setFocus, inputRef, draftHydrated, lastDraftSession,
+        })
+
+        React.useEffect(() => { if (sessionId !== null) addTab(sessionId) }, [sessionId])
+        React.useEffect(() => { if (sessionId !== null) activatePanel(panelIdRef.current) }, [sessionId])
+
+        // Queue is local: submissions while the turn runs never touch the Host
+        // until the turn ends, when all remaining entries are merged into one
+        // prompt. The dock only uses the Host inbox as a separate hint.
+        React.useEffect(() => {
+          queueSessionRef.current = sessionId
+          if (sessionId === null) {
+            queuedRef.current = []
+            setQueued([])
+            return
+          }
+          let saved = []
+          try {
+            const raw = JSON.parse(localStorage.getItem(`dsh-cli.queue.${sessionId}`) || '[]')
+            if (Array.isArray(raw)) {
+              saved = raw.filter(item => item && typeof item.text === 'string').slice(-20).map(item => ({
+                id: typeof item.id === 'string' && item.id !== '' ? item.id : nextQueueId(),
+                text: String(item.text || ''),
+                at: Number.isFinite(item.at) ? item.at : Date.now(),
+                images: [],
+              }))
+            }
+          } catch { saved = [] }
+          queuedRef.current = saved
+          setQueued(saved)
+        }, [sessionId])
+
+        const rows = React.useMemo(() => (viewCleared ? [] : buildRows(entries, 600, t)), [entries, viewCleared, t])
+
+        React.useEffect(() => {
+          if (!pinned.current) return
+          // The transcript scroller may be our own flow, or the column around it
+          // when this panel is the in-column View. Scroll whichever actually scrolls.
+          let node = flowRef.current
+          while (node) {
+            if (node.scrollHeight > node.clientHeight + 4) {
+              node.scrollTop = node.scrollHeight
+              return
+            }
+            node = node.parentElement
+          }
+        }, [rows.length, sessionId, mode, overlay])
+
+        React.useEffect(() => {
+          if (inputRef.current) inputRef.current.focus()
+        }, [sessionId])
+
+        const summary = sessionId !== null && byId ? byId[sessionId] : undefined
+        const summaryCwd = summary && summary.cwd ? summary.cwd : null
+        React.useEffect(() => {
+          CURRENT.cwd = summaryCwd
+          cwdRef.current = summaryCwd
+          PANEL_CTX.set(panelIdRef.current, { session: () => sessionId, cwd: () => cwdRef.current })
+        }, [sessionId, summaryCwd])
+        const title = summary ? summary.displayTitle : ''
+
+        const allRows = React.useMemo(() => (local.length === 0 ? rows : rows.concat(local)), [rows, local])
+        // Focus view hides tools and thinking, but never hides a command's own output.
+        const displayRows = React.useMemo(() => (focus ? focusRows(rows).concat(local) : allRows), [focus, rows, local, allRows])
+        const [renderLimit, setRenderLimit] = React.useState(80)
+        React.useEffect(() => { setRenderLimit(80) }, [sessionId])
+        React.useEffect(() => {
+          if (renderLimit >= displayRows.length) return undefined
+          let cancelled = false
+          let timer = 0
+          const step = () => {
+            if (cancelled) return
+            setRenderLimit(previous => Math.min(displayRows.length, previous + 120))
+          }
+          if (typeof requestIdleCallback === 'function') timer = requestIdleCallback(step, { timeout: 120 })
+          else timer = setTimeout(step, 16)
+          return () => {
+            cancelled = true
+            if (typeof cancelIdleCallback === 'function' && typeof requestIdleCallback === 'function') cancelIdleCallback(timer)
+            else clearTimeout(timer)
+          }
+        }, [renderLimit, displayRows.length])
+        const renderRows = displayRows.length > renderLimit ? displayRows.slice(displayRows.length - renderLimit) : displayRows
+        const lastRow = renderRows.length > 0 ? renderRows[renderRows.length - 1] : null
+        const rowSignal = `${renderRows.length}:${lastRow && typeof lastRow.text === 'string' ? lastRow.text.length : 0}`
+        const scrollBottom = useScrollToBottom(flowRef, rowSignal)
+        const scrollViewKey = `${mode}|${focus ? '1' : '0'}|${Object.keys(expanded).filter(key => expanded[key]).sort().join(',')}`
+        const previousScrollKey = React.useRef(scrollViewKey)
+        React.useEffect(() => {
+          if (previousScrollKey.current === scrollViewKey) return undefined
+          previousScrollKey.current = scrollViewKey
+          const node = flowRef.current
+          if (!node) return undefined
+          const snapshot = scrollBottom.snapshot()
+          const restore = () => {
+            node.scrollTop = restoredScrollTop(snapshot, node.scrollHeight, node.clientHeight)
+          }
+          let frame = 0
+          if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(restore)
+          else frame = setTimeout(restore, 0)
+          const timer = setTimeout(restore, 0)
+          return () => {
+            clearTimeout(timer)
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+            else clearTimeout(frame)
+          }
+        }, [scrollViewKey])
+        const actionApi = {
+          t, ctx, sessions, props, fixedSessionId, faceRef, readyIdRef, pendingRef, panelIdRef,
+          sessionId, entries, displayRows, allRows, rows, summary, title, ids, byId,
+          local, skills, PROBLEMS, TABS, VERSION, branchEchoRef, life, cwdRef,
+          queued, pastes, getDraft: draft.get, targets, tabTitles, remoteHits, histScope, query,
+          modelLabel, focus, vim, vimNormal, historyWalk, historyDraft, sentQueued,
+          flowRef, inputRef, lastEscapeRef, rowsRef, histSearchTerm,
+          paletteMoved, historyFor, stashFor,
+          setLocal, setOverlay, setNotice, setExpanded, setViewCleared, setVim,
+          setVimNormal, setSessionId, setTabTitles, setPickQuery, setPicking,
+          setCursor, setFocus, setAutoPick, setEntries, setDraft: draft.set, clearDraftForSession, setPastes, setQueued: updateQueued, nextQueueId,
+          setTargets, setModels, setModelNote, setPreview, setAtEntries, setAtDir,
+          setAtNote, setHostCommands, setQuery, setGroups, setModelLabel,
+          setHistScope, setRemoteHits, setSkills, addTab, dropTab, emitIntent,
+          serviceOf, projectionOf, describeModel, editSummaryOf, copyToClipboard,
+          shortNumber, groupRows, markdownBlocks, linkify, stripAnsi, ansiSegments,
+          focusRows, relativeAgo, formatAge, normalizeMode, nextMode, MODES,
+          KEY_SHEET, COMMAND_SPECS, HELP_GROUPS, OVERLAY_SPECS, KEY_SPECS,
+          dispatchOverlayKey, overlayTitleFor, overlayBodyFor, formatHelp,
+          PASTES,
+        }
+        const actions = usePanelActions(actionApi)
+        const {
+          submit, cmdCtx, chooseModel, openNewSession, openRewind, rewindTo,
+          handleDroppedFiles, sendQueuedNow, sendQueuedItem, deleteQueued, flushQueued, chooseSession, statusSections,
+          loadAtEntries, todosNow, historyEntries, runningNow, usageNow,
+          pressureNow, breakdownNow, effortNow, maxSeqNow, assistantTexts,
+        } = actions
+        submitRef.current = submit
+        const wasRunningRef = React.useRef(false)
+        React.useEffect(() => {
+          const was = wasRunningRef.current
+          wasRunningRef.current = running === true
+          if (was && running !== true) flushQueued()
+        }, [running, flushQueued])
+        const hud = useHud(faceRef.current, entries, summary, t, [entries, summary, t, sessionId, modelLabel])
+
+        const tabs = h(PaneTabs, {
+          hidden: !(fixedSessionId === null && !props.hideTabs),
+          t,
+          sessionId,
+          setSessionId,
+          byId,
+          tabTitles,
+          dropTab,
+          setAutoPick,
+        })
+
+        const viewMode = fixedSessionId !== null && props.hideTabs !== true
+        const bar = h(PaneBar, {
+          hidden: props.hideTabs || fixedSessionId !== null,
+          t,
+          title,
+          vim,
+          vimNormal,
+          modelLabel,
+          faceRef,
+          mode,
+          setMode,
+          PROBLEMS,
+          summary,
+          fixedSessionId,
+          openNewSession,
+          setAutoPick,
+          setSessionId,
+        })
+
+        rowsRef.current = displayRows
+
+        // Consecutive tool/output/edit rows fold into one process group, the way a
+        // terminal agent keeps a burst of work to one line until asked.
+        const segments = React.useMemo(() => {
+          const out = []
+          let openGroup = null
+          for (let index = 0; index < renderRows.length; index += 1) {
+            const row = renderRows[index]
+            const inGroup = row.tone === 'tool' || row.tone === 'output' || row.tone === 'edit'
+            if (inGroup) {
+              if (openGroup === null) {
+                openGroup = { kind: 'group', start: index, items: [] }
+                out.push(openGroup)
+              }
+              openGroup.items.push({ row, index })
+            } else {
+              openGroup = null
+              out.push({ kind: 'row', row, index })
+            }
+          }
+          return out
+        }, [renderRows])
+
+        const scopeLabel = t(`scope.${histScope}`)
+        /** Same list the overlay body renders; title and cursor read this too. */
+        const historyList = overlay === 'history' ? historyEntries() : null
+        const historyLength = historyList === null ? 0 : historyList.unified.length
+        React.useEffect(() => {
+          if (overlay !== 'history') {
+            historySelectedRef.current = ''
+            lastHistoryLengthRef.current = 0
+            return
+          }
+          const list = historyList === null ? [] : historyList.unified
+          if (list.length === 0) {
+            setCursor(0)
+            historySelectedRef.current = ''
+            lastHistoryLengthRef.current = 0
+            return
+          }
+          if (list.length !== lastHistoryLengthRef.current && historySelectedRef.current !== '') {
+            const keep = list.findIndex(item => item.text === historySelectedRef.current)
+            if (keep >= 0) {
+              lastHistoryLengthRef.current = list.length
+              setCursor(keep)
+              historySelectedRef.current = list[keep].text
+              return
+            }
+          }
+          setCursor(value => Math.min(value, list.length - 1))
+          const current = list[Math.min(cursor, list.length - 1)]
+          historySelectedRef.current = current === undefined ? '' : current.text
+          lastHistoryLengthRef.current = list.length
+        }, [overlay, historyLength, cursor, query])
+        const turnNumbers = []
+        for (const row of displayRows) {
+          if (row.turn !== undefined && !turnNumbers.includes(row.turn)) turnNumbers.push(row.turn)
+        }
+        // One view object for every overlay body/key handler. The table itself
+        // lives at file scope; this is the only place it is bound to a panel.
+        const overlayView = {
+          h, t, setOverlay, preview, turnNumbers, setGroups, groupRows, displayRows,
+          flowRef, todosNow, atEntries, atNote, query, atDir, setDraft: draft.set, loadAtEntries,
+          setQuery, historyList, cursor, setCursor, setHistScope, relativeAgo, remoteLoading,
+          setAutoPick, setSessionId, setNotice, commands: COMMANDS, hostCommands,
+          skills, statusSections, keySheet: KEY_SHEET, models, modelNote,
+          historyRef, historyNarrow,
+          describeModel, faceRef, targets, rewindTo, chooseModel, paletteMoved,
+          submit,
+        }
+        overlayView.dispatchOverlayKey = (id, event) => dispatchOverlayKey(id, event, overlayView)
+
+        // Measure the history content itself, not window.innerWidth: a narrow
+        // conversation view must drop the preview even on a wide screen.
+        React.useEffect(() => {
+          if (overlay !== 'history') {
+            setHistoryNarrow(false)
+            return undefined
+          }
+          let frame = 0
+          let observer = null
+          let observed = false
+          let timer = null
+          const measure = () => {
+            const node = historyRef.current
+            if (!node) return
+            if (observer && !observed) { observed = true; observer.observe(node) }
+            if (frame) return
+            const run = () => {
+              frame = 0
+              const width = Number(node.clientWidth)
+              if (!Number.isFinite(width)) return
+              setHistoryNarrow(previous => {
+                const next = width < 640
+                return previous === next ? previous : next
+              })
+            }
+            if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(run)
+            else frame = setTimeout(run, 16)
+          }
+          if (typeof ResizeObserver === 'function') {
+            observer = new ResizeObserver(measure)
+            const node = historyRef.current
+            if (node) { observed = true; observer.observe(node) }
+          } else if (typeof window !== 'undefined' && window.addEventListener) {
+            window.addEventListener('resize', measure)
+          }
+          measure()
+          timer = setTimeout(measure, 0)
+          return () => {
+            clearTimeout(timer)
+            if (observer) observer.disconnect()
+            else if (typeof window !== 'undefined' && window.removeEventListener) window.removeEventListener('resize', measure)
+            if (frame) {
+              if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+              else clearTimeout(frame)
+            }
+          }
+        }, [overlay])
+
+        // Keyboard context: the table stays pure; the panel supplies live state.
+        const keyCtx = {
+          t, overlay, picking, vim, vimNormal, sessionId, paneKey,
+          get draft() { return draft.get() },
+          inputRef, faceRef, rowsRef, lastEscapeRef, historyWalk, historyDraft,
+          historyFor, stashFor, allRows, expanded, setExpanded, setDraft: draft.set,
+          setNotice, setOverlay, setViewCleared, setLocal, setVimNormal,
+          setPicking, setQuery, setCursor, sendQueuedNow, submit, emitIntent,
+          panelId: panelIdRef.current,
+          active: () => activePanelId === panelIdRef.current,
+          sole: () => panelMounted <= 1,
+          runningNow, commands: COMMANDS, hostCommands, skills, query, cursor,
+          paletteMoved, overlayView,
+          dispatchOverlayKey: (id, event) => dispatchOverlayKey(id, event, overlayView),
+        }
+        keyCtxRef.current = keyCtx
+        const overlayTitle = overlay === null ? '' : overlayTitleFor(overlay, overlayView)
+        const overlayBody = overlay === null ? null : overlayBodyFor(overlay, overlayView)
+
+        const overlayHead = h('div', { key: 'head', className: 'dsh-cli-overlay-head' }, [
+          h('span', { key: 't', className: 'dsh-cli-overlay-head-title' }, overlayTitle),
+          overlay === 'history'
+            ? h('span', { key: 's', className: 'dsh-cli-overlay-head-scope' }, `${scopeLabel} · Ctrl+S`)
+            : null,
+        ])
+        const overlayNode = overlay === null || overlayBody === null ? null : h('div', { className: 'dsh-cli-overlay' }, [
+          overlayHead,
+          overlayBody,
+        ])
+
+
+
+        if (sessionId === null || picking) {
+          return h(SessionPicker, {
+            t,
+            bar,
+            tabs,
+            panelId: panelIdRef.current,
+            ids,
+            byId,
+            pickQuery,
+            setPickQuery,
+            pickCursor,
+            setPickCursor,
+            picking,
+            setPicking,
+            chooseSession,
+            openNewSession,
+            setPastes,
+            setDraft: draft.set,
+          })
+        }
+
+        return h(
+          'div',
+          {
+            className: 'dsh-cli-root',
+            'data-panel-id': String(panelIdRef.current),
+            onMouseDownCapture: () => activatePanel(panelIdRef.current),
+            onFocusCapture: () => activatePanel(panelIdRef.current),
+            onDragOver: event => { event.preventDefault() },
+            onDrop: event => {
+              if (event.defaultPrevented) return
+              const sessionDropped = event.dataTransfer && event.dataTransfer.getData('text/dsh-session')
+              if (sessionDropped) {
+                event.preventDefault()
+                // Inside a pane the pane wrapper owns the drop: it knows which edge
+                // the drag targeted and moves the tab exactly once. Splitting here
+                // too produced two panes (1 → 3) from a single drop.
+                const pane = event.currentTarget && event.currentTarget.closest
+                  ? event.currentTarget.closest('.dsh-cli-pane')
+                  : null
+                if (pane === null && props.onSplit) {
+                  // Outside a pane there is no wrapper to read the edge, so derive
+                  // it here and hand it over: `right` is the safe default, never a
+                  // stale stacked flag.
+                  let side = 'right'
+                  const rect = event.currentTarget && event.currentTarget.getBoundingClientRect
+                    ? event.currentTarget.getBoundingClientRect()
+                    : null
+                  if (rect && rect.width > 0 && rect.height > 0) {
+                    const dx = Math.max(0, Math.min(rect.width, Number(event.clientX) - rect.left))
+                    const dy = Math.max(0, Math.min(rect.height, Number(event.clientY) - rect.top))
+                    const horizontal = Math.min(dx, rect.width - dx) < Math.min(dy, rect.height - dy)
+                    side = horizontal
+                      ? (dx < rect.width / 2 ? 'left' : 'right')
+                      : (dy < rect.height / 2 ? 'top' : 'bottom')
+                  }
+                  props.onSplit(sessionDropped, side)
+                }
+                return
+              }
+              const files = event.dataTransfer && event.dataTransfer.files
+              if (!files || files.length === 0) return
+              event.preventDefault()
+              handleDroppedFiles(Array.from(files))
+            },
+          },
+          h('style', null, CSS),
+          bar,
+          tabs,
+          viewMode ? h('div', { key: 'viewmode', className: 'dsh-cli-view-mode' }, h(ModeSwitcher, {
+            className: 'dsh-cli-view-mode-switcher',
+            title: t('panel.modeHint'),
+            t,
+            mode,
+            onSelect: next => setMode(next),
+          })) : null,
+          h('div', { key: 'flowwrap', className: 'dsh-cli-flow-wrap' }, [
+            h(Transcript, {
+              key: 'flow',
+              t,
+              mode,
+              displayRows: renderRows,
+              segments,
+              expanded,
+              setExpanded,
+              groups,
+              setGroups,
+              flowRef,
+              pinned,
+              setNotice,
+              markdownCache: markdownCacheRef.current,
+            }),
+            scrollBottom.show ? h('button', {
+              key: 'bottom',
+              type: 'button',
+              className: 'dsh-cli-scroll-bottom',
+              onClick: scrollBottom.toBottom,
+              title: t('flow.toBottom'),
+            }, scrollBottom.newCount > 0
+              ? `${t('flow.newMessages')}${scrollBottom.newCount > 1 ? ` ${scrollBottom.newCount}` : ''}`
+              : t('flow.toBottom')) : null,
+          ]),
+          overlayNode,
+          h(ActivityLine, {
+            key: 'activity',
+            running,
+            steps: entries.reduce((count, entry) => count + (entry && entry.event && entry.event.type === 'step/start' ? 1 : 0), 0),
+            lastEventAt: entries.length > 0 && entries[entries.length - 1].event && typeof entries[entries.length - 1].event.time === 'number'
+              ? entries[entries.length - 1].event.time
+              : null,
+          }),
+          h(InputBar, {
+            key: 'input',
+            t,
+            vim,
+            vimNormal,
+            draft,
+            inputRef,
+            keyCtxRef,
+            pastes,
+            setPastes,
+            notice,
+            queued,
+            queueCount: queued.length,
+            hostQueueCount: pendingSessionId === sessionId && pendingItems !== null ? pendingItems.length : 0,
+            sendQueuedNow,
+            sendQueuedItem,
+            deleteQueued,
+            api: {
+              overlay,
+              summary,
+              atDir,
+              ctx,
+              serviceOf,
+              loadAtEntries,
+              setAtEntries,
+              setAtNote,
+              paletteMoved,
+              life,
+              setQuery,
+              setOverlay,
+            },
+          }),
+          h(HudBar, { t, hud }),
+        )
+      }
+
+      return CliPanel
+    }
+
+    // -------------------------------------------------------------------- apply
+
+    const DICTIONARIES = {
+      en: {
+        'panel.label': 'CLI',
+        'panel.bar': '{title}',
+        'panel.switch': 'Switch session',
+        'panel.new': 'New',
+        'panel.notReady': 'session is still opening — the draft is kept, press Enter again',
+        'panel.split': 'split this session into a new pane',
+        'panel.addSession': 'add a session to this pane',
+        'panel.pickSession': '＋ choose a session',
+        'panel.modeHint': 'switch this session between native, cards and log',
+        'mode.log': 'log',
+        'mode.cards': 'cards',
+        'mode.native': 'native',
+        'panel.direction': 'switch between side-by-side and stacked panes',
+        'panel.newHint': 'pick a workspace, then + to start a conversation there',
+        'panel.pasteLost': 'this draft refers to a paste that is no longer in memory — paste it again',
+        'panel.queued': 'session is opening — the message will send automatically',
+        'panel.pickHint': 'press + on a workspace to start one there.',
+        'panel.shellViaAgent': 'no shell in the panel — the command is routed through the agent',
+        'panel.shellPrompt': 'Run this command with the bash tool and reply with its raw output only: ',
+        'panel.defaultWorkspace': 'default workspace',
+        'panel.close': 'Close',
+        'panel.crashed': 'CLI panel crashed',
+        'panel.retainFailed': 'retain failed: {message}',
+        'panel.openFailed': 'open failed: {message}',
+        'panel.createUnavailable': 'session create is not reachable',
+        'panel.createNoId': 'session create returned no id',
+        'panel.modelCatalogUnavailable': 'model catalog is not reachable',
+        'row.image': 'image',
+        'row.images': 'images',
+        'row.interrupted': 'interrupted',
+        'row.turnEnded': 'turn {turn} ended: {reason}',
+        'row.retrying': 'retrying model request',
+        'row.compacted': 'context compacted',
+        'row.html': 'html',
+        'row.open': 'open',
+        'row.htmlPreview': 'html preview',
+        'cmd.copyUsage': 'usage: /copy [n]',
+        'cmd.renameUsage': 'usage: /rename <title>',
+        'cmd.unknown': 'unknown command: {name}',
+        'cmd.renamedTo': '· renamed to {title}',
+        'row.more': 'collapsed',
+        'row.expand': 'expand',
+        'row.copy': 'copy',
+        'row.thinking': 'thinking',
+        'row.failHint': 'failed — press Ctrl+O to expand the full output',
+        'row.openFile': 'open this file in the right panel',
+        'row.steps': 'steps (collapsed)',
+        'row.copied': 'copied',
+        'row.toolTook': 'took',
+        'row.elapsed': 'took',
+        'row.less': 'collapse',
+        'hud.turns': 'turns',
+        'hud.tokens': 'tok',
+        'hud.cache': 'cache',
+        'hud.plan': 'plan',
+        'hud.effort': 'effort',
+        'hud.steps': 'steps',
+        'panel.pick': 'Pick a session',
+        'panel.sessions': 'sessions',
+        'panel.filter': 'filter by title or path',
+        'input.queued': 'queued',
+        'input.hostQueue': 'host queue',
+        'input.queueDeleteTitle': 'delete this queued message',
+        'input.steered': 'steered into the current turn',
+        'input.steerFallback': 'interrupted the current turn and sent this',
+        'input.mergedSent': 'sent {count} queued messages together',
+        'input.sendFailed': 'send failed',
+        'input.sendNow': 'send now',
+        'input.expand': 'expand',
+        'input.collapse': 'collapse',
+        'input.sendAfterPrev': 'wait for the previous message',
+        'input.queuedItem': 'queued message',
+        'input.sendNowHint': 'send the queued message immediately',
+        'input.sentNow': 'queued message sent',
+        'input.stashed': 'draft stashed:',
+        'input.restored': 'draft restored',
+        'input.stashEmpty': 'nothing stashed',
+        'input.image': 'image attached',
+        'panel.workspaces': 'workspaces',
+        'panel.noSessions': 'No sessions yet. Start one from the Conversation.',
+        'panel.empty': 'No history in this window.',
+        'flow.toBottom': '↓',
+        'flow.newMessages': '↓ new messages',
+        'panel.emptyHint': 'Type a message, or / for commands · Ctrl+R searches history · Tab completes',
+        'panel.placeholder': 'Message, or /command — Enter sends, Shift+Enter or \\+Enter breaks',
+        'overlay.history': 'reverse search · Ctrl+R',
+        'overlay.search': 'type to filter history',
+        'overlay.searching': 'searching other sessions…',
+        'overlay.model': 'model · Opt+P',
+        'overlay.modelNow': 'current:',
+        'overlay.modelPick': 'pick a model',
+        'shortcut.history': 'CLI: search prompt history',
+        'shortcut.model': 'CLI: show the current model',
+        'mode.toCards': 'cards',
+        'mode.toLog': 'log',
+        'overlay.commands': 'commands · /',
+        'overlay.files': 'files · @',
+        'overlay.todos': 'todos · Ctrl+T',
+        'overlay.turns': 'turns · Ctrl+G',
+        'overlay.preview': 'file preview',
+        'preview.lines': 'lines',
+        'preview.failed': 'cannot preview',
+        'preview.directory': 'that path is a directory',
+        'preview.close': 'close',
+        'overlay.crossSession': 'other sessions',
+        'overlay.openedFrom': 'opened',
+        'overlay.more': 'more · ↑↓ to browse',
+        'overlay.noMatch': 'no match',
+        'overlay.noFiles': 'no directories here',
+        'overlay.turn': 'turn',
+        'overlay.noTurns': 'no turns in this window',
+        'overlay.noTodos': 'no todo list in this window',
+        'overlay.hostCmds': 'host commands',
+        'overlay.fromHost': 'host',
+        'overlay.skills': 'skills',
+        'skill.prefix': '使用技能 ',
+        'overlay.rewind': 'branch from a message · /rewind',
+        'cmd.status': 'session status',
+        'cmd.rightPanelNote': 'per-session — switch the conversation to this session to preview its files',
+        'cmd.rename': 'rename the session',
+        'cmd.resume': 'switch session',
+        'cmd.rewind': 'branch from a message',
+        'cmd.help': 'list commands',
+        'cmd.clear': 'clear the view',
+        'cmd.compact': 'compact the context',
+        'cmd.cost': 'token usage of this session',
+        'cmd.doctor': 'check the panel wiring',
+        'cmd.init': 'draft a project brief prompt',
+        'cmd.new': 'start a new conversation here',
+        'cmd.fixedViewNoSwitch': 'this view follows the conversation; open the sidebar CLI panel to switch sessions',
+        'cmd.export': 'copy the visible transcript',
+        'cmd.vim': 'toggle vim keys (Esc · hjkl · x · i/a)',
+        'cmd.jobs': 'probe host projections for jobs and agents',
+        'cmd.probe': 'list session methods and snapshot keys',
+        'cmd.noJobs': 'the host exposes none of: jobs, tasks, subagents, plan',
+        'cmd.vimOn': 'vim keys on — Esc for normal mode',
+        'cmd.vimOff': 'vim keys off',
+        'cmd.exported': 'transcript copied',
+        'cmd.exportFailed': 'clipboard is not available',
+        'cmd.nothingToExport': 'nothing to export',
+        'cmd.noUsage': 'no usage projection on this session',
+        'cmd.initPrompt': 'Write an AGENTS.md for this project: overview, layout, commands, conventions.',
+        'cmd.cleared': 'view cleared',
+        'cmd.clearedHost': 'cleared by the Host',
+        'open.hint': 'opened in the right column — it is per-session, so switch the conversation to this session if it looks empty',
+        'cmd.noCompact': 'no /compact command on the Host',
+        'cmd.compacted': 'context compaction requested',
+        'overlay.noRewind': 'no user message in the loaded window.',
+        'rewind.failed': 'the fork returned no session id',
+        'rewind.done': 'branched from #{seq}',
+        'help.tail': 'any other /line goes to the Host command registry.',
+        'help.keys': 'keys:',
+        'help.keysList': 'Ctrl+R history (Ctrl+S cycles the scope) · Ctrl+O expand all · Ctrl+T todos · Ctrl+G turns · Ctrl+L clear view · Ctrl+S stash · Alt+P model · Esc Esc cancels a running turn or clears an idle draft · ? key sheet · Tab complete',
+        'help.text': '/status  /rename <title>  /resume  /rewind  /help\nany other /line runs a Host command.',
+        'native.thinking': 'thinking',
+        'native.chars': 'chars',
+        'native.output': 'output',
+        'native.outputNow': 'outputting…',
+        'native.lines': 'lines',
+        'native.thinkingNow': 'thinking…',
+        'native.diff': 'diff',
+        'native.edit': 'edit',
+        'overlay.status': 'status · /status',
+        'overlay.keys': 'shortcuts · ?',
+        'overlay.keysFoot': 'Esc or ? closes this sheet',
+        'scope.anywhere': 'everywhere',
+        'scope.session': 'session',
+        'scope.project': 'project',
+        'status.session': 'session',
+        'status.sessionId': 'session id',
+        'status.title': 'title',
+        'status.cwd': 'cwd',
+        'status.running': 'running',
+        'status.runningNow': 'running',
+        'status.idle': 'idle',
+        'status.events': 'events',
+        'status.model': 'model',
+        'status.modelNow': 'model',
+        'status.context': 'context',
+        'status.input': 'input',
+        'status.output': 'output',
+        'status.cacheRead': 'cache read',
+        'status.cacheWrite': 'cache write',
+        'status.total': 'total',
+        'status.window': 'window',
+        'status.pressure': 'pressure',
+        'status.percent': 'percent',
+        'status.system': 'system prompt',
+        'status.tools': 'tool schemas',
+        'status.messages': 'messages',
+        'status.effort': 'effort',
+        'status.defaultEffort': 'default',
+        'status.active': 'active',
+        'status.inactive': 'inactive',
+        'status.pending': 'pending',
+        'status.version': 'version',
+        'status.pluginVersion': 'plugin',
+        'status.hostVersion': 'host app',
+        'status.limits': 'limits',
+        'status.notExposed': 'not exposed by the host',
+        'status.limit.rightPanel': 'right panel is per-session; paths preview inside the panel',
+        'status.limit.shell': '! shell mode: needs a new host execution route (not implemented)',
+        'status.limit.permission': 'Shift+Tab permission cycle: the host exposes no write path',
+        'status.limit.rewind': 'file-level rewind: no file snapshots, /rewind forks the session only',
+        'help.group.session': 'session',
+        'help.group.display': 'display',
+        'help.group.input': 'input',
+        'help.group.diag': 'diagnostics',
+        'help.group.other': 'other',
+        'help.group.missing': 'not implemented',
+        'help.missingShell': '! shell mode — requires a new host execution route, deliberately out of scope',
+        'cmd.branch': 'branch at the end of this conversation',
+        'cmd.usage': 'cost and usage summary',
+        'cmd.context': 'what fills the context',
+        'cmd.plan': 'show the current plan',
+        'cmd.diff': 'list the edits of this session',
+        'cmd.copy': 'copy the last reply (/copy 2 for the one before)',
+        'cmd.model': 'open the model picker',
+        'cmd.effort': 'show the model effort options',
+        'cmd.focus': 'toggle the focus view',
+        'cmd.noCost': 'cost: the host exposes no billing projection',
+        'cmd.noContext': 'the host exposes no context projection',
+        'cmd.noPlan': 'no plan right now',
+        'cmd.noDiff': 'no edit tool call in this window',
+        'cmd.diffHeader': '{count} edit(s) in this session',
+        'cmd.noCopy': 'no assistant reply to copy',
+        'cmd.copyDone': 'copied reply #{index}',
+        'cmd.copyOutOfRange': 'only {count} replies in this window',
+        'cmd.effortUnavailable': 'the host does not expose effort options for this model',
+        'cmd.branchDone': "Branched session. You're now in the new one ({id}). Back to the original: /resume {old}",
+        'cmd.branchFailed': 'this runtime exposes no session fork',
+        'cmd.branchRenameFailed': 'branched, but the title rename was refused',
+        'cmd.focusOn': 'focus view on — tools and thinking hidden',
+        'cmd.focusOff': 'focus view off',
+      },
+      zh: {
+        'panel.label': 'CLI',
+        'panel.bar': '{title}',
+        'panel.switch': '切换会话',
+        'panel.new': '新建',
+        'panel.notReady': '会话仍在打开，草稿已保留，稍后再按 Enter',
+        'panel.split': '把当前会话拆到新窗格',
+        'overlay.crossSession': '其他会话',
+        'overlay.openedFrom': '来自',
+        'panel.direction': '在并排与上下叠放之间切换',
+        'panel.addSession': '把会话加入这一格',
+        'panel.pickSession': '＋ 选择一个会话',
+        'panel.modeHint': '切换该会话的原生/卡片/日志显示',
+        'mode.log': '日志',
+        'mode.cards': '卡片',
+        'mode.native': '原生',
+        'panel.newHint': '先选工作区，再点该组的 + 新建会话',
+        'panel.pasteLost': '草稿里的粘贴内容已不在内存，请重新粘贴一次',
+        'panel.queued': '会话正在打开，消息会在就绪后自动发送',
+        'panel.pickHint': '在工作区标题上点 + 即可在该目录新建。',
+        'panel.shellViaAgent': '面板内没有 shell，命令已转交给 agent 执行',
+        'panel.shellPrompt': '用 bash 工具执行这条命令，只回显原始输出：',
+        'panel.defaultWorkspace': '默认工作区',
+        'panel.close': '关闭',
+        'panel.crashed': 'CLI 面板崩溃',
+        'panel.retainFailed': '会话绑定失败：{message}',
+        'panel.openFailed': '打开失败：{message}',
+        'panel.createUnavailable': '会话创建接口不可用',
+        'panel.createNoId': '会话创建未返回 id',
+        'panel.modelCatalogUnavailable': '模型目录不可用',
+        'row.image': '张图片',
+        'row.images': '张图片',
+        'row.interrupted': '已中断',
+        'row.turnEnded': '第 {turn} 回合结束：{reason}',
+        'row.retrying': '正在重试模型请求',
+        'row.compacted': '上下文已压缩',
+        'row.html': 'HTML',
+        'row.open': '打开',
+        'row.htmlPreview': 'HTML 预览',
+        'cmd.copyUsage': '用法：/copy [n]',
+        'cmd.renameUsage': '用法：/rename <标题>',
+        'cmd.unknown': '未知命令：{name}',
+        'cmd.renamedTo': '· 已重命名为 {title}',
+        'row.more': '已折叠',
+        'row.expand': '展开',
+        'row.copy': '复制',
+        'row.thinking': '思考',
+        'row.failHint': '执行失败 — 按 Ctrl+O 展开完整输出',
+        'row.openFile': '在右栏打开该文件',
+        'row.steps': '步（已折叠）',
+        'row.copied': '已复制',
+        'row.toolTook': '耗时',
+        'row.elapsed': '耗时',
+        'row.less': '收起',
+        'hud.turns': '轮',
+        'hud.steps': '步',
+        'hud.cache': '缓存',
+        'hud.plan': '计划中',
+        'hud.effort': '深度',
+        'hud.tokens': 'tok',
+        'panel.pick': '选择一个会话',
+        'panel.sessions': '个会话',
+        'panel.filter': '按标题或路径过滤',
+        'input.image': '已附图片',
+        'input.queued': '排队中',
+        'input.hostQueue': '宿主队列',
+        'input.queueDeleteTitle': '删除这条排队消息',
+        'input.steered': '已插送到当前回合',
+        'input.steerFallback': '已中断当前回合，并发出这条',
+        'input.mergedSent': '已合并发出 {count} 条排队消息',
+        'input.sendFailed': '发送失败',
+        'input.sendNow': '立即发送',
+        'input.expand': '展开',
+        'input.collapse': '收起',
+        'input.sendAfterPrev': '需等前一条发出',
+        'input.queuedItem': '排队消息',
+        'input.sendNowHint': '立即提交排队消息',
+        'input.sentNow': '排队消息已发出',
+        'input.stashed': '已暂存：',
+        'input.restored': '已恢复暂存',
+        'input.stashEmpty': '没有暂存内容',
+        'panel.workspaces': '个工作区',
+        'panel.noSessions': '还没有会话，请先在对话里新建一个。',
+        'panel.empty': '当前窗口没有历史记录。',
+        'flow.toBottom': '↓',
+        'flow.newMessages': '↓ 新消息',
+        'panel.emptyHint': '直接输入消息，或按 / 打开命令 · Ctrl+R 搜历史 · Tab 补全',
+        'panel.placeholder': '输入消息或 /命令 — Enter 发送，Shift+Enter 或 \\+Enter 换行',
+        'overlay.history': '反向搜索历史 · Ctrl+R',
+        'overlay.search': '输入以过滤历史',
+        'overlay.searching': '正在搜索其他会话…',
+        'overlay.model': '模型 · ⌥P',
+        'overlay.modelNow': '当前：',
+        'overlay.modelPick': '选择一个模型',
+        'shortcut.history': 'CLI：搜索历史输入',
+        'shortcut.model': 'CLI：查看当前模型',
+        'mode.toCards': '卡片',
+        'mode.toLog': '日志',
+        'overlay.commands': '命令 · /',
+        'overlay.files': '文件 · @',
+        'overlay.todos': '待办 · Ctrl+T',
+        'overlay.turns': '回合 · Ctrl+G',
+        'overlay.preview': '文件预览',
+        'preview.lines': '行',
+        'preview.failed': '无法预览',
+        'preview.directory': '该路径是目录，不是文件',
+        'preview.close': '关闭',
+        'overlay.more': '条更早 · ↑↓ 浏览',
+        'overlay.noMatch': '没有匹配',
+        'overlay.noFiles': '这里没有子目录',
+        'overlay.turn': '第',
+        'overlay.noTurns': '当前窗口没有回合',
+        'overlay.noTodos': '当前窗口没有待办',
+        'overlay.hostCmds': '宿主命令',
+        'overlay.fromHost': '宿主',
+        'overlay.skills': '技能',
+        'skill.prefix': '使用技能 ',
+        'overlay.rewind': '从某条消息分叉 · /rewind',
+        'cmd.status': '会话状态',
+        'cmd.rightPanelNote': '按会话隔离 — 要看文件请把对话切到本会话',
+        'cmd.rename': '重命名会话',
+        'cmd.resume': '切换会话',
+        'cmd.rewind': '从某条消息分叉',
+        'cmd.help': '命令列表',
+        'cmd.clear': '清空视图',
+        'cmd.compact': '压缩上下文',
+        'cmd.cost': '本会话 token 用量',
+        'cmd.doctor': '检查面板接线',
+        'cmd.init': '起草项目说明提示词',
+        'cmd.new': '在当前目录新建会话',
+        'cmd.fixedViewNoSwitch': '此视图跟随当前对话；要切换会话请打开侧边栏的 CLI 面板',
+        'cmd.export': '复制当前可见的对话',
+        'cmd.vim': '切换 vim 键位（Esc · hjkl · x · i/a）',
+        'cmd.jobs': '探测宿主的后台任务/子代理投影',
+        'cmd.probe': '列出会话方法与快照字段',
+        'cmd.noJobs': '宿主未暴露 jobs / tasks / subagents / plan 中的任何一项',
+        'cmd.vimOn': 'vim 键位已开启 — Esc 进入普通模式',
+        'cmd.vimOff': 'vim 键位已关闭',
+        'cmd.exported': '对话已复制',
+        'cmd.exportFailed': '剪贴板不可用，没有复制',
+        'cmd.nothingToExport': '没有可导出的内容',
+        'cmd.noUsage': '该会话没有用量投影',
+        'cmd.initPrompt': '为本项目编写 AGENTS.md：概述、目录结构、常用命令、编码约定。',
+        'cmd.cleared': '视图已清空',
+        'cmd.clearedHost': '已由 Host 清空',
+        'open.hint': '已在右栏打开；右栏按会话隔离，若为空请先在对话中切到该会话',
+        'cmd.noCompact': 'Host 未提供 /compact',
+        'cmd.compacted': '已请求压缩上下文',
+        'overlay.noRewind': '当前窗口内没有用户消息。',
+        'rewind.failed': '分叉没有返回会话 id',
+        'rewind.done': '已从 #{seq} 分叉',
+        'help.tail': '其他 / 开头的内容会交给 Host 命令表。',
+        'help.keys': '快捷键：',
+        'help.keysList': 'Ctrl+R 历史（Ctrl+S 切换范围） · Ctrl+O 全部展开 · Ctrl+T 待办 · Ctrl+G 回合 · Ctrl+L 清屏 · Ctrl+S 暂存 · Alt+P 模型 · Esc Esc 中断（空闲时清草稿） · ? 快捷键表 · Tab 补全',
+        'help.text': '/status  /rename <标题>  /resume  /rewind  /help\n其他 /开头的内容交给 Host 命令。',
+        'native.thinking': '思考',
+        'native.chars': '字',
+        'native.output': '输出',
+        'native.outputNow': '输出中…',
+        'native.lines': '行',
+        'native.thinkingNow': '思考中…',
+        'native.diff': '改动',
+        'native.edit': '编辑',
+        'overlay.status': '状态 · /status',
+        'overlay.keys': '快捷键 · ?',
+        'overlay.keysFoot': 'Esc 或 ? 关闭本表',
+        'scope.anywhere': '所有会话',
+        'scope.session': '本会话',
+        'scope.project': '本项目',
+        'status.session': '会话',
+        'status.sessionId': '会话 id',
+        'status.title': '标题',
+        'status.cwd': '目录',
+        'status.running': '运行状态',
+        'status.runningNow': '运行中',
+        'status.idle': '空闲',
+        'status.events': '事件',
+        'status.model': '模型',
+        'status.modelNow': '模型',
+        'status.context': '上下文',
+        'status.input': '输入',
+        'status.output': '输出',
+        'status.cacheRead': '缓存读',
+        'status.cacheWrite': '缓存写',
+        'status.total': '合计',
+        'status.window': '窗口',
+        'status.pressure': '占用',
+        'status.percent': '占比',
+        'status.system': '系统提示',
+        'status.tools': '工具声明',
+        'status.messages': '消息',
+        'status.effort': '深度',
+        'status.defaultEffort': '默认',
+        'status.active': '进行中',
+        'status.inactive': '未启用',
+        'status.pending': '待生效',
+        'status.version': '版本',
+        'status.pluginVersion': '插件',
+        'status.hostVersion': '宿主应用',
+        'status.limits': '限制',
+        'status.notExposed': '宿主未暴露',
+        'status.limit.rightPanel': '右栏按会话隔离，路径只在面板内预览',
+        'status.limit.shell': '! shell 模式：需新增宿主执行路由（未实现）',
+        'status.limit.permission': 'Shift+Tab 权限轮换：宿主未暴露写接口',
+        'status.limit.rewind': '文件级回滚：无文件快照，/rewind 只分叉会话',
+        'help.group.session': '会话',
+        'help.group.display': '显示',
+        'help.group.input': '输入',
+        'help.group.diag': '诊断',
+        'help.group.other': '其他',
+        'help.group.missing': '未实现',
+        'help.missingShell': '! shell 模式 — 需新增宿主执行路由，本轮明确不做',
+        'cmd.branch': '在当前位置分叉会话',
+        'cmd.usage': '成本与用量汇总',
+        'cmd.context': '上下文占用明细',
+        'cmd.plan': '查看当前计划',
+        'cmd.diff': '列出本次会话的改动',
+        'cmd.copy': '复制最后一条回复（/copy 2 为前一条）',
+        'cmd.model': '打开模型选择',
+        'cmd.effort': '查看模型 effort 选项',
+        'cmd.focus': '切换聚焦视图',
+        'cmd.noCost': '成本：宿主未暴露计费投影',
+        'cmd.noContext': '宿主未暴露上下文投影',
+        'cmd.noPlan': '当前没有计划',
+        'cmd.noDiff': '当前窗口没有编辑类工具改动',
+        'cmd.diffHeader': '本次会话共 {count} 处改动',
+        'cmd.noCopy': '没有可复制的助手回复',
+        'cmd.copyDone': '已复制第 {index} 条回复',
+        'cmd.copyOutOfRange': '当前窗口只有 {count} 条回复',
+        'cmd.effortUnavailable': '宿主未暴露该模型的 effort 选项',
+        'cmd.branchDone': '已分叉会话。你现在在新会话（{id}）。返回原会话：/resume {old}',
+        'cmd.branchFailed': '该运行时没有 sessions.fork',
+        'cmd.branchRenameFailed': '已分叉，但标题重命名被拒',
+        'cmd.focusOn': '聚焦视图已开启 — 隐藏工具与思考',
+        'cmd.focusOff': '聚焦视图已关闭',
+      },
+    }
+
+    function nodeLabelOf(node) {
+      if (!node || typeof node !== 'object') return '—'
+      const tag = String(node.tagName || node.nodeName || '?')
+      let cls = ''
+      try {
+        cls = typeof node.className === 'string'
+          ? node.className
+          : node.className && typeof node.className.baseVal === 'string' ? node.className.baseVal : ''
+      } catch { cls = '' }
+      const clean = String(cls).trim().replace(/\s+/g, '.')
+      return `${tag}${clean ? `.${clean}` : ''}`.slice(0, 100)
+    }
+
+    /** Install once, before any panel listener, so every key is visible in /status. */
+    function installKeyDiagnostics() {
+      if (KEY_DIAG.installed) return
+      if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+      const record = event => {
+        const combo = fallbackShortcutOf(event)
+        if (combo !== '') LAST_KEYDOWN.set(combo, Date.now())
+        const active = typeof document !== 'undefined' && document ? document.activeElement : null
+        const entry = {
+          code: String(event.code || ''),
+          key: String(event.key || ''),
+          ctrl: event.ctrlKey === true,
+          alt: event.altKey === true,
+          meta: event.metaKey === true,
+          shift: event.shiftKey === true,
+          target: nodeLabelOf(event.target),
+          active: nodeLabelOf(active),
+          handled: false,
+          panelId: null,
+          time: Date.now(),
+        }
+        KEY_EVENTS.push(entry)
+        while (KEY_EVENTS.length > 20) KEY_EVENTS.shift()
+        try { event.__dshCliKeyDiag = entry } catch { /* frozen event */ }
+      }
+      window.addEventListener('keydown', record, true)
+      KEY_DIAG.installed = true
+    }
+
+    function apply(ctx) {
+      migrateStorage()
+      installKeyDiagnostics()
+      const locale = serviceOf(ctx, 'locale')
+      let translate = key => key
+      if (locale) {
+        try {
+          for (const [id, dict] of Object.entries(DICTIONARIES)) locale.register(NS, id, dict)
+        } catch {
+          // Older locale services may reject an unknown locale id.
+        }
+        try {
+          translate = locale.bind(NS)
+        } catch {
+          // Keep the key fallback.
+        }
+      }
+      const t = (key, params) => {
+        const raw = translate(key)
+        if (typeof raw !== 'string') return key
+        if (!params) return raw
+        return raw.replace(/\{(\w+)\}/g, (whole, name) => (name in params ? String(params[name]) : whole))
+      }
+
+      const CliPanel = createPanel(ctx, t)
+      // The main panel can host more than one session side by side. Each extra
+      // pane is a full CliPanel bound to a fixed session.
+      // Panes are the only layout unit: each owns its own tab group. Splitting
+      // happens by dragging a tab onto a pane edge; a pane with no tabs closes
+      // itself unless it is the last one (then it shows the + placeholder).
+      function useSessionTitles(sessionStore) {
+        const [ids, setIds] = React.useState(() => {
+          try {
+            const snapshot = sessionStore && sessionStore.list ? sessionStore.list.getSnapshot() : null
+            return snapshot && Array.isArray(snapshot.ids) ? snapshot.ids.slice() : []
+          } catch { return [] }
+        })
+        const [tick, setTick] = React.useState(0)
+        React.useEffect(() => {
+          if (!sessionStore || !sessionStore.list) return undefined
+          const pull = () => {
+            try {
+              const snapshot = sessionStore.list.getSnapshot()
+              if (snapshot && Array.isArray(snapshot.ids)) setIds(snapshot.ids.slice())
+              setTick(value => value + 1)
+            } catch { /* ignore */ }
+          }
+          pull()
+          try { return sessionStore.list.subscribe(pull) } catch { return undefined }
+        }, [sessionStore])
+        const titles = React.useMemo(() => {
+          try {
+            const snapshot = sessionStore && sessionStore.list ? sessionStore.list.getSnapshot() : null
+            return snapshot && snapshot.byId ? snapshot.byId : {}
+          } catch { return {} }
+        }, [ids, tick, sessionStore])
+        return { ids, titles }
+      }
+
+      function CliMulti(props) {
+        const loaded = React.useRef(null)
+        if (loaded.current === null) loaded.current = loadPanes()
+        const normalize = list => list
+          .map(item => (typeof item === 'string' ? { key: `k${item}`, tabs: [item], active: item } : item))
+          .filter(item => item && Array.isArray(item.tabs))
+          .map(item => {
+            const tabs = item.tabs.filter(id => TABS.list.includes(id))
+            const mode = item.mode === undefined ? undefined : normalizeMode(item.mode)
+            return { key: item.key || `k${tabs[0] || Math.random()}`, tabs, active: tabs.includes(item.active) ? item.active : tabs[0], mode }
+          })
+        const [panes, setPanes] = React.useState(() => {
+          const restored = normalize(loaded.current.list || [])
+          return restored.length > 0 ? restored : [{ key: 'main', tabs: [], active: null, mode: undefined }]
+        })
+        const [stacked, setStacked] = React.useState(() => loaded.current.stacked === true)
+        const [menuFor, setMenuFor] = React.useState(null)
+        const sessionStore = (props && props.sessions) || serviceOf(ctx, 'sessions')
+        const { ids: sessionIds, titles } = useSessionTitles(sessionStore)
+        const [modes, setModes] = React.useState(() => loadModes())
+        const [touched, setTouched] = React.useState(false)
+        const [weights, setWeights] = React.useState(() => {
+          const stored = loaded.current.weights
+          if (!Array.isArray(stored) || stored.length !== panes.length) return []
+          if (!stored.every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) return []
+          // Persisted ratios are used as-is; nothing resets them on render, only a
+          // splitter drag or a split writes a new vector.
+          return stored.slice()
+        })
+
+        React.useEffect(() => {
+          // A child panel may migrate/save a session mode before this parent's
+          // initial effect runs; merge instead of overwriting the store with {}.
+          storeModes({ ...loadModes(), ...modes })
+        }, [modes])
+        React.useEffect(() => {
+          const listener = () => {
+            const next = loadModes()
+            setModes(previous => {
+              const keys = Object.keys(next)
+              const same = keys.length === Object.keys(previous).length
+                && keys.every(key => previous[key] === next[key])
+              return same ? previous : next
+            })
+          }
+          MODE_LISTENERS.add(listener)
+          listener()
+          return () => { MODE_LISTENERS.delete(listener) }
+        }, [])
+
+        React.useEffect(() => {
+          const payload = { stacked, weights, list: panes.map(pane => ({ key: pane.key, tabs: pane.tabs, active: pane.active, mode: pane.mode })) }
+          try { localStorage.setItem(PANE_STORE, JSON.stringify(payload)) } catch { /* optional */ }
+        }, [panes, stacked, weights])
+
+        const update = (key, patch) => setPanes(list => {
+          setTouched(true)
+          const next = list.map(pane => (pane.key === key ? { ...pane, ...patch(pane) } : pane))
+          return next.filter(pane => pane.tabs.length > 0 || next.length === 1)
+        })
+        const addTab = (key, id) => update(key, pane => (pane.tabs.includes(id) ? {} : { tabs: pane.tabs.concat(id), active: id }))
+        const dropTab = (key, id) => update(key, pane => {
+          const tabs = pane.tabs.filter(item => item !== id)
+          return { tabs, active: tabs.includes(pane.active) ? pane.active : tabs[0] }
+        })
+        const splitPane = (id, side, sourceKey) => {
+          if (!TABS.list.includes(id)) return
+          // `right` is the default: a drop that carries no edge must not inherit the
+          // previous layout's stacked flag.
+          const edge = side === 'left' || side === 'right' || side === 'top' || side === 'bottom' ? side : 'right'
+          setStacked(edge === 'top' || edge === 'bottom')
+          setPanes(list => {
+            if (list.length >= 9) return list
+            const sourcePane = typeof sourceKey === 'string' ? list.find(pane => pane.key === sourceKey) : undefined
+            // Move, never copy: the same session may not sit in two panes.
+            const rest = list
+              .map(pane => {
+                if (!pane.tabs.includes(id)) return pane
+                const tabs = pane.tabs.filter(item => item !== id)
+                return { ...pane, tabs, active: tabs.includes(pane.active) ? pane.active : tabs[0] }
+              })
+              .filter(pane => pane.tabs.length > 0 || list.length === 1)
+            const sourceIndex = typeof sourceKey === 'string'
+              ? rest.findIndex(pane => pane.key === sourceKey)
+              : -1
+            const index = sourceIndex >= 0 ? sourceIndex : rest.length
+            const before = edge === 'left' || edge === 'top'
+            const at = index + (before ? 0 : 1)
+            const fresh = { key: `k${Date.now().toString(36)}`, tabs: [id], active: id, mode: sourcePane ? sourcePane.mode : undefined }
+            return rest.slice(0, at).concat(fresh, rest.slice(at))
+          })
+          // Explicit split weights: a new pane starts with an even share instead of
+          // reusing the previous drag ratios.
+          setWeights(Array(panes.length + 1).fill(1))
+        }
+
+        const splitAt = (key, id, side) => {
+          setStacked(side === 'top' || side === 'bottom')
+          // A new pane starts with an even share; old drag ratios must not leak in.
+          setWeights(Array(panes.length + 1).fill(1))
+          setPanes(list => {
+            if (list.length >= 9) return list
+            const index = list.findIndex(pane => pane.key === key)
+            if (index < 0) return list
+            const before = side === 'left' || side === 'top'
+            const source = list[index]
+            const rest = list.map(pane => {
+              if (pane.key !== key) return pane
+              const tabs = pane.tabs.filter(item => item !== id)
+              return { ...pane, tabs, active: tabs.includes(pane.active) ? pane.active : tabs[0] }
+            })
+            const fresh = { key: `k${Date.now().toString(36)}`, tabs: [id], active: id, mode: source.mode }
+            const at = index + (before ? 0 : 1)
+            return rest.slice(0, at).concat(fresh, rest.slice(at))
+          })
+        }
+
+        const titleOf = id => {
+          const record = titles ? titles[id] : null
+          const label = record && (record.displayTitle || record.title)
+          return typeof label === 'string' && label !== '' ? label : String(id || '').slice(-6)
+        }
+
+        const beginResize = (event, index) => {
+          event.preventDefault()
+          const container = event.currentTarget.parentElement
+          const total = container ? container.getBoundingClientRect().width : 1
+          const sum = weights.length === panes.length ? weights.reduce((acc, item) => acc + item, 0) : 0
+          const start = weights.length === panes.length && Number.isFinite(sum) && sum > 0
+            ? weights.map(item => item / sum)
+            : panes.map(() => 1 / panes.length)
+          const startX = event.clientX
+          const move = ev => {
+            const delta = (ev.clientX - startX) / total
+            const next = start.slice()
+            next[index] = Math.max(0.12, start[index] + delta)
+            next[index + 1] = Math.max(0.12, start[index + 1] - delta)
+            const sum = next.reduce((acc, item) => acc + item, 0)
+            setWeights(next.map(item => item / sum))
+          }
+          const releaseCursor = holdBodyCursor('col-resize')
+          const up = () => {
+            window.removeEventListener('mousemove', move)
+            window.removeEventListener('mouseup', up)
+            window.removeEventListener('blur', up)
+            window.removeEventListener('pointercancel', up)
+            releaseCursor()
+          }
+          window.addEventListener('mousemove', move)
+          window.addEventListener('mouseup', up)
+          window.addEventListener('blur', up)
+          window.addEventListener('pointercancel', up)
+        }
+
+        const nodes = []
+        panes.forEach((pane, paneIndex) => {
+          const paneMode = modes[pane.active] || pane.mode
+          if (paneIndex > 0) nodes.push(h('div', {
+            key: `sp-${pane.key}`,
+            className: `dsh-cli-pane-splitter${stacked ? ' dsh-cli-pane-splitter-column' : ''}`,
+            onMouseDown: event => beginResize(event, paneIndex - 1),
+          }))
+          nodes.push(h('div', {
+          key: pane.key,
+          className: 'dsh-cli-pane',
+          style: panes.length > 1
+            ? { flex: `${weights.length === panes.length ? weights[panes.indexOf(pane)] : 1 / panes.length} 1 0px` }
+            : undefined,
+          onDragOver: event => {
+            if (!event.dataTransfer || !Array.from(event.dataTransfer.types || []).includes('text/dsh-session')) return
+            event.preventDefault()
+            const rect = event.currentTarget.getBoundingClientRect()
+            const dx = event.clientX - rect.left
+            const dy = event.clientY - rect.top
+            const vertical = Math.min(dy, rect.height - dy) < Math.min(dx, rect.width - dx)
+            const before = vertical ? dy < rect.height / 2 : dx < rect.width / 2
+            event.currentTarget.dataset.dropSide = vertical ? (before ? 'top' : 'bottom') : (before ? 'left' : 'right')
+          },
+          onDragLeave: event => {
+            delete event.currentTarget.dataset.dropSide
+          },
+          onDrop: event => {
+            const dropped = event.dataTransfer && event.dataTransfer.getData('text/dsh-session')
+            if (!dropped) return
+            event.preventDefault()
+            event.stopPropagation()
+            const side = event.currentTarget.dataset.dropSide || 'right'
+            delete event.currentTarget.dataset.dropSide
+            if (!TABS.list.includes(dropped)) return
+            splitAt(pane.key, dropped, side)
+          },
+        }, [
+          h('div', { key: 'head', className: 'dsh-cli-pane-head' }, [
+            h('div', { key: 'tabs', className: 'dsh-cli-pane-tabs' },
+              pane.tabs.map(id => h('span', {
+                key: id,
+                className: `dsh-cli-pane-tab${id === pane.active ? ' active' : ''}`,
+                title: id,
+                draggable: true,
+                onDragStart: event => { event.dataTransfer.setData('text/dsh-session', id) },
+                onClick: () => update(pane.key, p => (p.active === id ? {} : { active: id })),
+              }, [
+                h('span', { key: 'l', className: 'dsh-cli-pane-tab-label' }, titleOf(id)),
+                h('button', {
+                  key: 'x', type: 'button', className: 'dsh-cli-pane-tab-x',
+                  onClick: event => { event.stopPropagation(); dropTab(pane.key, id) },
+                }, '×'),
+              ]))),
+            h('button', {
+              key: 'add', type: 'button', className: 'dsh-cli-pane-add', title: t('panel.addSession'),
+              onClick: () => setMenuFor(menuFor === pane.key ? null : pane.key),
+            }, '＋'),
+          ]),
+          h(ModeSwitcher, {
+            key: 'mode',
+            className: 'dsh-cli-pane-mode',
+            title: t('panel.modeHint'),
+            t,
+            mode: normalizeMode(paneMode),
+            onSelect: next => setModes(map => ({ ...map, [pane.active]: next })),
+          }),
+          menuFor === pane.key
+            ? h(CliBoundary, { key: 'picker', t }, h(CliPanel, {
+              fixedSessionId: null,
+              forcePicker: true,
+              hideTabs: true,
+              paneKey: `${pane.key}#pick`,
+              onPick: id => { addTab(pane.key, id); setMenuFor(null) },
+            }))
+            : pane.tabs.length === 0 && TABS.list.length > 0 && touched
+            ? h('div', { key: 'empty', className: 'dsh-cli-pane-empty' }, [
+              h('button', {
+                key: 'pick', type: 'button', className: 'dsh-cli-pane-pick',
+                onClick: () => setMenuFor(menuFor === pane.key ? null : pane.key),
+              }, t('panel.pickSession')),
+            ])
+            : h(CliBoundary, { key: 'panel', t }, h(CliPanel, {
+              fixedSessionId: pane.active,
+              hideTabs: true,
+              paneKey: pane.key,
+              mode: paneMode === undefined ? undefined : normalizeMode(paneMode),
+              onSplit: (id, side) => splitPane(id, side, pane.key),
+              onSession: id => update(pane.key, p => (p.tabs.length === 0 ? { tabs: [id], active: id } : {})),
+              onSwitch: id => update(pane.key, p => ({
+                tabs: p.tabs.includes(id) ? p.tabs : p.tabs.concat(id),
+                active: id,
+              })),
+            }))]))
+        })
+        return h('div', {
+          className: `dsh-cli-panes${stacked ? ' dsh-cli-panes-column' : ''}${panes.length === 1 ? ' dsh-cli-panes-single' : ''}${panes.length >= 3 ? ' dsh-cli-panes-three' : ''}`,
+        }, nodes)
+      }
+
+      const GuardedPanel = props => h(CliBoundary, { t }, h(CliMulti, props))
+
+      function OpenCliButton() {
+        // The header button renders outside any panel, so the panel stylesheet is
+        // not in the document when only this entry point is mounted. Its rule
+        // travels with the button instead of using an inline style.
+        return h(
+          React.Fragment,
+          null,
+          h('style', { key: 'css' }, HEADER_CSS),
+          h(
+            'button',
+            {
+              key: 'button',
+              type: 'button',
+              title: t('panel.label'),
+              className: 'dsh-cli-open-button',
+              onClick: () => {
+                try {
+                  serviceOf(ctx, 'layout').selectPanel('cli')
+                } catch (error) {
+                  console.error('[dsh-cli] selectPanel failed', error)
+                }
+              },
+            },
+            '>_',
+          ),
+        )
+      }
+
+      // Shortcuts are the one thing that must never break the panel: a rejected
+      // or conflicting binding is logged and skipped, the panel still mounts.
+      const shortcuts = serviceOf(ctx, 'shortcuts')
+      SHORTCUT_DIAG.length = 0
+      for (const spec of KEY_SPECS) {
+        if (spec.shortcut) SHORTCUT_DIAG.push({ id: spec.shortcut.id, status: 'skipped', message: '没有 shortcuts 服务' })
+      }
+      if (shortcuts) {
+        // Only entries carrying shortcut metadata are registered; the panel-local
+        // handler and these bindings come from the same KEY_SPECS row. Windows
+        // keeps Ctrl+R for refresh and Web rejects Alt combinations, and one
+        // conflicting profile rejects the whole registration, so the defaults
+        // stay limited to the profiles that can hold each binding.
+        let diagIndex = 0
+        for (const spec of KEY_SPECS) {
+          if (!spec.shortcut) continue
+          const binding = spec.shortcut
+          const diag = SHORTCUT_DIAG[diagIndex]
+          diagIndex += 1
+          try {
+            ctx.effect(() => shortcuts.register({
+              id: binding.id,
+              label: () => t(binding.labelKey),
+              aliases: [],
+              defaults: binding.defaults,
+              regions: ['editable', 'page'],
+              modals: [],
+              resolve: () => {
+                if (panelMounted <= 0) return { status: 'pass' }
+                const node = typeof document !== 'undefined' ? document.activeElement : null
+                const root = node && node.closest ? node.closest('.dsh-cli-root[data-panel-id]') : null
+                const focused = root ? Number(root.getAttribute('data-panel-id')) : NaN
+                // Never steal a shortcut from a host input/textarea/contentEditable.
+                if (!root && isVisibleEditable(node)) return { status: 'pass' }
+                let target = Number.isInteger(focused) ? focused : activePanelId
+                if (!Number.isInteger(target) || target === 0) {
+                  if (panelMounted === 1) target = PANEL_STACK[0] ?? PANEL_SINKS.keys().next().value
+                }
+                if (!Number.isInteger(target) || target === 0) return { status: 'pass' }
+                return {
+                  status: 'handled',
+                  run: () => emitIntent(binding.intent, target),
+                }
+              },
+            }), `dsh-cli: ${binding.id}`)
+            diag.status = 'ok'
+            diag.message = ''
+          } catch (error) {
+            diag.status = 'rejected'
+            diag.message = String(error && error.message || error)
+            PROBLEMS.push(`shortcut ${binding.id}: ${diag.message}`)
+            console.error(`[dsh-cli] shortcut ${binding.id} rejected`, error)
+          }
+        }
+      }
+
+      // Right panel entry points: http(s) opens the browser tab, a path opens the
+      // document tab through its resource address.
+      // Resolve the right-panel service per click: at apply time it may not be
+      // mounted yet, and a captured null would silently disable every link.
+      const rightNow = () => serviceOf(ctx, 'sidebarRight')
+      /** Opening a resource only creates a tab; the column stays collapsed until told. */
+      const revealRight = tab => {
+        try {
+          const layout = serviceOf(ctx, 'layout')
+          if (layout && typeof layout.openRightbar === 'function') layout.openRightbar(true, false)
+        } catch (error) {
+          console.error('[dsh-cli] reveal right panel failed', error)
+        }
+        return tab
+      }
+
+      OPEN.url = url => {
+        try {
+          const right = rightNow()
+          const ctxNow = PANEL_CTX.get(activePanelId)
+          const sidNow = (ctxNow && ctxNow.session()) || CURRENT.sessionId
+          if (right && sidNow && typeof right.openTabIn === 'function') { revealRight(); right.openTabIn(sidNow, 'browser', { params: { url } }) }
+          else if (right && typeof right.openTab === 'function') { revealRight(); right.openTab('browser', { params: { url } }) }
+          else if (right && typeof right.openResource === 'function') { revealRight(); right.openResource(url) }
+          else window.open(url, '_blank', 'noreferrer')
+        } catch (error) {
+          console.error('[dsh-cli] open url failed', error)
+          window.open(url, '_blank', 'noreferrer')
+        }
+      }
+      OPEN.html = source => {
+        try {
+          const url = URL.createObjectURL(new Blob([source], { type: 'text/html' }))
+          const right = rightNow()
+          const sidNow = CURRENT.sessionId
+          if (right && sidNow && typeof right.openTabIn === 'function') { revealRight(); right.openTabIn(sidNow, 'browser', { params: { url } }) }
+          else if (right && typeof right.openTab === 'function') { revealRight(); right.openTab('browser', { params: { url } }) }
+        } catch (error) {
+          console.error('[dsh-cli] open html failed', error)
+        }
+      }
+      OPEN.file = path => {
+        try {
+          let clean = String(path)
+          const home = globalThis.process && globalThis.process.env ? globalThis.process.env.HOME : undefined
+          if (clean.startsWith('~/') && home) clean = home + clean.slice(1)
+          const ctxCwd = PANEL_CTX.get(activePanelId)
+          const cwdNow = (ctxCwd && ctxCwd.cwd()) || CURRENT.cwd
+          if (!clean.startsWith('/') && cwdNow) clean = `${String(cwdNow).replace(/\/+$/, '')}/${clean}`
+          if (!clean.startsWith('/')) return
+          // The document tab reads through the Session scope (its page reader is
+          // session-addressed); the absolute scope routes but renders empty.
+          // An absolute path must use the absolute scope: the session scope
+          // resolves its path against the session cwd, which silently produced
+          // "Users/me/..." and an empty preview.
+          const ctxSid = PANEL_CTX.get(activePanelId)
+          const sid = (ctxSid && ctxSid.session()) || CURRENT.sessionId
+          const address = clean.startsWith('/')
+            ? `dsh-resource://file/absolute${clean}`
+            : sid ? `dsh-resource://file/session/${sid}/${clean}` : `dsh-resource://file/absolute/${clean}`
+          const right = rightNow()
+          // The sink is the panel instance that was active when the link was
+          // clicked; the route table is the only module-level part. If that panel
+          // unmounted, its gate aborts the fetch and the continuation is a no-op.
+          const sinks = PANEL_SINKS.get(activePanelId) || null
+          if (typeof fetch === 'function' && sinks && typeof sinks.preview === 'function') {
+            const controller = typeof AbortController === 'function' ? sinks.track(new AbortController()) : null
+            const report = (message) => {
+              if (!sinks.isAlive()) return
+              const friendly = /not a file/i.test(message) ? t('preview.directory') : message
+              const text = `· ${t('preview.failed')} ${clean}: ${friendly}`
+              if (typeof sinks.local === 'function') sinks.local({ tone: 'dim', text })
+              if (typeof sinks.notice === 'function') sinks.notice('preview.failed')
+            }
+            fetch(`/api/dsh-cli/file?path=${encodeURIComponent(clean)}`, controller ? { signal: controller.signal } : undefined)
+              .then(response => response.json().catch(() => ({ ok: false, error: `HTTP ${response.status}` })))
+              .then(payload => {
+                if (!sinks.isAlive()) return
+                if (payload && payload.ok) sinks.preview(payload)
+                else report(String(payload && payload.error || 'preview unavailable'))
+              })
+              .catch(error => {
+                if (controller && controller.signal.aborted) return
+                report(String(error && error.message || error))
+              })
+            return
+          }
+          if (right && sid && typeof right.openResourceIn === 'function') {
+            revealRight()
+            right.openResourceIn(sid, address)
+            if (sinks && sinks.isAlive()) sinks.notice('open.hint')
+          }
+          else if (right && typeof right.openResource === 'function') { revealRight(); right.openResource(address) }
+        } catch (error) {
+          console.error('[dsh-cli] open file failed', error)
+        }
+      }
+      // The Conversation View variant follows whatever Session the middle column
+      // shows, so the CLI is reachable without leaving the conversation.
+      function CliView(props) {
+        // The conversation keeps its own composer; it is redundant while the CLI
+        // view owns the input, so it is hidden while this view is mounted.
+        React.useEffect(() => holdComposerHidden(), [])
+        // The host's conversation view does not constrain its child, so a plain
+        // height:100% let the panel grow with the transcript (measured 15411px,
+        // which also pushed the bar off-screen). Own the height explicitly.
+        const hostRef = React.useRef(null)
+        const [height, setHeight] = React.useState(null)
+        React.useEffect(() => {
+          if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+          const measure = () => {
+            const node = hostRef.current
+            if (!node) return
+            const top = node.getBoundingClientRect().top
+            const available = Math.max(240, Math.floor(window.innerHeight - Math.max(0, top) - 8))
+            setHeight(previous => (previous === available ? previous : available))
+          }
+          measure()
+          window.addEventListener('resize', measure)
+          return () => window.removeEventListener('resize', measure)
+        }, [])
+        return h('div', {
+          ref: hostRef,
+          className: 'dsh-cli-view-host',
+          style: height === null ? undefined : { height: `${height}px` },
+        }, h(CliBoundary, { t }, h(CliPanel, {
+          fixedSessionId: props && props.sessionId ? props.sessionId : null,
+          paneKey: 'view',
+        })))
+      }
+
+      ctx.slots.inject('conversation.view', () => ctx.slots.register(
+        { name: 'conversation.view', id: 'cli', order: 20, label: 'CLI' },
+        CliView,
+      ))
+      ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'cli' }, GuardedPanel))
+      ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
+        { name: 'conversation.session.header.actions', id: 'cli-open', order: 0 },
+        OpenCliButton,
+      ))
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register(
+        { name: 'sidebar.panellist', id: 'cli', order: 20, label: 'CLI' },
+        PanelIcon,
+      ))
+    }
+
+    return {
+      inject: ['slots', 'sessions', 'locale', 'shortcuts'],
+      apply,
+    }
+  },
+})

@@ -1,0 +1,278 @@
+<h1 align="center">dsh-cli-panel</h1>
+
+<p align="center">
+  <b>A Claude Code-shaped terminal workspace for DeepSeek Harness.</b><br>
+  Full-window panes, one scrolling transcript, one input row, keyboard first.
+</p>
+
+<p align="center">
+  <a href="README.md"><b>English</b></a> | <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <img alt="release v1.0.0" src="https://img.shields.io/badge/release-v1.0.0-blue?style=flat-square">
+  <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
+  <img alt="621 test assertions" src="https://img.shields.io/badge/tests-621%20assertions-brightgreen?style=flat-square">
+  <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
+  <img alt="DSH >= 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
+</p>
+
+> The badges are static: the repository is not public yet, so live star/fork/release counters would return 404. They will be swapped for dynamic badges at public release.
+
+---
+
+## What it is
+
+**dsh-cli-panel** is a client plugin for [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh) (DSH) that replaces the chat surface with a terminal-shaped workspace: a full-window panel, a continuous transcript, a single input row, and keyboard-driven everything. Sessions, tools, permissions and persistence stay DSH's own — the plugin is the surface, not a second runtime.
+
+It is a real, iterated plugin: 1.0.0 is the first public release and corresponds to the internal iteration **6.15.4**; the release notes explain the renumbering. There is no npm package and no build step — this repository is the artifact.
+
+## Demo
+
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="dsh-cli-panel demo: prompt, markdown table and code copy, Ctrl+R history search, / palette, ? key sheet, cards/log/native modes" width="900">
+</p>
+
+A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.0`.
+
+| Cards mode | Log mode |
+| --- | --- |
+| <img src="docs/assets/mode-cards.png" alt="cards transcript mode with one card per message" width="440"> | <img src="docs/assets/mode-log.png" alt="log transcript mode with ANSI colour and a folded tool group" width="440"> |
+
+| Split panes | In-panel file preview |
+| --- | --- |
+| <img src="docs/assets/split-panes.png" alt="three panes side by side, each bound to a different session" width="440"> | <img src="docs/assets/file-preview.png" alt="in-panel file preview with line and byte counts" width="440"> |
+
+*All stills are captures of the real app, taken during the 6.x internal iterations.*
+
+## Features
+
+### Three transcript modes
+
+The same session can be read three ways; the chips in the pane header switch modes per session, and the choice is persisted.
+
+- **`native`** (default) — a chat surface rather than a terminal: right-aligned user bubbles, markdown headings and `<table>`s, framed code blocks with a copy button, inline images and `html` previews, reasoning folded into a `<details>` row, and tool calls as compact cards with a collapsible output (no `⏺`/`⎿` prefixes).
+- **`cards`** — each message or tool call is a card; ANSI colour, diff numbers and anchors survive.
+- **`log`** — the classic terminal log: `❯` prompt prefix, ANSI colour, tool bursts folded into one row.
+
+All three modes are projections of one row model (`buildRows`), so switching never drops content: the same prompt, heading, table cell, path and code token appear in every mode, and the user prompt appears exactly once.
+
+### Panes and splits, up to 3×3
+
+- The panel is a full-window surface reachable from four entries: the sidebar **CLI** row, the `>_` button in a conversation header, the **CLI** tab in a conversation view, and the main panel.
+- Drag a session tab to a pane edge to split; drag the splitter to resize. The pane limit is **9** (a 3×3 grid); stacked and side-by-side splits are both supported.
+- Every pane owns its own tab group, active session, transcript mode and draft. Switching, renaming or rewinding a session in one pane does not disturb the others.
+- The `＋` button in the pane bar opens the session picker for that pane; splitting is a drag of a session tab onto a pane edge, and each pane's draft survives page switches, session switches, overlay open/close and splits.
+
+### Keyboard first
+
+`KEY_SPECS` holds **18** bindings. The ones you will use hourly:
+
+| Binding | What it does |
+| --- | --- |
+| `Ctrl+R` (macOS) / `Ctrl+Shift+R` | Reverse history search across sessions, with relative timestamps and a preview pane; `Ctrl+S` cycles the scope *everywhere → session → project* while the search is open |
+| `Opt+P` / `Alt+P` | Model picker (the handler also accepts the `π` some macOS layouts emit) |
+| `Esc` / `Esc Esc` | A single `Esc` opens a 500 ms window and nothing else; the second press cancels a running turn, or clears an idle draft |
+| `Ctrl+O` | Expand or collapse every foldable row, diff rows included |
+| `Ctrl+G` | Jump to a turn (turn list overlay) |
+| `Ctrl+T` | Todos overlay |
+| `Ctrl+L` | Clear the view |
+| `\` + `Enter` | Insert a newline instead of sending (`Shift+Enter` also works) |
+| `?` | Shortcut sheet, on an empty composer |
+
+`Ctrl+R` searches every session, not just this one; the header shows the current scope and `Ctrl+S` cycles it, each row carries a relative timestamp, and `Enter` puts the selected prompt back in the composer.
+
+The full table is under [Usage](#usage).
+
+### One input row
+
+- **Drafts persist.** A draft is stored per pane and per session; closing the panel, switching sessions, opening an overlay or splitting a pane does not lose it, and `↑`/`↓` walk prompt history while keeping the unsent draft aside.
+- **Images paste.** `Ctrl+V` attaches images as chips; tokens (`[img#id]`) are the source of truth, so deleting a chip removes the attachment.
+- **Long pastes fold.** A long paste collapses to `[pasted #N]` in the composer and expands back on send. The original text lives in memory only — after a page reload the panel asks you to paste again instead of sending the placeholder.
+- **`/` opens the command palette** (built-in commands plus host commands and skills); `Tab` completes the highlighted entry, `Enter` runs a full `/command` immediately.
+- **`@` completes file paths** through the host's workspace directory service (when the host does not expose it, the overlay says so instead of failing silently), and a clicked path is previewed inside the panel with line and byte counts — directories and missing paths say so.
+
+### A local queue
+
+Messages sent while a turn is running are queued locally, not dropped into the session. At the end of the turn the queue is merged into one message — entries separated by a blank line — and delivered in order. Each queued line can also be sent on its own right away or deleted (`Ctrl+Enter` sends the first queued line). A row is retired only after its prompt call succeeds, and a per-row guard stops a double send.
+
+### The host half
+
+The plugin also registers a small host half:
+
+- **Five exact routes** — `/api/dsh-cli/search`, `/attachment`, `/commands`, `/file`, `/catalog`.
+- **`/file` is whitelisted**: only regular files whose `realpath` lands under `$HOME`, the host's current working directory, or `/tmp` are served. Anything else is `403`; directories, FIFOs and devices are `400`; files above **256 KiB** are `413`; errors echo the basename only.
+- **`/search` scans, it does not index**: it walks the session store for the last **30 days** (up to **150** files per query, 60 hits, **8 MB** decompressed per file) and reports `truncated` when a file hits the cap.
+- The client bundle is a **single file with no dependencies and no build step**; React is injected by the host. That is the platform contract in the manifest, not a style choice.
+
+## Install
+
+**Requirements:** the DeepSeek Harness desktop app on macOS, DSH `>=0.2.2-rc.5 <0.3.0` (declared in `engines`), and Node.js only if you want to run the test suite.
+
+The bundle is not on npm yet, so install it from a checkout.
+
+**Option A — link the checkout into the desktop profile (this is how it is developed):**
+
+```bash
+git clone https://github.com/biedongbin/dsh-cli-panel ~/workspace/dsh-cli-panel
+ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-panel
+```
+
+**Option B — plugin manager:** open **Plugins → Add plugin**, point it at the absolute path of this directory, install and enable `dsh-cli-panel`.
+
+**Then quit the app completely (`Cmd+Q`) and start it again.**
+
+> **Reloading the page is not enough.** The client plugin is read once at app start, so a changed `client.js` only appears after a full quit-and-relaunch. If a code change seems to have no effect, this is why.
+
+**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.0` in this release.
+
+## Usage
+
+### Keyboard
+
+`KEY_SPECS` has 18 rows; three of them are dispatch rules (the picker `Esc`, the overlay `Esc` outside the composer, and per-overlay keys) rather than standalone shortcuts, and they are listed here so the count matches the registry.
+
+| # | Binding | Surface | What it does |
+| --- | --- | --- | --- |
+| 1 | `Esc` | window | Close the session picker |
+| 2 | `Esc` | window | Close the open overlay when focus is outside the composer |
+| 3 | `Ctrl+R` / `Ctrl+Shift+R` | composer, window | Reverse history search |
+| 4 | `Opt+P` / `Alt+P` | composer, window | Model picker |
+| 5 | overlay keys | composer | Per-overlay keys: `Esc` closes, arrows move, `Enter` picks |
+| 6 | `?` | composer (empty) | Shortcut sheet |
+| 7 | `Ctrl+G` | composer, window | Jump to a turn |
+| 8 | `Ctrl+T` | composer, window | Todos / tasks overlay |
+| 9 | `Ctrl+O` | composer, window | Expand or collapse all foldable rows |
+| 10 | `Ctrl+S` | composer | Stash the draft, or restore the last stashed draft |
+| 11 | `Ctrl+L` | composer, window | Clear the view |
+| 12 | `Ctrl+C` | composer (non-empty) | Clear the draft |
+| 13 | vim keys | composer (with `/vim` on) | `Esc` normal mode; `i` `a` `h` `l` `0` `$` `x` |
+| 14 | `↑` / `↓` | composer | Walk prompt history at the text edges, keeping the unsent draft |
+| 15 | `Tab` | composer | Complete the highlighted command or skill |
+| 16 | `Ctrl+Enter` / `Cmd+Enter` | composer, window | Send the first queued line now |
+| 17 | `Enter` | composer | Send; `\`+`Enter` and `Shift+Enter` insert a newline |
+| 18 | `Esc` `Esc` | composer | 500 ms window; the second press cancels a running turn or clears an idle draft |
+
+### Slash commands
+
+24 built-in commands, grouped the way `/help` groups them. Any other `/line` is handed to the host's command registry.
+
+**Session (7)**
+
+| Command | What it does |
+| --- | --- |
+| `/new` | Start a new conversation in the current directory |
+| `/resume` | Switch session |
+| `/rename` | Rename the session |
+| `/rewind` | Branch from a message |
+| `/branch` | Branch at the end of this conversation |
+| `/clear` | Clear the view |
+| `/compact` | Compact the context (needs a host write channel — see [limits](#compatibility-and-limits)) |
+
+**Display (12)**
+
+| Command | What it does |
+| --- | --- |
+| `/status` | Session status |
+| `/usage` | Cost and usage summary (tokens; no money — see limits) |
+| `/context` | What fills the context |
+| `/cost` | Token usage of this session |
+| `/diff` | List the edits of this session |
+| `/copy` | Copy the last reply (`/copy 2` for the one before) |
+| `/focus` | Toggle the focus view |
+| `/model` | Open the model picker |
+| `/effort` | Show the model effort options |
+| `/plan` | Show the current plan |
+| `/vim` | Toggle vim keys (`Esc` · `hjkl` · `x` · `i`/`a`) |
+| `/export` | Copy the visible transcript |
+
+**Input (1)**
+
+| Command | What it does |
+| --- | --- |
+| `/help` | List commands, grouped |
+
+**Diagnostics (4)**
+
+| Command | What it does |
+| --- | --- |
+| `/doctor` | Check the panel wiring |
+| `/jobs` | Probe host projections for jobs and subagents |
+| `/probe` | List session methods and snapshot keys |
+| `/init` | Draft a project brief prompt |
+
+## Compatibility and limits
+
+These are host boundaries, not open bugs. They are listed so nobody promises otherwise:
+
+| Limit | Why |
+| --- | --- |
+| Cross-session search is a file scan | DSH exposes no global index; `/api/dsh-cli/search` walks the last 30 days of session files and flags `truncated` |
+| A path click does not open the right rail | The right rail is bound per session; opening it from the panel would evict the CLI surface, so preview happens in-panel |
+| `/compact` and `Shift+Tab` permission cycling are unavailable | The host exposes no write channel for them |
+| No `!` shell mode | It would need a new host execution route; the security surface was deliberately not widened |
+| `/usage` shows tokens, not money | The host exposes a token projection only |
+| Reasoning blocks report characters, not durations | The event stream carries no reasoning start/end timestamps |
+| No file-level rewind | There are no file snapshots; rewinding branches the conversation |
+| No background task / subagent panel | Only the `plan` projection exists |
+| Panes cannot be drag-reordered | Two implementations lost layout or never received events; both were reverted |
+| A long paste lives in memory only | After a page reload the panel asks for the paste again instead of sending the placeholder |
+| A client change needs a full app restart | The bundle is read at startup; page reloads do not reload it |
+
+## Architecture
+
+```
+index.js    host half: probe command, 5 exact routes, /file whitelist
+client.js   client half: pure core, four registries, React components, apply()
+search.js   host-side cross-session search (8 MB cap per file)
+```
+
+- **`CORE`** — a top-level IIFE with no React, DOM or host access: text/clip helpers, `buildRows`, `ansiSegments`, markdown rendering. Node can `import('./client.js')` and read `globalThis.__DSH_CLI_CORE__`, so the tests exercise the same functions the panel runs.
+- **Four registries** — `MODES` (3), `COMMAND_SPECS` (24), `OVERLAY_SPECS` (10), `KEY_SPECS` (18). They hold no panel state; every runner receives an explicit context built per render.
+- **`useAlive`** — one lifecycle gate; async paths (`openResource`, model catalog, session create/fork, `/commands`, `/catalog`) check it before `setState`, so an unmounted pane cannot write.
+- **`buildRows`** — one row model behind all three transcript modes.
+- **Single file, no dependencies, no build step** — the manifest contract; React is injected by the host. The module has dual exits so the same file serves the browser and Node tests.
+
+## Project stats
+
+| Metric | Value | Source |
+| --- | --- | --- |
+| Release | 1.0.0 (internal iteration 6.15.4) | this release |
+| Test assertions | **621** — core 87, registry 440, render 94 | `npm run check`; render count per `test/render.mjs` |
+| Claude Code parity, slash commands | **65.7 %** (23 of 35 alignable) | parity measurement on 6.9.5 → 6.10.3 |
+| Claude Code parity, shortcuts | **84.6 %** (11 of 13 alignable) | parity measurement on 6.9.5 → 6.10.3 |
+| Transcript modes | 3 — native, cards, log | `MODES` |
+| Panes per window | up to 9 (3×3) | `client.js` split limit |
+| Host routes | 5 | `index.js` |
+| Built-in slash commands | 24 | `COMMAND_SPECS` |
+| Overlays | 10 | `OVERLAY_SPECS` |
+| Keyboard bindings | 18 | `KEY_SPECS` |
+| `client.js` | 7,126 lines | `wc -l` |
+| Translation keys | 195 | `test/smoke.mjs` |
+
+Parity was measured against Claude Code v2.1.332 on builds 6.9.5 → 6.10.3 and has not been re-measured for 1.0.0; only user-observable behaviour counts, and capabilities the host cannot expose are kept out of the denominator.
+
+Reproduce the numbers:
+
+```bash
+npm run check
+```
+
+It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 621 assertions.
+
+## Community
+
+- **Bugs and feature requests:** open an issue with what you did, what you expected and what happened; a screenshot or the `/help` output helps. Issue links resolve once the repository is public.
+- **Contributing:** fork → make the change → `npm run check` must be green → open a pull request. One logical change per PR; do not reformat `client.js` wholesale.
+- **Code of conduct:** be decent — assume good intent, critique the code, not the person.
+- **Discussion:** use GitHub Discussions for open-ended questions once it is enabled with the public release; until then an issue is the right place.
+
+## License
+
+[MIT](LICENSE).
+
+MIT covers the plugin source; DeepSeek Harness itself and the Claude Code interaction model it borrows from remain under their own terms.
+
+## Acknowledgements
+
+Built on DeepSeek Harness. The interaction habits (transcript shape, key bindings, slash commands) follow Claude Code; this project is not affiliated with Anthropic.

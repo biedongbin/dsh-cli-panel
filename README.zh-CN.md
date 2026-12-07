@@ -1,0 +1,278 @@
+<h1 align="center">dsh-cli-panel</h1>
+
+<p align="center">
+  <b>DeepSeek Harness 的 Claude Code 形状终端工作区。</b><br>
+  整窗面板、一条连续 transcript、一行输入、键盘优先。
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> | <a href="README.zh-CN.md"><b>简体中文</b></a>
+</p>
+
+<p align="center">
+  <img alt="release v1.0.0" src="https://img.shields.io/badge/release-v1.0.0-blue?style=flat-square">
+  <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
+  <img alt="621 条测试断言" src="https://img.shields.io/badge/tests-621%20assertions-brightgreen?style=flat-square">
+  <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
+  <img alt="DSH >= 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
+</p>
+
+> 徽章是静态的：仓库尚未公开，动态的 star／fork／release 徽章会 404。公开时再换成动态徽章。
+
+---
+
+## 是什么
+
+**dsh-cli-panel** 是 [DeepSeek Harness](https://www.npmjs.com/package/@deepseek-ai/dsh)（DSH）的客户端插件：把聊天界面换成终端形状的工作区——整窗面板、连续 transcript、单行输入、一切以键盘为主。会话、工具、权限与持久化仍由 DSH 提供；插件只负责表面与交互习惯，不是第二个运行时。
+
+它是一个已经迭代多版的真实插件：1.0.0 是首次公开发布，对应内部迭代号 **6.15.4**，版本号换算写在 release 说明里。没有 npm 包，也没有构建步骤——这个仓库本身就是产物。
+
+## 演示
+
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="dsh-cli-panel 演示：发提示词、markdown 表格与代码复制、Ctrl+R 历史搜索、/ 命令面板、? 快捷键表、卡片／日志／原生三种模式" width="900">
+</p>
+
+一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.0`。
+
+| 卡片模式 | 日志模式 |
+| --- | --- |
+| <img src="docs/assets/mode-cards.png" alt="卡片 transcript 模式，每条消息一张卡片" width="440"> | <img src="docs/assets/mode-log.png" alt="日志 transcript 模式，ANSI 颜色与折叠的工具组" width="440"> |
+
+| 分屏 | 面板内文件预览 |
+| --- | --- |
+| <img src="docs/assets/split-panes.png" alt="三个窗格并排，各自绑定不同会话" width="440"> | <img src="docs/assets/file-preview.png" alt="面板内文件预览，带行数与字节数" width="440"> |
+
+*所有静态图都是真机截图，取自 6.x 内部迭代期间。*
+
+## 功能
+
+### 三种 transcript 模式
+
+同一个会话有三种读法；窗格右上角的模式按钮按会话切换，选择会被持久化。
+
+- **`native`**（默认）——更像聊天界面而不是终端：右对齐的用户气泡、markdown 标题与 `<table>`、带复制按钮的代码框、内联图片与 `html` 预览、思考折叠成 `<details>` 行、工具调用是紧凑卡片且输出可折叠（不再有 `⏺`/`⎿` 前缀）。
+- **`cards`**——每条消息或工具调用是一张卡片；ANSI 颜色、diff 行号与锚点都保留。
+- **`log`**——经典终端日志：`❯` 提示前缀、ANSI 颜色、连续工具调用折叠成一行。
+
+三种模式都是同一个行模型（`buildRows`）的投影，所以切换不会丢内容：同一条提示词、标题、表格单元、路径、代码 token 在三种模式里都在，用户提示词只出现一次。
+
+### 面板与分屏：最多 3×3
+
+- 面板是整窗界面，四个入口都能进：侧边栏 **CLI** 一行、对话标题栏的 `>_` 按钮、对话视图里的 **CLI** 标签、主面板。
+- 把会话标签拖到窗格边缘即可拆分，拖分隔条改比例。窗格上限 **9**（3×3）；支持上下堆叠与左右并排两种布局。
+- 每个窗格各有自己的标签组、活动会话、transcript 模式与草稿；在一个窗格里切换、重命名或分叉会话，不影响其他窗格。
+- 窗格栏的 `＋` 打开该窗格的会话选择器；拆分靠把会话标签拖到窗格边缘，每个窗格的草稿在切换页面、切换会话、浮层开合与拆分之后都还在。
+
+### 键盘优先
+
+`KEY_SPECS` 里有 **18** 条键位。最常用的几条：
+
+| 键位 | 作用 |
+| --- | --- |
+| `Ctrl+R`（macOS）／`Ctrl+Shift+R` | 跨会话反向历史搜索，带相对时间与预览面板；`Ctrl+S` 在搜索打开时循环范围 *所有会话 → 本会话 → 本项目* |
+| `Opt+P`／`Alt+P` | 模型选择（macOS 某些键盘布局会发出 `π`，处理器同样接受） |
+| `Esc`／`Esc Esc` | 单按 `Esc` 只开一个 500 ms 窗口，别的什么都不做；第二按才取消正在跑的回合，空闲时清空草稿 |
+| `Ctrl+O` | 全部展开／折叠可折叠行，包含 diff 行 |
+| `Ctrl+G` | 跳转到某个回合（回合列表浮层） |
+| `Ctrl+T` | 待办浮层 |
+| `Ctrl+L` | 清空视图 |
+| `\` + `Enter` | 换行而不是发送（`Shift+Enter` 同样可以） |
+| `?` | 输入框为空时打开快捷键表 |
+
+`Ctrl+R` 搜的是所有会话，不只是当前会话；标题显示当前范围，`Ctrl+S` 循环切换，每行带相对时间，`Enter` 把选中的提示词回填输入框。
+
+完整表见[用法](#用法)。
+
+### 一行输入框
+
+- **草稿会保留。** 草稿按窗格、按会话存；关面板、切会话、开浮层、拆分窗格都不会丢；`↑`／`↓` 在光标边界上翻历史，并把没发出去的草稿放在一边。
+- **图片可粘贴。** `Ctrl+V` 把图片挂成 chip；token（`[img#id]`）是唯一事实来源，删掉 chip 就等于删掉附件。
+- **长文本折叠。** 长粘贴在输入框里折叠成 `[pasted #N]`，发送时展开还原。原文只在内存里——页面重载后会提示重新粘贴，而不是把占位符发给模型。
+- **`/` 打开命令面板**（内置命令 + 宿主命令 + 技能）；`Tab` 补全高亮项，输入完整 `/命令` 按一次 `Enter` 立即执行。
+- **`@` 补全文件路径**，走宿主的 workspace 目录服务（宿主没暴露时浮层会直说，而不是静默失败）；点击路径在面板内预览，带行数与字节数——目录与不存在的路径会明确提示。
+
+### 本地队列
+
+回合运行中发的消息进本地队列，不会直接丢进会话。回合结束时合并成一条——各条之间空一行——再按顺序投递。每条排队消息也可以单独立即发送或删除（`Ctrl+Enter` 发送队列里的第一条）。只有 `prompt` 调用成功之后该行才会被移除，且每行都有防重入，连点不会重复发送。
+
+### Host 半边
+
+插件还注册了一个很小的 Host 半边：
+
+- **5 条 exact 路由**——`/api/dsh-cli/search`、`/attachment`、`/commands`、`/file`、`/catalog`。
+- **`/file` 有白名单**：只有 `realpath` 落在 `$HOME`、host 当前工作目录或 `/tmp` 之下的普通文件才会被送出。越权 `403`；目录、FIFO、设备 `400`；超过 **256 KiB** 的文件 `413`；错误只回显 basename。
+- **`/search` 是扫描，不是索引**：走会话存储最近 **30 天**（每次查询最多 **150** 个文件、60 条命中、每文件解压上限 **8 MB**），触顶时返回 `truncated`。
+- 客户端是**单文件、无依赖、无构建步骤**，React 由宿主注入。这是 manifest 里的平台契约，不是风格选择。
+
+## 安装
+
+**要求：** macOS 上的 DeepSeek Harness 桌面应用，DSH `>=0.2.2-rc.5 <0.3.0`（声明在 `engines` 里）；只有想跑测试套件时才需要 Node.js。
+
+这个 bundle 还没上 npm，所以从 checkout 安装。
+
+**方式 A —— 把 checkout 软链进 desktop profile（开发时就是这么用的）：**
+
+```bash
+git clone https://github.com/biedongbin/dsh-cli-panel ~/workspace/dsh-cli-panel
+ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-panel
+```
+
+**方式 B —— 插件管理器：** 打开 **插件 → 添加插件**，填这个目录的绝对路径，安装并启用 `dsh-cli-panel`。
+
+**然后完全退出应用（`Cmd+Q`）再重新打开。**
+
+> **刷新页面没有用。** 客户端插件只在应用启动时读一次，所以改完 `client.js` 必须完全退出应用再开才会生效。如果改代码看起来毫无反应，原因就是这个。
+
+**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.0`。
+
+## 用法
+
+### 快捷键
+
+`KEY_SPECS` 共 18 行；其中三行是分发规则（选择器的 `Esc`、焦点在输入框外时的浮层 `Esc`、以及每个浮层自己的按键）而不是独立快捷键，为了和注册表数目一致也列在表里。
+
+| # | 键位 | 生效面 | 作用 |
+| --- | --- | --- | --- |
+| 1 | `Esc` | window | 关闭会话选择器 |
+| 2 | `Esc` | window | 焦点不在输入框时关闭已打开的浮层 |
+| 3 | `Ctrl+R`／`Ctrl+Shift+R` | 输入框、window | 反向历史搜索 |
+| 4 | `Opt+P`／`Alt+P` | 输入框、window | 模型选择 |
+| 5 | 浮层按键 | 输入框 | 每个浮层自己的键：`Esc` 关闭、方向键移动、`Enter` 选中 |
+| 6 | `?` | 输入框（为空） | 快捷键表 |
+| 7 | `Ctrl+G` | 输入框、window | 跳转到某个回合 |
+| 8 | `Ctrl+T` | 输入框、window | 待办／任务浮层 |
+| 9 | `Ctrl+O` | 输入框、window | 全部展开或折叠可折叠行 |
+| 10 | `Ctrl+S` | 输入框 | 暂存草稿，或取回上一份暂存 |
+| 11 | `Ctrl+L` | 输入框、window | 清空视图 |
+| 12 | `Ctrl+C` | 输入框（非空） | 清空草稿 |
+| 13 | vim 键位 | 输入框（`/vim` 开启） | `Esc` 普通模式；`i` `a` `h` `l` `0` `$` `x` |
+| 14 | `↑`／`↓` | 输入框 | 在文本两端翻提示历史，并保住未发送的草稿 |
+| 15 | `Tab` | 输入框 | 补全高亮的命令或技能 |
+| 16 | `Ctrl+Enter`／`Cmd+Enter` | 输入框、window | 立即发送队列里的第一条 |
+| 17 | `Enter` | 输入框 | 发送；`\`+`Enter` 与 `Shift+Enter` 是换行 |
+| 18 | `Esc` `Esc` | 输入框 | 500 ms 窗口；第二按取消正在跑的回合，空闲时清空草稿 |
+
+### 斜杠命令
+
+24 条内置命令，分组与 `/help` 一致。其他 `/` 开头的内容交给宿主的命令表。
+
+**会话（7）**
+
+| 命令 | 作用 |
+| --- | --- |
+| `/new` | 在当前目录新建会话 |
+| `/resume` | 切换会话 |
+| `/rename` | 重命名会话 |
+| `/rewind` | 从某条消息分叉 |
+| `/branch` | 在当前位置分叉会话 |
+| `/clear` | 清空视图 |
+| `/compact` | 压缩上下文（需要宿主写通道——见[限制](#兼容性与限制)） |
+
+**显示（12）**
+
+| 命令 | 作用 |
+| --- | --- |
+| `/status` | 会话状态 |
+| `/usage` | 成本与用量汇总（只有 token，没有金额——见限制） |
+| `/context` | 上下文占用明细 |
+| `/cost` | 本会话 token 用量 |
+| `/diff` | 列出本次会话的改动 |
+| `/copy` | 复制最后一条回复（`/copy 2` 为前一条） |
+| `/focus` | 切换聚焦视图 |
+| `/model` | 打开模型选择 |
+| `/effort` | 查看模型 effort 选项 |
+| `/plan` | 查看当前计划 |
+| `/vim` | 切换 vim 键位（`Esc` · `hjkl` · `x` · `i`／`a`） |
+| `/export` | 复制当前可见的对话 |
+
+**输入（1）**
+
+| 命令 | 作用 |
+| --- | --- |
+| `/help` | 命令列表，按组显示 |
+
+**诊断（4）**
+
+| 命令 | 作用 |
+| --- | --- |
+| `/doctor` | 检查面板接线 |
+| `/jobs` | 探测宿主的后台任务／子代理投影 |
+| `/probe` | 列出会话方法与快照字段 |
+| `/init` | 起草项目说明提示词 |
+
+## 兼容性与限制
+
+这些是宿主边界，不是待修的 bug。列在这里，是为了没人向外承诺相反的东西：
+
+| 限制 | 原因 |
+| --- | --- |
+| 跨会话搜索只有文件扫描 | DSH 没有全局索引接口；`/api/dsh-cli/search` 扫最近 30 天的会话文件，触顶返回 `truncated` |
+| 点路径不会打开右栏 | 右栏按会话绑定，从面板打开会把 CLI 面挤掉；所以改为面板内预览 |
+| `/compact` 与 `Shift+Tab` 权限轮换不可用 | 宿主没有对应写接口 |
+| 没有 `!` shell 模式 | 需要新增宿主执行路由，安全面会变大，本轮明确不做 |
+| `/usage` 只有 token，没有金额 | 宿主只暴露 token 投影，没有计费投影 |
+| 思考块只有字数，没有时长 | 事件流里没有 reasoning 起止时间 |
+| 没有文件级 rewind | 没有文件快照；rewind 只分叉会话 |
+| 没有后台任务／子代理面板 | 宿主只有 `plan` 投影 |
+| 窗格不能拖拽重排 | 两次实现分别「收不到事件」和「丢布局」，都已回滚 |
+| 长粘贴的原文只在内存 | 页面重载后会提示重新粘贴，而不是把占位符发给模型 |
+| 改客户端必须完全重启应用 | bundle 在启动时读取，刷新页面不会重新加载 |
+
+## 架构
+
+```
+index.js    Host 半边：probe 命令、5 条 exact 路由、/file 白名单
+client.js   Client 半边：纯核心、四张注册表、React 组件、apply()
+search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
+```
+
+- **`CORE`**——文件顶层的 IIFE，不碰 React、DOM 或宿主服务：文本／裁剪助手、`buildRows`、`ansiSegments`、markdown 渲染。Node 可以直接 `import('./client.js')` 后读 `globalThis.__DSH_CLI_CORE__`，所以测试跑的就是面板真正执行的同一份函数。
+- **四张注册表**——`MODES`（3）、`COMMAND_SPECS`（24）、`OVERLAY_SPECS`（10）、`KEY_SPECS`（18）。它们不持有任何面板状态；每个 runner 收到的是每次渲染现组装的显式 context。
+- **`useAlive`**——一个生命周期门；异步路径（`openResource`、模型目录、会话创建／分叉、`/commands`、`/catalog`）在 `setState` 前先过这道门，卸载后的窗格写不进状态。
+- **`buildRows`**——三种 transcript 模式共用的唯一行模型。
+- **单文件、无依赖、无构建步骤**——这是 manifest 的契约；React 由宿主注入。模块有两个出口，同一个文件既服务浏览器也服务 Node 测试。
+
+## 项目数据
+
+| 指标 | 数值 | 出处 |
+| --- | --- | --- |
+| 版本 | 1.0.0（内部迭代 6.15.4） | 本次发布 |
+| 测试断言 | **621** —— core 87、registry 440、render 94 | `npm run check`；render 条数见 `test/render.mjs` |
+| Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
+| Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |
+| transcript 模式 | 3 —— native、cards、log | `MODES` |
+| 单窗口格数 | 最多 9（3×3） | `client.js` 分屏上限 |
+| Host 路由 | 5 | `index.js` |
+| 内置斜杠命令 | 24 | `COMMAND_SPECS` |
+| 浮层 | 10 | `OVERLAY_SPECS` |
+| 键盘绑定 | 18 | `KEY_SPECS` |
+| `client.js` | 7,126 行 | `wc -l` |
+| 翻译键 | 195 | `test/smoke.mjs` |
+
+对齐度基准是 Claude Code v2.1.332，测量于 6.9.5 → 6.10.3，没有为 1.0.0 重新测过；只算用户可观察到的行为，宿主无法暴露的能力不进分母。
+
+复现这些数字：
+
+```bash
+npm run check
+```
+
+它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 621 条断言。
+
+## 社区
+
+- **Bug 与需求：** 开 issue，写清「做了什么 / 期望什么 / 实际什么」，附截图或 `/help` 的输出更好。仓库公开后 issue 链接才可用。
+- **贡献：** fork → 改 → `npm run check` 必须全绿 → 提 PR。一个 PR 一件事；不要整体重排 `client.js`。
+- **行为准则：** 保持体面——默认对方出于善意，批评代码，不批评人。
+- **讨论：** 开放式问题走 GitHub Discussions（随公开发布一起开启）；在那之前 issue 就是合适的地方。
+
+## 许可证
+
+[MIT](LICENSE)。
+
+MIT 覆盖插件源码；DeepSeek Harness 本体以及它所借鉴的 Claude Code 交互模型，仍各自遵循其原有条款。
+
+## 致谢
+
+构建在 DeepSeek Harness 之上。交互习惯（transcript 形态、键位、斜杠命令）沿用 Claude Code；本项目与 Anthropic 无关联。

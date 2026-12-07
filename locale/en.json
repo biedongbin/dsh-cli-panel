@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "CLI panel",
+    "description": "A full-window terminal-style panel that renders a session's durable log as lines and takes slash commands or prompts from a single input row.",
+    "detail": "docs/DETAIL.md"
+  }
+}

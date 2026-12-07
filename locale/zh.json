@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "CLI 面板",
+    "description": "整窗的终端风面板：把会话日志渲染成行，用一行输入框发送消息或执行斜杠命令。",
+    "detail": "docs/DETAIL.md"
+  }
+}

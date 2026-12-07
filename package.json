@@ -1,0 +1,45 @@
+{
+  "name": "dsh-cli-panel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A full-window terminal-style panel for DeepSeek Harness, modelled on the Claude Code CLI.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "README.md",
+    "client.js",
+    "cordis.patch.yml",
+    "docs",
+    "docs/assets",
+    "icon.svg",
+    "index.js",
+    "locale/*.json",
+    "search.js",
+    "test"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-connection"
+      ]
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0"
+  },
+  "scripts": {
+    "check": "node --check client.js && node --check index.js && node test/smoke.mjs && node test/host-smoke.mjs && node test/core.mjs && node test/registry.mjs && node test/render.mjs"
+  }
+}
