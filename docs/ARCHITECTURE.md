@@ -129,7 +129,7 @@ const sinks = {
 
 `CliPanel` 现在 590 行，由 `useSessionBinding` / `useDraftAndHistory` / `useOverlayHost` / `useHud` / `usePanelActions` 和 `Transcript` / `InputBar` / `HudBar` / `PaneTabs` / `PaneBar` / `SessionPicker` 组合。三模式、命令、键位仍分别走 `MODES[id].project`、`COMMAND_SPECS`、`KEY_SPECS`，没有为拆分复制逻辑。
 
-`npm run check` = 两端语法 + 客户端冒烟（模块加载、`apply` 注册两条快捷键 × 平台、四个插槽、195 个翻译键）+ Host 冒烟（命令、5 条路由、/file 403/413/400、搜索 truncated）+ 纯核心（Node 直接 import，87 条断言）+ 注册表（24 命令 / 10 浮层 / 18 键位 / 3 模式 + 所有权/HUD/缓存/键位归属/输入队列，440 条断言）+ 渲染台（假会话挂载，断言行/卡片/表格/iframe/链接路由/双击 Esc，94 条断言）。真机验证另起隔离的 `dsh` 实例，用浏览器读 DOM。
+`npm run check` = 两端语法 + 客户端冒烟（模块加载、`apply` 注册两条快捷键 × 平台、四个插槽、195 个翻译键）+ Host 冒烟（命令、5 条路由、/file 403/413/400、搜索 truncated）+ 纯核心（Node 直接 import，87 条断言）+ 注册表（24 命令 / 10 浮层 / 18 键位 / 3 模式 + 所有权/HUD/缓存/键位归属/输入队列，440 条断言）+ 渲染台（假会话挂载，断言行/卡片/表格/iframe/链接路由/双击 Esc，134 条断言）。真机验证另起隔离的 `dsh` 实例，用浏览器读 DOM。
 
 ## 已知约束
 
