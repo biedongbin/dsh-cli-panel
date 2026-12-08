@@ -68,11 +68,40 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'asText', 'describeEnd', 'clip', 'previewArguments', 'editSummaryOf', 'rowsOfEntry',
   'buildRows', 'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
   'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
+  'scrollSnapshot', 'resolveInitialScroll',
 ].sort())
-check('countLines is exposed as a normal 16th function', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 16)
+check('countLines is exposed as a normal 18th function', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 18)
 check('client.js has a guarded loader', SRC.includes("if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoader__.load({"))
 check('client.js publishes the core on globalThis', SRC.includes('globalThis.__DSH_CLI_CORE__ = CORE'))
 check('client.js has a CommonJS export', SRC.includes('module.exports = CORE'))
+
+// ------------------------------------------------------------ scroll memory
+equal('scrollSnapshot records a pinned bottom', CORE.scrollSnapshot(600, 1000, 400), {
+  top: 600, height: 1000, client: 400, ratio: 1, pinned: true,
+})
+equal('scrollSnapshot records a middle ratio', CORE.scrollSnapshot(300, 1000, 400), {
+  top: 300, height: 1000, client: 400, ratio: 0.5, pinned: false,
+})
+equal('scrollSnapshot clamps an out-of-range top', CORE.scrollSnapshot(9999, 1000, 400), {
+  top: 600, height: 1000, client: 400, ratio: 1, pinned: true,
+})
+equal('scrollSnapshot treats a non-scrolling transcript as pinned', CORE.scrollSnapshot(0, 300, 400), {
+  top: 0, height: 300, client: 400, ratio: 0, pinned: true,
+})
+equal('resolveInitialScroll defaults a fresh view to the bottom',
+  CORE.resolveInitialScroll({ saved: false, pinned: false, ratio: 0, scrollHeight: 1000, clientHeight: 400 }), 600)
+equal('resolveInitialScroll keeps a saved bottom pinned',
+  CORE.resolveInitialScroll({ saved: true, pinned: true, ratio: 0, scrollHeight: 1000, clientHeight: 400 }), 600)
+equal('resolveInitialScroll restores a half-way save',
+  CORE.resolveInitialScroll({ saved: true, pinned: false, ratio: 0.5, scrollHeight: 1000, clientHeight: 400 }), 300)
+equal('resolveInitialScroll clamps a ratio when the transcript shrank',
+  CORE.resolveInitialScroll({ saved: true, pinned: false, ratio: 0.5, scrollHeight: 500, clientHeight: 400 }), 50)
+equal('resolveInitialScroll clamps an out-of-range ratio',
+  CORE.resolveInitialScroll({ saved: true, pinned: false, ratio: 2, scrollHeight: 1000, clientHeight: 400 }), 600)
+equal('resolveInitialScroll treats a corrupt save as the bottom',
+  CORE.resolveInitialScroll({ saved: true, pinned: false, ratio: 'nope', scrollHeight: 1000, clientHeight: 400 }), 600)
+check('client.js keys the view scroll store per session and pane', SRC.includes('`dsh-cli.scroll.${sessionId}#${paneKey}`'))
+check('client.js restores the view scroll through the pure resolver', SRC.includes('CORE.resolveInitialScroll({'))
 
 // ----------------------------------------------------------------- text core
 equal('asText string', CORE.asText('hello'), 'hello')

@@ -672,6 +672,41 @@ const CORE = (() => {
       return body.split('\n').length
     }
 
+    /**
+     * The scroll position of a transcript in a form that survives a remount:
+     * `pinned` for "at the bottom", `ratio` for anywhere else. The raw
+     * top/height/client triple is kept for the older mode-switch restore.
+     */
+    function scrollSnapshot(scrollTop, scrollHeight, clientHeight) {
+      const height = Math.max(0, Number(scrollHeight) || 0)
+      const client = Math.max(0, Number(clientHeight) || 0)
+      const max = Math.max(0, height - client)
+      const top = Math.max(0, Math.min(max, Number(scrollTop) || 0))
+      return {
+        top,
+        height,
+        client,
+        ratio: max === 0 ? 0 : top / max,
+        pinned: max - top < 32,
+      }
+    }
+
+    /**
+     * Initial scrollTop for a freshly mounted transcript. No save (first
+     * mount) and a saved pinned position both land at the bottom; a saved
+     * ratio is re-applied against the measured height and clamped when the
+     * transcript got shorter. Same pinned/ratio semantics as
+     * `restoredScrollTop` on the mode-switch path.
+     */
+    function resolveInitialScroll({ saved, pinned, ratio, scrollHeight, clientHeight }) {
+      const max = Math.max(0, (Number(scrollHeight) || 0) - (Number(clientHeight) || 0))
+      if (saved !== true) return max
+      if (pinned === true) return max
+      const value = Number(ratio)
+      if (!Number.isFinite(value)) return max
+      return Math.min(max, Math.round(Math.max(0, Math.min(1, value)) * max))
+    }
+
   const api = {
     asText,
     describeEnd,
@@ -689,6 +724,8 @@ const CORE = (() => {
     linkify,
     markdownBlocks,
     countLines,
+    scrollSnapshot,
+    resolveInitialScroll,
   }
   return api
 })()
@@ -5477,6 +5514,87 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         const lastEscapeRef = React.useRef(0)
         const flowRef = React.useRef(null)
+        // --------------------------------------------------------- scroll memory
+        // A view switch unmounts this whole panel, so the scroll position is
+        // stored per (session × pane) and restored after the first layout.
+        const scrollStoreKey = sessionId === null ? null : `dsh-cli.scroll.${sessionId}#${paneKey}`
+        const scrollKeyRef = React.useRef(scrollStoreKey)
+        scrollKeyRef.current = scrollStoreKey
+        const scrollEpochRef = React.useRef({ key: null, saved: null, pending: false })
+        const lastScrollRef = React.useRef(null)
+        const scrollFlushTimer = React.useRef(0)
+
+        /** Saved position for one (session × pane); null on the first visit. */
+        function readSavedScroll(key) {
+          if (key === null) return null
+          try {
+            const value = JSON.parse(localStorage.getItem(key) || 'null')
+            if (!value || typeof value !== 'object') return null
+            return value
+          } catch {
+            return null
+          }
+        }
+
+        /** Capture the live metrics; cheap, also called from the restore loop. */
+        function captureScroll(node) {
+          const key = scrollKeyRef.current
+          if (key === null || !node) return null
+          const snapshot = CORE.scrollSnapshot(node.scrollTop, node.scrollHeight, node.clientHeight)
+          lastScrollRef.current = { key, snapshot }
+          return snapshot
+        }
+
+        /** Flush the last captured position under the key it was captured for. */
+        function flushScroll() {
+          const last = lastScrollRef.current
+          if (last === null) return
+          try { localStorage.setItem(last.key, JSON.stringify(last.snapshot)) } catch { /* optional */ }
+        }
+
+        function scheduleScrollFlush() {
+          if (scrollFlushTimer.current) return
+          scrollFlushTimer.current = setTimeout(() => {
+            scrollFlushTimer.current = 0
+            flushScroll()
+          }, 250)
+        }
+
+        const previousScrollKeyRef = React.useRef(scrollStoreKey)
+
+        React.useEffect(() => {
+          const previous = previousScrollKeyRef.current
+          previousScrollKeyRef.current = scrollStoreKey
+          if (previous !== scrollStoreKey) flushScroll()
+          const saved = readSavedScroll(scrollStoreKey)
+          scrollEpochRef.current = { key: scrollStoreKey, saved, pending: scrollStoreKey !== null }
+          // A saved middle position must keep the "new rows" effect from
+          // yanking the panel to the bottom while the restore is pending.
+          pinned.current = saved === null || saved.pinned === true
+        }, [scrollStoreKey])
+
+        // One native listener owns persistence: the memoized Transcript only
+        // flips `pinned`, and a remount never gets to run that handler again.
+        React.useEffect(() => {
+          const node = flowRef.current
+          if (!node || typeof node.addEventListener !== 'function') return undefined
+          const onScroll = () => {
+            const snapshot = captureScroll(node)
+            if (snapshot === null) return
+            pinned.current = snapshot.pinned
+            scheduleScrollFlush()
+          }
+          node.addEventListener('scroll', onScroll, { passive: true })
+          return () => {
+            node.removeEventListener('scroll', onScroll)
+            if (scrollFlushTimer.current) {
+              clearTimeout(scrollFlushTimer.current)
+              scrollFlushTimer.current = 0
+            }
+            flushScroll()
+          }
+        }, [scrollStoreKey])
+
         const inputRef = React.useRef(null)
         const historyRef = React.useRef(null)
         const [historyNarrow, setHistoryNarrow] = React.useState(false)
@@ -5680,6 +5798,77 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const lastRow = renderRows.length > 0 ? renderRows[renderRows.length - 1] : null
         const rowSignal = `${renderRows.length}:${lastRow && typeof lastRow.text === 'string' ? lastRow.text.length : 0}`
         const scrollBottom = useScrollToBottom(flowRef, rowSignal)
+        // The view path is a fresh mount every switch. Restore once the host
+        // has measured its height and the transcript has stopped growing:
+        // an early write would be reset to 0 by the late layout, and a write
+        // while renderLimit still prepends rows would land mid-transcript.
+        React.useEffect(() => {
+          const epoch = scrollEpochRef.current
+          if (epoch.key !== scrollStoreKey || !epoch.pending) return undefined
+          let cancelled = false
+          let frame = 0
+          let attempts = 0
+          let lastHeight = -1
+          let quiet = 0
+          const deadline = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 2000
+          const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+
+          const apply = () => {
+            frame = 0
+            if (cancelled || !epoch.pending) return
+            const node = flowRef.current
+            if (!node) { schedule(); return }
+            const client = node.clientHeight
+            if (client <= 0) { schedule(); return }
+            const height = node.scrollHeight
+            if (height === lastHeight) quiet += 1
+            else { quiet = 0; lastHeight = height }
+            const top = CORE.resolveInitialScroll({
+              saved: epoch.saved !== null,
+              pinned: epoch.saved !== null && epoch.saved.pinned === true,
+              ratio: epoch.saved === null ? 0 : epoch.saved.ratio,
+              scrollHeight: height,
+              clientHeight: client,
+            })
+            if (Math.abs(node.scrollTop - top) > 1) node.scrollTop = top
+            captureScroll(node)
+            const complete = displayRows.length > 0 && renderRows.length >= displayRows.length
+            if ((complete && quiet >= 2) || now() >= deadline) {
+              epoch.pending = false
+              return
+            }
+            schedule()
+          }
+          const schedule = () => {
+            attempts += 1
+            if (cancelled || attempts > 140) return
+            if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(apply)
+            else frame = setTimeout(apply, 16)
+          }
+          const cancel = () => { epoch.pending = false }
+          apply()
+          // Scrolling while the first layout settles means the user has taken
+          // over; never keep pinning after that.
+          let node = flowRef.current
+          if (node && typeof node.addEventListener === 'function') {
+            node.addEventListener('wheel', cancel, { passive: true })
+            node.addEventListener('touchstart', cancel, { passive: true })
+            node.addEventListener('pointerdown', cancel, { passive: true })
+          }
+          return () => {
+            cancelled = true
+            node = flowRef.current
+            if (node && typeof node.removeEventListener === 'function') {
+              node.removeEventListener('wheel', cancel)
+              node.removeEventListener('touchstart', cancel)
+              node.removeEventListener('pointerdown', cancel)
+            }
+            if (frame) {
+              if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+              else clearTimeout(frame)
+            }
+          }
+        }, [scrollStoreKey, renderRows.length])
         const scrollViewKey = `${mode}|${focus ? '1' : '0'}|${Object.keys(expanded).filter(key => expanded[key]).sort().join(',')}`
         const previousScrollKey = React.useRef(scrollViewKey)
         React.useEffect(() => {
