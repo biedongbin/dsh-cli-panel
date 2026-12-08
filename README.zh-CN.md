@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.0" src="https://img.shields.io/badge/release-v1.0.0-blue?style=flat-square">
+  <img alt="release v1.0.1" src="https://img.shields.io/badge/release-v1.0.1-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="673 条测试断言" src="https://img.shields.io/badge/tests-673%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
@@ -127,7 +127,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **刷新页面没有用。** 客户端插件只在应用启动时读一次，所以改完 `client.js` 必须完全退出应用再开才会生效。如果改代码看起来毫无反应，原因就是这个。
 
-**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.0`。
+**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.1`。
 
 ## 用法
 
@@ -240,7 +240,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 
 | 指标 | 数值 | 出处 |
 | --- | --- | --- |
-| 版本 | 1.0.0（内部迭代 6.15.4） | 本次发布 |
+| 版本 | 1.0.1（内部迭代 6.15.4） | 本次发布 |
 | 测试断言 | **673** —— core 99、registry 440、render 134 | `npm run check`；render 条数见 `test/render.mjs` |
 | Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |

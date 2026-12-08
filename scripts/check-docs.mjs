@@ -3,9 +3,11 @@
  * Keep the numbers quoted in the READMEs honest.
  *
  * Runs the three assertion suites, reads their counts, and compares them with
- * the tests badge, the project-stats table and the `client.js` line count in
- * README.md and README.zh-CN.md. Every mismatch is printed as one line and the
- * process exits 1, so drift turns the CI check red instead of shipping.
+ * the tests badge, the project-stats table, the assertion total quoted in prose
+ * and the `client.js` line count in README.md and README.zh-CN.md. It also
+ * compares the release badge, the release sentence and the `Release` table row
+ * with the version in package.json. Every mismatch is printed as one line and
+ * the process exits 1, so drift turns the CI check red instead of shipping.
  *
  * Zero dependencies. Run from anywhere: `node scripts/check-docs.mjs`.
  */
@@ -50,6 +52,11 @@ function verify(label, documented, actual, documentedText, actualText) {
   if (documented !== actual) fail(`${label}: docs say ${documentedText}, actual ${actualText}`)
 }
 
+function verifyVersion(label, documented, actual) {
+  checks += 1
+  if (documented !== actual) fail(`${label}: docs say v${documented}, package.json says ${actual}`)
+}
+
 const actual = {
   core: runSuite('test/core.mjs', 'core', /core assertions: (\d+) passed/),
   registry: runSuite('test/registry.mjs', 'registry', /registry assertions: (\d+) passed/),
@@ -68,25 +75,68 @@ if (wc.status !== 0 || wcMatch === null) {
 }
 const clientLines = wcMatch === null ? null : number(wcMatch[1])
 
+let version = null
+try {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+  if (typeof pkg.version !== 'string' || pkg.version === '') {
+    fail('package.json: no version string found')
+  } else {
+    version = pkg.version
+  }
+} catch (error) {
+  fail(`package.json: could not read the version (${error.message})`)
+}
+
 const READMES = [
   {
     file: 'README.md',
     badgeAlt: /alt="([\d,]+) test assertions"/,
     table: /\|\s*Test assertions\s*\|\s*\*\*([\d,]+)\*\*\s*—\s*core\s+([\d,]+),\s*registry\s+([\d,]+),\s*render\s+([\d,]+)\s*\|/,
     client: /\|\s*`client.js`\s*\|\s*([\d,]+)\s*lines\s*\|/,
+    releaseBadge: /badge\/release-v(\d+\.\d+\.\d+)/,
+    releaseSentence: /this release stamps `v(\d+\.\d+\.\d+)`/,
+    releaseRow: /\|\s*Release\s*\|\s*(\d+\.\d+\.\d+)\b/,
+    proseTotal: /for ([\d,]+) assertions/,
   },
   {
     file: 'README.zh-CN.md',
     badgeAlt: /alt="([\d,]+) 条测试断言"/,
     table: /\|\s*测试断言\s*\|\s*\*\*([\d,]+)\*\*\s*——\s*core\s+([\d,]+)、\s*registry\s+([\d,]+)、\s*render\s+([\d,]+)\s*\|/,
     client: /\|\s*`client.js`\s*\|\s*([\d,]+)\s*行\s*\|/,
+    releaseBadge: /badge\/release-v(\d+\.\d+\.\d+)/,
+    releaseSentence: /本次发布打的是 `v(\d+\.\d+\.\d+)`/,
+    releaseRow: /\|\s*版本\s*\|\s*(\d+\.\d+\.\d+)\b/,
+    proseTotal: /跑 ([\d,]+) 条断言/,
   },
 ]
 
-if (total !== null && clientLines !== null) {
-  for (const { file, badgeAlt, table, client } of READMES) {
-    const text = readFileSync(join(ROOT, file), 'utf8')
+for (const { file, badgeAlt, table, client, releaseBadge, releaseSentence, releaseRow, proseTotal } of READMES) {
+  const text = readFileSync(join(ROOT, file), 'utf8')
 
+  if (version !== null) {
+    const releaseBadgeMatch = releaseBadge.exec(text)
+    if (releaseBadgeMatch === null) {
+      fail(`${file} release badge: pattern not found`)
+    } else {
+      verifyVersion(`${file} release badge`, releaseBadgeMatch[1], version)
+    }
+
+    const releaseSentenceMatch = releaseSentence.exec(text)
+    if (releaseSentenceMatch === null) {
+      fail(`${file} release sentence: pattern not found`)
+    } else {
+      verifyVersion(`${file} release sentence`, releaseSentenceMatch[1], version)
+    }
+
+    const releaseRowMatch = releaseRow.exec(text)
+    if (releaseRowMatch === null) {
+      fail(`${file} table Release row: pattern not found`)
+    } else {
+      verifyVersion(`${file} table Release row`, releaseRowMatch[1], version)
+    }
+  }
+
+  if (total !== null) {
     const badgeLine = text.split('\n').find(line => line.includes('badge/tests-'))
     if (badgeLine === undefined) {
       fail(`${file} badge: no tests badge found`)
@@ -115,6 +165,15 @@ if (total !== null && clientLines !== null) {
       verify(`${file} table render`, number(stats[4]), actual.render, `render ${stats[4]}`, `is ${actual.render}`)
     }
 
+    const prose = proseTotal.exec(text)
+    if (prose === null) {
+      fail(`${file} prose assertions: pattern not found`)
+    } else {
+      verify(`${file} prose assertions`, number(prose[1]), total, prose[1], `total is ${total}`)
+    }
+  }
+
+  if (clientLines !== null) {
     const lines = client.exec(text)
     if (lines === null) {
       fail(`${file} client.js lines: table row not found`)
