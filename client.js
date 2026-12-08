@@ -2443,7 +2443,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.1'
+    const VERSION = '1.0.2'
 
     // ---------------------------------------------------------------------- css
 

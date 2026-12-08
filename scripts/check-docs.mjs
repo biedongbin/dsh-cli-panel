@@ -5,9 +5,10 @@
  * Runs the three assertion suites, reads their counts, and compares them with
  * the tests badge, the project-stats table, the assertion total quoted in prose
  * and the `client.js` line count in README.md and README.zh-CN.md. It also
- * compares the release badge, the release sentence and the `Release` table row
- * with the version in package.json. Every mismatch is printed as one line and
- * the process exits 1, so drift turns the CI check red instead of shipping.
+ * compares the release badge, the release sentence, the `Release` table row and
+ * the build-version sentence under Verify with the version in package.json.
+ * Every mismatch is printed as one line and the process exits 1, so drift turns
+ * the CI check red instead of shipping.
  *
  * Zero dependencies. Run from anywhere: `node scripts/check-docs.mjs`.
  */
@@ -102,6 +103,9 @@ const READMES = [
     releaseBadge: new RegExp(String.raw`badge/release-v(${VERSION})(?=-[0-9a-z]+\?)`),
     releaseSentence: new RegExp('this release stamps `v(' + VERSION + ')`'),
     releaseRow: new RegExp('\\|\\s*Release\\s*\\|\\s*(' + VERSION + ')\\b'),
+    // The build-version sentence under **Verify**. `[^\n]` keeps the match on
+    // its own line and the gap tolerates a reworded dash or lead-in phrase.
+    verifyLine: new RegExp('build version[^\\n]{0,32}`v(' + VERSION + ')`'),
     proseTotal: /for ([\d,]+) assertions/,
     countsNote: /^Counts .*`npm run check`.*$/m,
   },
@@ -113,12 +117,13 @@ const READMES = [
     releaseBadge: new RegExp(String.raw`badge/release-v(${VERSION})(?=-[0-9a-z]+\?)`),
     releaseSentence: new RegExp('本次发布打的是 `v(' + VERSION + ')`'),
     releaseRow: new RegExp('\\|\\s*版本\\s*\\|\\s*(' + VERSION + ')\\b'),
+    verifyLine: new RegExp('构建版本[^\\n]{0,32}`v(' + VERSION + ')`'),
     proseTotal: /跑 ([\d,]+) 条断言/,
     countsNote: /^.*读数.*`npm run check`.*$/m,
   },
 ]
 
-for (const { file, badgeAlt, table, client, releaseBadge, releaseSentence, releaseRow, proseTotal, countsNote } of READMES) {
+for (const { file, badgeAlt, table, client, releaseBadge, releaseSentence, releaseRow, verifyLine, proseTotal, countsNote } of READMES) {
   const text = readFileSync(join(ROOT, file), 'utf8')
 
   if (version !== null) {
@@ -141,6 +146,13 @@ for (const { file, badgeAlt, table, client, releaseBadge, releaseSentence, relea
       fail(`${file} table Release row: pattern not found`)
     } else {
       verifyVersion(`${file} table Release row`, releaseRowMatch[1], version)
+    }
+
+    const verifyLineMatch = verifyLine.exec(text)
+    if (verifyLineMatch === null) {
+      fail(`${file} Verify line: pattern not found`)
+    } else {
+      verifyVersion(`${file} Verify line`, verifyLineMatch[1], version)
     }
   }
 
