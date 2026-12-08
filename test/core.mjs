@@ -10,6 +10,7 @@ await import('../client.js')
 const CORE = globalThis.__DSH_CLI_CORE__
 const REGISTRY = globalThis.__DSH_CLI_REGISTRY__
 const SRC = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+const SEARCH_SRC = fs.readFileSync(new URL('../search.js', import.meta.url), 'utf8')
 
 if (!CORE) throw new Error('client.js did not expose __DSH_CLI_CORE__ when imported by Node')
 
@@ -72,6 +73,10 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'scrollSnapshot', 'resolveInitialScroll',
 ].sort())
 check('countLines is exposed as a normal 18th function', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 18)
+check('the new pure helpers live on the registry beside createPasteStash',
+  typeof REGISTRY.stripSystemReminders === 'function'
+  && typeof REGISTRY.followBottom === 'function'
+  && typeof REGISTRY.pruneScrollStore === 'function')
 check('client.js has a guarded loader', SRC.includes("if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoader__.load({"))
 check('client.js publishes the core on globalThis', SRC.includes('globalThis.__DSH_CLI_CORE__ = CORE'))
 check('client.js has a CommonJS export', SRC.includes('module.exports = CORE'))
@@ -352,5 +357,165 @@ check('the owning stash keeps its paste', stashA.size() === 1)
 equal('pruning the owning draft keeps a referenced paste', stashA.prune('x [pasted #7 +900 lines] y'), 1)
 equal('pruning the owning draft drops an unreferenced paste', stashA.prune('nothing here'), 0)
 check('createPasteStash is exported for the panel', typeof REGISTRY.createPasteStash === 'function')
+
+// ------------------------------------------- paste stash session ownership
+// One panel serves every session it is switched to. The 1.0.3 stash was scoped
+// to the panel only, so hydrating session B ran a prune with B's draft text and
+// deleted the payload session A still had in its draft: switching back to A and
+// pressing Enter showed "please paste again". Every payload now carries the
+// session that pasted it and a prune only reaches its own session's entries.
+const sessionStash = REGISTRY.createPasteStash()
+const originalA = `A-original-start\n${'row of pasted text\n'.repeat(400)}A-original-end`
+sessionStash.remember(21, originalA, 'session-a')
+const draftA = 'please read [pasted #21 +401 lines] now'
+equal('pruning session A keeps the paste its draft uses', sessionStash.prune(draftA, 'session-a'), 1)
+
+// A -> B: the input value becomes B's draft and the prune runs against B.
+equal('hydrating session B must not reach session A', sessionStash.prune('typing in session B', 'session-b'), 1)
+check('session A still owns its payload after B hydrated', sessionStash.has(21) && sessionStash.text(21) === originalA)
+
+// B pastes too, then B's own prune drops only B's unreferenced payload.
+sessionStash.remember(22, 'B-original-paste', 'session-b')
+equal('both sessions hold a payload', sessionStash.size(), 2)
+equal('pruning B drops only the unreferenced B payload', sessionStash.prune('typing in session B', 'session-b'), 1)
+check('B payload is gone and A payload survives', !sessionStash.has(22) && sessionStash.has(21))
+
+// A prune that names neither session leaves both payloads untouched.
+sessionStash.remember(23, 'B-second-paste', 'session-b')
+sessionStash.prune(draftA, 'session-c')
+check('a prune for a third session leaves A and B alone', sessionStash.has(21) && sessionStash.has(23))
+
+// B -> A: submitting A expands the token to the exact original text.
+const pasteById = new Map(sessionStash.entries().map(([id, text]) => [String(id), text]))
+const missingPaste = [...REGISTRY.referencedPasteIds(draftA)].filter(id => !pasteById.has(String(id)))
+equal('sending A finds no missing payload', missingPaste, [])
+const expandedPaste = draftA.replace(/\[pasted #([^\s+\]]+) \+\d+ lines?\]/g, (match, id) => pasteById.get(String(id)) || match)
+equal('the prompt sent from A is the original paste', expandedPaste, `please read ${originalA} now`)
+check('entriesOf reports one session only', sessionStash.entriesOf('session-b').length === 1 && sessionStash.entriesOf('session-a').length === 1)
+
+// ------------------------------------------------- linear reminder stripping
+// /<system-reminder>[\s\S]*?<\/system-reminder>/g retried every closer for
+// every opener: 68 KB of unclosed tags took 35.9 ms, 136 KB took 143.9 ms.
+// The replacement scans with indexOf and keeps the regex's exact semantics.
+equal('stripping leaves a reminder-free string alone', REGISTRY.stripSystemReminders('plain text'), 'plain text')
+equal('stripping removes one pair and keeps the prose', REGISTRY.stripSystemReminders('before<system-reminder>x</system-reminder>after'), 'before after')
+equal('stripping removes several pairs', REGISTRY.stripSystemReminders('a<system-reminder>1</system-reminder>b<system-reminder>2</system-reminder>c'), 'a b c')
+equal('stripping keeps an unclosed opener verbatim', REGISTRY.stripSystemReminders('a<system-reminder>never closed'), 'a<system-reminder>never closed')
+equal('stripping resolves nesting on the first closer (same as the regex)',
+  REGISTRY.stripSystemReminders('<system-reminder>a<system-reminder>b</system-reminder>c</system-reminder>'), ' c</system-reminder>')
+equal('stripping handles a multiline body', REGISTRY.stripSystemReminders('x<system-reminder>l1\nl2</system-reminder>y'), 'x y')
+equal('stripping treats an empty string as empty', REGISTRY.stripSystemReminders(''), '')
+equal('stripping rejects non-strings without throwing', REGISTRY.stripSystemReminders(undefined), '')
+check('no call site still uses the backtracking reminder regex', !/\.replace\(\/<system-reminder>/.test(SRC))
+check('search.js strips through the shared pure helper', SEARCH_SRC.includes('stripSystemReminders(textOf(data))'))
+
+// The pathological input is the one from the audit: thousands of unclosed
+// openers. It must stay linear, so a 360 KB prompt may not cost 50 ms.
+const reminderPayload = '<system-reminder>'.repeat(Math.ceil((360 * 1024) / 17))
+check('the ReDoS input is at least 360 KB', reminderPayload.length >= 360 * 1024)
+const stripStarted = performance.now()
+const stripResult = REGISTRY.stripSystemReminders(reminderPayload)
+const stripElapsed = performance.now() - stripStarted
+check('360 KB of unclosed reminder tags strip in under 50 ms', stripElapsed < 50)
+equal('the unclosed payload comes back unchanged', stripResult, reminderPayload)
+console.log(`system-reminder strip: ${(reminderPayload.length / 1024).toFixed(0)} KB in ${stripElapsed.toFixed(2)} ms`)
+
+// The transcript path (rowsOfEntry) uses the same function.
+const reminderRows = CORE.buildRows([
+  { type: 'event', event: { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: 'before<system-reminder>leak</system-reminder>after' }] } } },
+], 600, translate)
+equal('a user row has no reminder span', reminderRows[0].text, '❯ before after')
+
+// ------------------------------------------------------- scroll follow
+// The first frame of the CLI view had no height: the content fitted the
+// container, so `scrollHeight == clientHeight` and the auto-scroll effect found
+// no scroller and returned. Nothing retried until the next row arrived.
+const followNode = { scrollTop: 0, scrollHeight: 900, clientHeight: 900, parentElement: null }
+equal('a container that does not scroll yet is left alone', REGISTRY.followBottom(followNode, true), false)
+equal('the first frame did not move the position', followNode.scrollTop, 0)
+// One commit later the measured height lands: same node, now scrollable.
+followNode.scrollHeight = 1900
+followNode.clientHeight = 400
+equal('the follow pins as soon as the height arrives', REGISTRY.followBottom(followNode, true), true)
+equal('the pinned node sits at the bottom', followNode.scrollTop, 1500)
+// renderLimit grows 80 -> 200 -> ... with the row count unchanged: the content
+// gets taller and the pinned node has to follow again.
+followNode.scrollHeight = 2600
+equal('content growth re-pins a pinned node', REGISTRY.followBottom(followNode, true), true)
+equal('the new bottom is exact', followNode.scrollTop, 2200)
+equal('a pinned node already at the bottom is a no-op', REGISTRY.followBottom(followNode, true), false)
+// A reader who scrolled up owns the position.
+equal('an unpinned transcript is never moved', REGISTRY.followBottom(followNode, false), false)
+equal('the reader keeps the middle position', followNode.scrollTop, 2200)
+
+const followWrap = { scrollHeight: 2000, clientHeight: 500, parentElement: null }
+const followFlow = { scrollHeight: 2000, clientHeight: 2000, parentElement: followWrap }
+check('scrollerOf finds the column that really scrolls', REGISTRY.scrollerOf(followFlow) === followWrap)
+const selfScrollFlow = { scrollHeight: 2000, clientHeight: 400, parentElement: followWrap }
+check('scrollerOf prefers the flow when it scrolls itself', REGISTRY.scrollerOf(selfScrollFlow) === selfScrollFlow)
+check('scrollerOf is null before any layout', REGISTRY.scrollerOf({ scrollHeight: 0, clientHeight: 0, parentElement: null }) === null)
+
+check('the panel follows the bottom through the pure helper', SRC.includes('return followBottom(scrollerOf(flow), pinned.current === true)'))
+check('the follow runs per commit instead of on rows.length only', SRC.includes('usePinnedFollow(flowRef, pinned)') && !SRC.includes('}, [rows.length, sessionId, mode, overlay])'))
+check('the follow observes the flow and its column', /new ResizeObserver\(\(\) => \{ followRef\.current\(\) \}\)/.test(SRC))
+check('the CLI view measures in a layout effect', /const layoutEffect = typeof React\.useLayoutEffect === 'function'/.test(SRC))
+check('the CLI view observes its host column', /function CliView[\s\S]{0,2200}?new ResizeObserver\(measure\)/.test(SRC))
+
+// ---------------------------------------------------- listener rebinding
+// Opening and closing /resume unmounts .dsh-cli-flow and mounts a new node. A
+// one-shot "attached" flag stayed true, so the scroll handler was never bound
+// to the replacement and the position was never persisted again.
+const nodeA = { name: 'A', handler: null }
+const nodeB = { name: 'B', handler: null }
+const boundNames = []
+const binder = REGISTRY.createNodeBinder(node => {
+  node.handler = () => boundNames.push(node.name)
+  return () => { node.handler = null }
+})
+check('the binder attaches to the first node', binder.sync(nodeA) === true && typeof nodeA.handler === 'function')
+check('the binder is a no-op for the same node', binder.sync(nodeA) === false)
+check('the binder rebinds when the node is replaced', binder.sync(nodeB) === true)
+check('the replaced node was detached', nodeA.handler === null)
+check('the new node carries the handler', typeof nodeB.handler === 'function')
+nodeB.handler()
+equal('a scroll on the new node reaches the handler', boundNames, ['B'])
+binder.sync(null)
+check('a null node detaches without throwing', nodeB.handler === null && binder.node() === null)
+check('the panel rebinds its persistence listener by node identity', SRC.includes('scrollBinderRef.current = createNodeBinder('))
+check('the scroll-to-bottom hook rebinds its chain', /createNodeBinder\(bindChain\)/.test(SRC))
+check('toBottom re-enables following', /const toBottom = \(\) => \{[\s\S]{0,600}?pinned\.current = true/.test(SRC))
+
+// ------------------------------------------------------ scroll store trimming
+// `dsh-cli.scroll.<session>#<pane>` keys only ever grew: one per view ever
+// opened, kept after the session was deleted, until the 5 MB quota started
+// rejecting every later write.
+const scrollKey = (session, pane) => `dsh-cli.scroll.${session}#${pane}`
+equal('scrollKeySession reads the session out of a key', REGISTRY.pruneScrollStore([{ key: scrollKey('s1', 'view'), at: 1 }], { keep: 50 }).length, 1)
+const underLimit = [{ key: scrollKey('s1', 'view'), at: 1 }, { key: scrollKey('s2', 'view'), at: 2 }]
+equal('a store under the limit is untouched', REGISTRY.pruneScrollStore(underLimit, { keep: 50 }), underLimit)
+const overLimit = []
+for (let index = 1; index <= 60; index += 1) overLimit.push({ key: scrollKey(`s${index}`, 'view'), at: index })
+const trimmedTo = REGISTRY.pruneScrollStore(overLimit, { keep: 50 })
+equal('a store over the limit keeps exactly 50 keys', trimmedTo.length, 50)
+equal('the 50 newest survive in their original order', trimmedTo[0].key, scrollKey('s11', 'view'))
+equal('the oldest key is gone', trimmedTo[49].key, scrollKey('s60', 'view'))
+const withOrphans = [
+  { key: scrollKey('s1', 'view'), at: 10 },
+  { key: scrollKey('gone', 'view'), at: 99 },
+  { key: scrollKey('s2', 'view'), at: 20 },
+]
+equal('orphan keys are dropped even when they are the newest', REGISTRY.pruneScrollStore(withOrphans, { keep: 50, live: ['s1', 's2'] }).map(entry => entry.key), [scrollKey('s1', 'view'), scrollKey('s2', 'view')])
+const tied = [
+  { key: scrollKey('first', 'view'), at: 5 },
+  { key: scrollKey('second', 'view'), at: 5 },
+  { key: scrollKey('third', 'view'), at: 5 },
+]
+equal('equal timestamps keep the insertion order', REGISTRY.pruneScrollStore(tied, { keep: 2 }).map(entry => entry.key), [scrollKey('second', 'view'), scrollKey('third', 'view')])
+const tiedTwice = REGISTRY.pruneScrollStore(tied, { keep: 2 })
+equal('a second prune over the same store is stable', REGISTRY.pruneScrollStore(tiedTwice, { keep: 2 }).map(entry => entry.key), tiedTwice.map(entry => entry.key))
+equal('keep: 0 drops everything', REGISTRY.pruneScrollStore(tied, { keep: 0 }), [])
+equal('an unstamped key is as recent as now', REGISTRY.pruneScrollStore([{ key: scrollKey('legacy', 'view') }, { key: scrollKey('new', 'view'), at: 100 }], { keep: 1, now: 200 }).map(entry => entry.key), [scrollKey('legacy', 'view')])
+check('the panel prunes the store on start-up', SRC.includes('pruneScrollStore(entries, { keep: 50, now: Date.now(), live: ids })'))
+check('a flush stamps the last-use time', SRC.includes('JSON.stringify({ ...last.snapshot, at: Date.now() })'))
 
 console.log(`core assertions: ${passed} passed`)

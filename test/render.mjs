@@ -1053,6 +1053,50 @@ await tick(30)
 const promptB = panelB.getPrompts()
 expect('P0-4: pane B must still send its own paste', promptB.length === 1 && promptB[0].text === `${PASTE_TEXT_B} tail`)
 
+// 1.0.4 #1: one panel, two sessions. The paste stash used to be scoped to the
+// panel, so hydrating session B pruned it with B's draft text and deleted the
+// payload session A still had in its draft: A then refused to send with
+// panel.pasteLost. The stash is session-scoped now.
+const pasteRoundTrip = build('log', {
+  panes: [{ key: 'main', tabs: ['s1'], active: 's1' }],
+  tabs: ['s1', 's2'],
+  remoteHits: [
+    { sessionId: 's2', cwd: '/tmp/demo', text: 'HIT-TO-S2', at: Date.now() - 1000 },
+    { sessionId: 's1', cwd: '/tmp/demo', text: 'HIT-BACK-TO-S1', at: Date.now() - 2000 },
+  ],
+})
+const PASTE_ROUND_TRIP = `SESSION-A-${'z'.repeat(900)}-END`
+textareaOf(pasteRoundTrip).props.onPaste({
+  clipboardData: { getData: () => PASTE_ROUND_TRIP, files: [] },
+  currentTarget: { selectionStart: 0, selectionEnd: 0, setSelectionRange() {} },
+  preventDefault() {},
+})
+pasteRoundTrip.rerender()
+const tokenRoundTrip = String((textareaOf(pasteRoundTrip) || {}).props?.value || '')
+expect('1.0.4 #1: a long paste must tokenize in session A', /^\[pasted #\d+ \+1 lines\]$/.test(tokenRoundTrip))
+openHistory(pasteRoundTrip)
+await tick(260)
+pasteRoundTrip.rerender()
+expect('1.0.4 #1: the history overlay must offer session B', clickHistoryHit(pasteRoundTrip, 'HIT-TO-S2'))
+pasteRoundTrip.rerender()
+pasteRoundTrip.rerender()
+// Session B hydrates its own (empty) draft: its prune must not touch A.
+typeOnly(pasteRoundTrip, 'B-UNSENT-TYPING')
+openHistory(pasteRoundTrip)
+await tick(260)
+pasteRoundTrip.rerender()
+expect('1.0.4 #1: the history overlay must offer the way back to A', clickHistoryHit(pasteRoundTrip, 'HIT-BACK-TO-S1'))
+pasteRoundTrip.rerender()
+pasteRoundTrip.rerender()
+expect('1.0.4 #1: session A keeps its paste token after the round trip', (textareaOf(pasteRoundTrip) || {}).props?.value === tokenRoundTrip)
+pressEnter(pasteRoundTrip)
+await tick(30)
+pasteRoundTrip.rerender()
+const roundTripPrompts = pasteRoundTrip.getPrompts()
+expect('1.0.4 #1: sending A expands the original paste after visiting B',
+  roundTripPrompts.length === 1 && roundTripPrompts[0].text === PASTE_ROUND_TRIP)
+expect('1.0.4 #1: the round trip never reports panel.pasteLost', !pasteRoundTrip.getHtml().includes('panel.pasteLost'))
+
 // P0 #5: a dropped image lacked `id`, so the token-driven filter removed it on
 // the next render. The chip must appear, survive, and reach the prompt.
 const dropRun = build('log', { panes: [{ key: 'main', tabs: ['s1'], active: 's1' }] })

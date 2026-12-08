@@ -1,3 +1,52 @@
+## 1.0.4 · ReDoS、滚动与粘贴隔离（2026-12-08）
+
+独立审计（`agy`）在 1.0.3 之后确认的 5 条仍未修的问题，逐条修复，每条都有可在 `npm run check` 里跑到的断言；第 2 条另附隔离实例的 Playwright 实测读数。
+
+### 1. 长文本 payload 丢失：粘贴暂存按会话隔离
+
+- 现象：同一窗格在会话 A 粘贴 >800 字长文本，切到会话 B，再切回 A，发送时提示 `panel.pasteLost`，原文丢失。
+- 根因：`createPasteStash()` 每个**面板**一份（1.0.3 只隔离到窗格），但一个面板会服务它被切换到的所有会话；`InputBar` 在 value 变化时无条件 `pasteStash.prune(value)`，B 水合草稿时用 B 的文本 prune，删掉了 A 仍在引用的条目。
+- 修法：条目带 owner（粘贴时的 `sessionId`）：`remember(id, text, owner)` / `prune(text, owner)` 只处理本会话的条目；`entries()` 仍返回全部（提交按 id 展开不受影响）；拖入文本、选择器里的拖入同样带上当前会话。
+- 验收：`test/core.mjs` 的会话序列断言（A 粘贴 → B 水合 prune → B 自己的粘贴 → 第三个会话的 prune 不动 A/B → 回到 A：无缺失条目、展开结果等于原文、`entriesOf` 各归各）；`test/render.mjs` 的面板级断言（同一面板 A 粘贴 900+ 字 → 历史浮层切到 B → 在 B 输入 → 切回 A → 发送得到原文、无 `panel.pasteLost`）。把 `remember`/`prune` 临时改回 1.0.3 的写法，render 这两条会红。
+
+### 2. `CliView` 首帧无高度约束 + `renderLimit` 不触发滚底
+
+- 现象：进入 CLI 视图时 transcript 停在顶部（改前实测 `scrollTop 0 / scrollHeight 1288 / clientHeight 755`，2.5s 后仍是 0）；长会话从 80 行分批扩到 600 行的过程中也不跟到底。
+- 根因：`CliView` 用 `useState(null)` + `useEffect` 测量，首帧 `style` 为空 → 容器跟随内容 → `scrollHeight == clientHeight` → 自动滚底找不到可滚节点直接 return，之后既没有补滚也没有 ResizeObserver；自动滚底的 effect 只依赖 `[rows.length, sessionId, mode, overlay]`，而 `renderLimit` 的分批不改变行数，effect 不重跑。
+- 修法：`CliView` 改用 `useLayoutEffect`（绘制前定高），并对宿主与父列挂 `ResizeObserver`、保留 window resize 与一帧后补测；新增 `usePinnedFollow`：每次 commit 调 `followBottom(scrollerOf(...))`，并对 flow 与父列挂 ResizeObserver；`pinned` 为假时绝不碰位置。
+- 保留：1.0.2 的 `CORE.scrollSnapshot` / `CORE.resolveInitialScroll` / `dsh-cli.scroll.*` 存档与恢复循环不变；恢复循环现在同步维护 `pinned`，避免下一帧被 follow 抢回去。
+- 验收：`test/core.mjs` 的跟随断言（首帧无高度不动、高度到位后贴底、内容增长再贴、已在底部是 no-op、未 pinned 不动、`scrollerOf` 三态、面板确实调用共享的 `followBottom`）；真机读数见下。
+
+### 3. ReDoS：`system-reminder` 剥离正则 O(N²)
+
+- 现象：未闭合的重复 `<system-reminder>` 输入下剥离耗时平方增长（审计实测 68 KB → 35.9 ms、136 KB → 143.9 ms，4 倍精确增长）。
+- 根因：`/<system-reminder>[\s\S]*?<\/system-reminder>/g` 对每个开标签都重扫到结尾找闭标签。
+- 修法：纯函数 `stripSystemReminders`（与 `stripAnsi` 同层，经 `REGISTRY` 导出；`CORE` 的公开面仍是 18 个函数，`test/registry.mjs` 的计数断言不动）改用 `indexOf` 线性扫描，语义与旧正则逐条对齐（配对区间替换为一个空格；未闭合开标签原样保留；嵌套按第一个闭标签结算）；三处调用点（`rowsOfEntry`、`openRewind`、`search.js`）全部改用它。`search.js` 通过 `client.js` 发布在 `globalThis` 上的 CORE 复用同一实现，不再保留第二份正则。
+- 验收：`test/core.mjs` 8 条正确性断言（无标签 / 单个标签对 / 多个标签对 / 未闭合开标签 / 嵌套 / 多行 / 空串 / 非字符串）+ 360 KB 未闭合输入实测耗时断言 `< 50 ms`（实测 0.05 ms）+ 两条源码断言（调用点不再出现旧正则、`search.js` 走共享实现）。
+
+### 4. `/resume` 重建滚动容器后监听永久失联
+
+- 现象：打开再关闭 `/resume` 会卸载并重建 `.dsh-cli-flow`；之后滚动事件不再被记录，滚动位置不再存档，滚底按钮状态冻结。
+- 根因：`useScrollToBottom` 的 `attachedRef` 只在挂载时置真；节点换了仍为真 → `attach()` 直接 return，监听留在已卸载的旧节点。面板侧的持久化监听只按 storage key 绑定，同样不重绑。
+- 修法：新增 `createNodeBinder(bind)`，比较节点**引用**：变了先解绑旧节点再绑新节点，同一节点不重复绑；滚底按钮的祖先链与面板持久化两处监听都改用它；`toBottom()` 同步把 `pinned.current = true`（再次点击"回到底部"是明确的"重新跟随"）。
+- 验收：`test/core.mjs` 的绑定器断言：绑 A → 同一节点不重绑 → 换 B 时 A 的 handler 被清空、B 拿到新 handler → 在 B 上触发事件能到 handler → 置 null 安全；另有源码断言（两处都走 `createNodeBinder`、`toBottom` 置 `pinned`）。
+
+### 5. `dsh-cli.scroll.*` 没有淘汰上限
+
+- 现象：滚动存档键按 `会话#窗格` 无限增长，长期会打满 5 MB 配额并让后续所有写入静默失败（连草稿都存不进去）。
+- 根因：1.0.2 引入的存档只写不删；会话删掉后键仍在。
+- 修法：新增纯函数 `pruneScrollStore(entries, { keep, now, live })`（经 `REGISTRY` 导出）：先按 `live` 清孤儿键，再按最近使用时间保留最近 `keep`（默认 50）条；时间相同按插入序稳定；无时间戳的旧键按 `now` 计。写存档时给快照加 `at`；面板在会话列表就绪时扫一遍 `dsh-cli.scroll.*` 并删除被淘汰的键。
+- 验收：`test/core.mjs` 8 条（不超上限不动、超限淘汰最旧、保留最近 50 条且原序、孤儿键即使最新也被清、同时间戳稳定、再跑一次结果不变、`keep: 0`、缺时间戳按 `now`）+ 两条接线断言（面板启动扫描、flush 写 `at`）。
+
+### 读数
+
+- `npm run check` → core **183** / registry **440** / render **166**，合计 **789** 条断言；`client.js` **7,705** 行。
+- `node scripts/check-docs.mjs` → `docs numbers: ok (30 checks)`。
+- 隔离实例（`scripts/audit.sh 52050`，headless Chromium + Playwright，未触碰桌面实例）：
+  - CLI 视图首帧：`scrollTop 533 / scrollHeight 1288 / clientHeight 755`（= max，贴底）；同一会话用 1.0.3 代码复测为 `0 / 1288 / 755`，2.5 s 后仍是 0。
+  - 长会话（103 行）打开过程：456 个可滚样本全部 `scrollTop == max`，偏差 > 32 px 的样本 0 个；内容从 4,102 px 长到 8,239 px，`scrollTop` 从 3,320 跟到 7,457。
+  - 中段：滚到 `3,768 / 8,318 / 782`（max 7,536）后发新消息，落点 `4,045 / 8,397 / 782`（max 7,615），显示 "new messages" 提示，既没回顶也没被拉到底。
+
 ## 1.0.3 · 五条 P0 修复（2026-12-08）
 
 独立审计（`agy`）确认 5 条用户能直接感到的 P0，逐条修复，每条都有可执行的回归断言。

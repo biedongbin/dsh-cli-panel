@@ -160,8 +160,7 @@ const CORE = (() => {
           }
           const raw = blocks !== null ? asText(blocks.filter(block => !block || block.type !== 'image')) : asText(data.content ?? data.message ?? data)
           if (/^\s*\[SCHEDULE REMINDER BATCH\]/.test(String(raw)) || String(raw).includes('This is a scheduled message from the user')) return []
-          const text = String(raw)
-            .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
+          const text = stripSystemReminders(String(raw))
             .replace(/Time sampled while preparing turn[^\n]*/g, ' ')
             .replace(/Browser time zone for this request:[^\n]*/g, ' ')
             .replace(/Elapsed since the preceding[^\n]*/g, ' ')
@@ -729,6 +728,123 @@ const CORE = (() => {
   }
   return api
 })()
+
+// ------------------------------------------------------- pure scroll / text
+// These three are shared by the pure core above and the Host half below, so
+// they live at file scope: `rowsOfEntry` calls the stripper (function
+// declarations are hoisted), the transcript calls the follow, and the panel
+// prunes its scroll store. REGISTRY exports them, which is also how
+// `search.js` reaches the one reminder stripper instead of carrying a copy.
+// CORE itself keeps its published surface unchanged.
+
+/**
+ * Remove `<system-reminder>…</system-reminder>` spans in one linear pass.
+ *
+ * The regex this replaces (`/<system-reminder>[\s\S]*?<\/system-reminder>/g`)
+ * retried every closer for every opener, so a prompt carrying thousands of
+ * unclosed reminder tags went quadratic: 68 KB took 35.9 ms and 136 KB took
+ * 143.9 ms. `indexOf` + `slice` never re-read a character, so the same 360 KB
+ * costs well under a millisecond.
+ *
+ * Semantics match the regex exactly: a pair is replaced by a single space, an
+ * unclosed opener and everything after it is left untouched, and nesting
+ * resolves against the first closer.
+ * @param text - anything; non-strings come back as `''`.
+ * @returns the input without complete reminder spans.
+ */
+function stripSystemReminders(text) {
+  const openTag = '<system-reminder>'
+  const closeTag = '</system-reminder>'
+  if (typeof text !== 'string' || text === '') return ''
+  let open = text.indexOf(openTag)
+  if (open < 0) return text
+  const out = []
+  let cursor = 0
+  while (open >= 0) {
+    const close = text.indexOf(closeTag, open + openTag.length)
+    // An unclosed opener is malformed input, not a pair: keep it verbatim
+    // instead of swallowing the rest of somebody's message.
+    if (close < 0) break
+    out.push(text.slice(cursor, open), ' ')
+    cursor = close + closeTag.length
+    open = text.indexOf(openTag, cursor)
+  }
+  if (out.length === 0) return text
+  out.push(text.slice(cursor))
+  return out.join('')
+}
+
+/**
+ * Keep a pinned transcript glued to the bottom. Returns true when it moved.
+ *
+ * `pinned !== true` means the reader owns the position: nothing here may touch
+ * it. A container that does not scroll yet (the CLI view before its height is
+ * measured) is left alone instead of being pinned to a max of 0.
+ */
+function followBottom(node, pinned) {
+  if (!node || pinned !== true) return false
+  const max = Math.max(0, (Number(node.scrollHeight) || 0) - (Number(node.clientHeight) || 0))
+  if (max <= 0) return false
+  const top = Number(node.scrollTop) || 0
+  if (Math.abs(top - max) < 1) return false
+  node.scrollTop = max
+  return true
+}
+
+const SCROLL_KEY_PREFIX = 'dsh-cli.scroll.'
+
+/** The session id inside one `dsh-cli.scroll.<session>#<pane>` key. */
+function scrollKeySession(key) {
+  const body = String(key || '')
+  if (!body.startsWith(SCROLL_KEY_PREFIX)) return ''
+  const rest = body.slice(SCROLL_KEY_PREFIX.length)
+  const hash = rest.lastIndexOf('#')
+  return hash < 0 ? rest : rest.slice(0, hash)
+}
+
+/**
+ * Trim the per-(session × pane) scroll store.
+ *
+ * Every unmounted transcript left a `dsh-cli.scroll.<session>#<pane>` key
+ * behind and nothing ever deleted one, so a long-lived profile slowly filled
+ * the 5 MB localStorage quota and every later write failed silently.
+ *
+ * Entries are `{ key, at }` (`at` = last use, ms). The newest `keep` survive;
+ * a supplied `live` collection drops orphans (sessions that no longer exist)
+ * first. A key without a usable stamp counts as used `now`, so keys written
+ * before 1.0.4 started stamping are not the first to be evicted. Sorting is
+ * stable: equal timestamps keep their insertion order, so two runs over the
+ * same store always keep the same keys.
+ * @returns the kept entries, in their original order.
+ */
+function pruneScrollStore(entries, options) {
+  const list = Array.isArray(entries) ? entries : []
+  const settings = options || {}
+  const keep = Number.isFinite(Number(settings.keep)) && Number(settings.keep) >= 0
+    ? Math.floor(Number(settings.keep))
+    : 50
+  const now = Number.isFinite(Number(settings.now)) ? Number(settings.now) : 0
+  const live = settings.live === undefined || settings.live === null
+    ? null
+    : new Set(Array.from(settings.live, value => String(value)))
+  const rows = []
+  for (let index = 0; index < list.length; index += 1) {
+    const entry = list[index]
+    if (!entry || typeof entry.key !== 'string' || entry.key === '') continue
+    const at = Number(entry.at)
+    rows.push({
+      entry,
+      index,
+      at: Number.isFinite(at) ? at : now,
+      orphan: live !== null && !live.has(scrollKeySession(entry.key)),
+    })
+  }
+  const survivors = rows.filter(row => !row.orphan)
+  // Oldest first: the first rows are the ones a full store has to lose.
+  const byAge = survivors.slice().sort((left, right) => (left.at - right.at) || (left.index - right.index))
+  const drop = new Set(byAge.slice(0, Math.max(0, survivors.length - keep)))
+  return survivors.filter(row => !drop.has(row)).map(row => row.entry)
+}
 
 // ------------------------------------------------------------- registries
 // The four tables are plain data plus functions that take an explicit context.
@@ -1845,26 +1961,44 @@ function referencedImages(pastes, text) {
  * reference, and a prune must never reach into another pane's payload. A
  * module-level array was shared by every pane, so typing in pane B deleted the
  * paste pane A still had in its draft.
+ *
+ * Entries also carry the session that pasted them. One panel serves every
+ * session it is switched to, and the input value of session B prunes with B's
+ * own draft text: without the owner tag, opening B deleted A's payload and
+ * sending A afterwards asked the user to paste it again.
  */
 function createPasteStash() {
   const texts = new Map()
+  const ownerOf = value => (value === undefined || value === null || value === '' ? null : String(value))
   return {
-    remember(id, text) {
+    remember(id, text, owner) {
       if (id === undefined || id === null) return ''
       const key = String(id)
-      if (typeof text === 'string') texts.set(key, text)
+      if (typeof text === 'string') texts.set(key, { text, owner: ownerOf(owner) })
       return key
     },
-    text(id) { return texts.get(String(id)) },
+    text(id) { const entry = texts.get(String(id)); return entry === undefined ? undefined : entry.text },
     has(id) { return texts.has(String(id)) },
     size() { return texts.size },
     ids() { return [...texts.keys()] },
-    entries() { return [...texts.entries()] },
-    /** Remove only the entries this stash owns that the given draft still uses. */
-    prune(text) {
+    /** Every payload, whoever pasted it: submission expands by id, not by owner. */
+    entries() { return [...texts.entries()].map(([id, entry]) => [id, entry.text]) },
+    /** The payloads one session still owns (diagnostics and tests). */
+    entriesOf(owner) {
+      const key = ownerOf(owner)
+      return [...texts.entries()].filter(([, entry]) => entry.owner === key).map(([id, entry]) => [id, entry.text])
+    },
+    /**
+     * Remove the entries `owner` pasted that the given draft no longer uses.
+     * Another session's payloads are untouchable: that is the whole point of
+     * the owner tag.
+     */
+    prune(text, owner) {
       const keep = referencedPasteIds(text)
-      for (const key of [...texts.keys()]) {
-        if (!keep.has(key)) texts.delete(key)
+      const key = ownerOf(owner)
+      for (const [id, entry] of [...texts.entries()]) {
+        if (entry.owner !== key) continue
+        if (!keep.has(id)) texts.delete(id)
       }
       return texts.size
     },
@@ -1894,6 +2028,52 @@ function shouldShowScrollButton(node) {
   const height = Number(node.scrollHeight)
   if (!Number.isFinite(top) || !Number.isFinite(client) || !Number.isFinite(height)) return false
   return top + client < height - 24
+}
+
+/**
+ * The node that actually scrolls for a transcript: the flow itself, or the
+ * column around it when the panel is the in-column View. Null before the first
+ * layout has given the container a height.
+ */
+function scrollerOf(flow) {
+  let node = flow
+  while (node) {
+    if ((Number(node.scrollHeight) || 0) > (Number(node.clientHeight) || 0) + 4) return node
+    node = node.parentElement
+  }
+  return null
+}
+
+/**
+ * Rebind a listener whenever the DOM node changes identity.
+ *
+ * A boolean "attached" flag was set once on mount. Opening and closing
+ * `/resume` unmounts `.dsh-cli-flow` and mounts a fresh node, but the flag
+ * stayed true, so `attach()` returned early and the scroll listener stayed on
+ * the detached node forever: the position was never captured again and the
+ * scroll-to-bottom button froze.
+ *
+ * `bind(node)` returns the detach function for that node. `sync(next)` returns
+ * true only when it actually rebound.
+ */
+function createNodeBinder(bind) {
+  let node = null
+  let detach = null
+  return {
+    sync(next) {
+      if (next === node) return false
+      if (typeof detach === 'function') detach()
+      node = next === undefined ? null : next
+      detach = node && typeof bind === 'function' ? bind(node) : null
+      return true
+    },
+    node() { return node },
+    detach() {
+      if (typeof detach === 'function') detach()
+      detach = null
+      node = null
+    },
+  }
 }
 
 /**
@@ -2436,6 +2616,11 @@ const REGISTRY = {
   ownsWindow,
   isVisibleEditable,
   shouldShowScrollButton,
+  scrollerOf,
+  createNodeBinder,
+  stripSystemReminders,
+  followBottom,
+  pruneScrollStore,
   activityText,
   restoredScrollTop,
   referencedImageIds,
@@ -2471,7 +2656,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.3'
+    const VERSION = '1.0.4'
 
     // ---------------------------------------------------------------------- css
 
@@ -3110,7 +3295,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           file.text().then(text => {
             if (!sink.isAlive()) return
             const id = nextPasteId()
-            sink.pasteStash.remember(id, text)
+            // The token lands in the session that is on screen right now; tag
+            // the payload with it so another session's prune cannot delete it.
+            sink.pasteStash.remember(id, text, sink.sessionId === undefined ? null : sink.sessionId)
             const lines = CORE.countLines(text)
             sink.setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[pasted #${id} +${lines} lines]`)
           }).catch(() => {})
@@ -3319,8 +3506,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
     }
 
-    /** Per-panel scroll-to-bottom control; rAF-throttled so a wheel burst is one render. */
-    function useScrollToBottom(flowRef, rowSignal) {
+    /**
+     * Per-panel scroll-to-bottom control; rAF-throttled so a wheel burst is one
+     * render. The listeners follow the flow node by identity: the /resume
+     * picker unmounts it and mounts a new one, and a one-shot "attached" flag
+     * left them on the detached node (see `createNodeBinder`).
+     */
+    function useScrollToBottom(flowRef, rowSignal, pinned) {
       const [state, setState] = React.useState({ show: false, newCount: 0 })
       const rafRef = React.useRef(0)
       const awayRef = React.useRef(false)
@@ -3329,18 +3521,29 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const measureRef = React.useRef(null)
       const scheduleRef = React.useRef(null)
       const lastMetricsRef = React.useRef({ top: 0, height: 0, client: 0, pinned: true })
-      const attachedRef = React.useRef(false)
-      const nodesRef = React.useRef(null)
+      const binderRef = React.useRef(null)
+      const bindChain = node => {
+        const nodes = new Set()
+        let current = node
+        for (let depth = 0; depth < 4 && current; depth += 1) {
+          nodes.add(current)
+          current = current.parentElement
+        }
+        for (const target of nodes) {
+          if (target && typeof target.addEventListener === 'function') target.addEventListener('scroll', scheduleRef.current, { passive: true })
+        }
+        return () => {
+          for (const target of nodes) {
+            if (target && typeof target.removeEventListener === 'function') target.removeEventListener('scroll', scheduleRef.current)
+          }
+        }
+      }
+      if (binderRef.current === null) binderRef.current = createNodeBinder(bindChain)
 
       const measure = () => {
         const flow = flowRef.current
         if (!flow) return
-        let node = flow
-        while (node) {
-          if (Number(node.scrollHeight) > Number(node.clientHeight) + 1) break
-          node = node.parentElement
-        }
-        if (!node) node = flow
+        const node = scrollerOf(flow) || flow
         scrollerRef.current = node
         const show = shouldShowScrollButton(node)
         lastMetricsRef.current = { top: Number(node.scrollTop) || 0, height: Number(node.scrollHeight) || 0, client: Number(node.clientHeight) || 0, pinned: !show }
@@ -3361,57 +3564,35 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       scheduleRef.current = schedule
 
       const attach = () => {
-        if (attachedRef.current) return
-        const flow = flowRef.current
-        if (!flow) return
-        attachedRef.current = true
-        const nodes = new Set()
-        let node = flow
-        for (let depth = 0; depth < 4 && node; depth += 1) {
-          nodes.add(node)
-          node = node.parentElement
-        }
-        nodesRef.current = nodes
-        for (const target of nodes) {
-          if (target && typeof target.addEventListener === 'function') target.addEventListener('scroll', schedule, { passive: true })
-        }
-        schedule()
+        binderRef.current.sync(flowRef.current)
       }
 
-      React.useEffect(() => {
-        attach()
-        // A memo child's ref may not be committed before the first passive
-        // effect in the host layout; retry once after the commit paint.
-        const timer = setTimeout(attach, 0)
-        return () => {
-          clearTimeout(timer)
-          if (nodesRef.current) {
-            for (const target of nodesRef.current) {
-              if (target && typeof target.removeEventListener === 'function') target.removeEventListener('scroll', schedule)
-            }
-            nodesRef.current = null
-          }
-          attachedRef.current = false
-          if (rafRef.current) {
-            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafRef.current)
-            else clearTimeout(rafRef.current)
-            rafRef.current = 0
-          }
+      React.useEffect(() => () => {
+        binderRef.current.detach()
+        if (rafRef.current) {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafRef.current)
+          else clearTimeout(rafRef.current)
+          rafRef.current = 0
         }
       }, [])
 
+      // Every commit: the node may have been replaced (picker open/close) and
+      // the signal only tells us whether new rows arrived while scrolled away.
       React.useEffect(() => {
         const changed = lastSignalRef.current !== rowSignal
         lastSignalRef.current = rowSignal
         if (changed && awayRef.current) setState(previous => ({ ...previous, newCount: previous.newCount + 1 }))
         attach()
         schedule()
-      }, [rowSignal])
+      })
 
       const toBottom = () => {
-        const node = scrollerRef.current || flowRef.current
+        const node = scrollerRef.current || scrollerOf(flowRef.current) || flowRef.current
         if (!node) return
         awayRef.current = false
+        // The button is an explicit "follow again": the pinned flag must flip
+        // before the smooth scroll settles or the next growth re-pins elsewhere.
+        if (pinned && typeof pinned === 'object') pinned.current = true
         setState({ show: false, newCount: 0 })
         try {
           if (typeof node.scrollTo === 'function') node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
@@ -3423,6 +3604,48 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
 
       return { show: state.show, newCount: state.newCount, toBottom, snapshot: () => lastMetricsRef.current }
+    }
+
+    /**
+     * Keep a pinned transcript glued to the bottom.
+     *
+     * The old effect only ran on `[rows.length, sessionId, mode, overlay]`, so
+     * two real growth paths were invisible to it: the first layout pass (the
+     * CLI view has no height until it measures itself, so there was no
+     * scrollable node to pin) and every `renderLimit` batch (80 -> 200 -> ...,
+     * same row count, taller content). It runs on every commit and on any
+     * resize of the flow or the column around it; when `pinned` is false it
+     * never touches the position.
+     */
+    function usePinnedFollow(flowRef, pinned) {
+      const followRef = React.useRef(() => false)
+      const binderRef = React.useRef(null)
+      followRef.current = () => {
+        const flow = flowRef.current
+        if (!flow) return false
+        return followBottom(scrollerOf(flow), pinned.current === true)
+      }
+      if (binderRef.current === null) {
+        binderRef.current = createNodeBinder(node => {
+          // No ResizeObserver (older host, Node): the per-commit follow still
+          // covers every React-driven growth.
+          if (typeof ResizeObserver !== 'function') return null
+          const observer = new ResizeObserver(() => { followRef.current() })
+          observer.observe(node)
+          // The column around the flow resizes when the window, the side
+          // panels or the host composer visibility change; the flow's own box
+          // changes when the CLI view finally gets its height.
+          if (node.parentElement) observer.observe(node.parentElement)
+          return () => observer.disconnect()
+        })
+      }
+      const layoutEffect = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
+      layoutEffect(() => {
+        binderRef.current.sync(flowRef.current)
+        followRef.current()
+      })
+      React.useEffect(() => () => { binderRef.current.detach() }, [])
+      return followRef.current
     }
 
     /** The transcript: log / cards / native all project the same rows. */
@@ -3939,14 +4162,19 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
       // Tokens are the source of truth for attachments: deleting [img#id] or
       // [pasted #id] drops the corresponding payload immediately. The paste
-      // stash is this panel's own, so pane B cannot prune pane A.
+      // stash is this panel's own, and the prune is scoped to the session that
+      // owns the visible draft: switching to session B must not delete the
+      // payload session A is about to send.
       React.useEffect(() => {
         const imageIds = referencedImageIds(value)
         setPastes(list => {
           const next = list.filter(image => imageIds.has(String(image.id)))
           return next.length === list.length ? list : next
         })
-        pasteStash.prune(value)
+        // The session is read here rather than listed as a dependency: the
+        // prune must run for the value that belongs to it, and that value lands
+        // one render after the session changes.
+        pasteStash.prune(value, draft.sessionId())
       }, [value, pasteStash])
 
       const onKeyDown = React.useCallback(event => {
@@ -4025,7 +4253,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               if (typeof pastedText === 'string' && pastedText.length > 800 && !(event.clipboardData && event.clipboardData.files && event.clipboardData.files.length > 0)) {
                 event.preventDefault()
                 const id = nextPasteId()
-                pasteStash.remember(id, pastedText)
+                pasteStash.remember(id, pastedText, draft.sessionId())
                 const lines = CORE.countLines(pastedText)
                 const token = `[pasted #${id} +${lines} lines]`
                 const node = event.currentTarget
@@ -4121,7 +4349,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const {
         t, bar, tabs, panelId, ids, byId, pickQuery, setPickQuery, pickCursor,
         setPickCursor, picking, setPicking, chooseSession, openNewSession, setPastes, setDraft,
-        pasteStash, isAlive,
+        pasteStash, isAlive, draftSessionId,
       } = props
       const needle = pickQuery.trim().toLowerCase()
       const rowsOfPicker = (ids || [])
@@ -4174,7 +4402,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               const files = event.dataTransfer && event.dataTransfer.files
               if (!files || files.length === 0) return
               event.preventDefault()
-              attachDroppedFiles(Array.from(files), { setPastes, setDraft, pasteStash, isAlive })
+              attachDroppedFiles(Array.from(files), {
+                setPastes,
+                setDraft,
+                pasteStash,
+                // The picker has no session of its own yet; the draft still
+                // belongs to whichever session the panel is leaving.
+                sessionId: draftSessionId === undefined ? null : draftSessionId(),
+                isAlive,
+              })
             },
           }, [
             h('style', { key: 'css' }, CSS),
@@ -4931,8 +5167,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               : asText(data.content ?? data.message ?? data)
             const source = String(data.source ?? data.origin ?? data.kind ?? '')
             if (/inject|system|goal|cron|reminder|schedule|team|subagent|continuation/i.test(source)) continue
-            const text = String(raw)
-              .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
+            const text = stripSystemReminders(String(raw))
               .replace(/\s+/g, ' ')
               .trim()
             if (text === '' || text.startsWith('[SCHEDULE REMINDER BATCH]') || text.includes('This is a scheduled message from the user')) continue
@@ -4970,6 +5205,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             setPastes,
             setDraft,
             pasteStash,
+            sessionId,
             isAlive: () => life.isAlive(),
           })
         }
@@ -5607,12 +5843,50 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return snapshot
         }
 
-        /** Flush the last captured position under the key it was captured for. */
+        /**
+         * Flush the last captured position under the key it was captured for.
+         * `at` is the last-use stamp the store pruner keeps: without one the
+         * oldest surviving key was a guess.
+         */
         function flushScroll() {
           const last = lastScrollRef.current
           if (last === null) return
-          try { localStorage.setItem(last.key, JSON.stringify(last.snapshot)) } catch { /* optional */ }
+          try { localStorage.setItem(last.key, JSON.stringify({ ...last.snapshot, at: Date.now() })) } catch { /* optional */ }
         }
+
+        /**
+         * Keep the store bounded and orphan-free at start-up. Keys only ever
+         * grew: one per (session × pane) that was ever viewed, kept after the
+         * session itself was gone, until the 5 MB quota started rejecting every
+         * draft write.
+         */
+        React.useEffect(() => {
+          if (sessionId === null || !Array.isArray(ids) || ids.length === 0) return
+          try {
+            if (typeof localStorage.length !== 'number' || typeof localStorage.key !== 'function') return
+            const entries = []
+            for (let index = 0; index < localStorage.length; index += 1) {
+              const key = localStorage.key(index)
+              if (typeof key !== 'string' || !key.startsWith('dsh-cli.scroll.')) continue
+              let at = 0
+              try {
+                const parsed = JSON.parse(localStorage.getItem(key) || 'null')
+                if (parsed && Number.isFinite(parsed.at)) at = Number(parsed.at)
+              } catch {
+                // A corrupt entry is still an entry: age 0 makes it the first to go.
+              }
+              entries.push({ key, at })
+            }
+            if (entries.length === 0) return
+            const kept = pruneScrollStore(entries, { keep: 50, now: Date.now(), live: ids })
+            const keep = new Set(kept.map(entry => entry.key))
+            for (const entry of entries) {
+              if (!keep.has(entry.key)) localStorage.removeItem(entry.key)
+            }
+          } catch {
+            // storage is optional
+          }
+        }, [sessionId, Array.isArray(ids) ? ids.join('\u0000') : ''])
 
         function scheduleScrollFlush() {
           if (scrollFlushTimer.current) return
@@ -5637,25 +5911,37 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         // One native listener owns persistence: the memoized Transcript only
         // flips `pinned`, and a remount never gets to run that handler again.
-        React.useEffect(() => {
-          const node = flowRef.current
-          if (!node || typeof node.addEventListener !== 'function') return undefined
-          const onScroll = () => {
-            const snapshot = captureScroll(node)
-            if (snapshot === null) return
-            pinned.current = snapshot.pinned
-            scheduleScrollFlush()
-          }
-          node.addEventListener('scroll', onScroll, { passive: true })
-          return () => {
-            node.removeEventListener('scroll', onScroll)
-            if (scrollFlushTimer.current) {
-              clearTimeout(scrollFlushTimer.current)
-              scrollFlushTimer.current = 0
+        //
+        // It rebinds by node identity on every commit. Opening and closing
+        // `/resume` unmounts `.dsh-cli-flow` and mounts a fresh node; the old
+        // effect was keyed on the storage key only, so the listener stayed on
+        // the detached node and the position was never captured again.
+        const scrollBinderRef = React.useRef(null)
+        if (scrollBinderRef.current === null) {
+          scrollBinderRef.current = createNodeBinder(node => {
+            if (typeof node.addEventListener !== 'function') return null
+            const onScroll = () => {
+              const snapshot = captureScroll(node)
+              if (snapshot === null) return
+              pinned.current = snapshot.pinned
+              scheduleScrollFlush()
             }
-            flushScroll()
+            node.addEventListener('scroll', onScroll, { passive: true })
+            return () => node.removeEventListener('scroll', onScroll)
+          })
+        }
+        React.useEffect(() => {
+          // No deps: after every commit, but a no-op unless the node changed.
+          scrollBinderRef.current.sync(flowRef.current)
+        })
+        React.useEffect(() => () => {
+          scrollBinderRef.current.detach()
+          if (scrollFlushTimer.current) {
+            clearTimeout(scrollFlushTimer.current)
+            scrollFlushTimer.current = 0
           }
-        }, [scrollStoreKey])
+          flushScroll()
+        }, [])
 
         const inputRef = React.useRef(null)
         const historyRef = React.useRef(null)
@@ -5809,19 +6095,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         const rows = React.useMemo(() => (viewCleared ? [] : buildRows(entries, 600, t)), [entries, viewCleared, t])
 
-        React.useEffect(() => {
-          if (!pinned.current) return
-          // The transcript scroller may be our own flow, or the column around it
-          // when this panel is the in-column View. Scroll whichever actually scrolls.
-          let node = flowRef.current
-          while (node) {
-            if (node.scrollHeight > node.clientHeight + 4) {
-              node.scrollTop = node.scrollHeight
-              return
-            }
-            node = node.parentElement
-          }
-        }, [rows.length, sessionId, mode, overlay])
+        // Follow the bottom while pinned, on every commit and on any resize of
+        // the flow or its column. The old effect only depended on `rows.length`,
+        // so the first frame (no height yet) and the renderLimit batches (same
+        // row count, taller content) never got a second chance to scroll.
+        usePinnedFollow(flowRef, pinned)
 
         React.useEffect(() => {
           if (inputRef.current) inputRef.current.focus()
@@ -5860,7 +6138,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const renderRows = displayRows.length > renderLimit ? displayRows.slice(displayRows.length - renderLimit) : displayRows
         const lastRow = renderRows.length > 0 ? renderRows[renderRows.length - 1] : null
         const rowSignal = `${renderRows.length}:${lastRow && typeof lastRow.text === 'string' ? lastRow.text.length : 0}`
-        const scrollBottom = useScrollToBottom(flowRef, rowSignal)
+        const scrollBottom = useScrollToBottom(flowRef, rowSignal, pinned)
         // The view path is a fresh mount every switch. Restore once the host
         // has measured its height and the transcript has stopped growing:
         // an early write would be reset to 0 by the late layout, and a write
@@ -5894,6 +6172,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               clientHeight: client,
             })
             if (Math.abs(node.scrollTop - top) > 1) node.scrollTop = top
+            // The restore owns the position now: a saved middle must not be
+            // re-pinned by the follow effect that runs on the next commit.
+            pinned.current = Math.max(0, height - client) - top < 32
             captureScroll(node)
             const complete = displayRows.length > 0 && renderRows.length >= displayRows.length
             if ((complete && quiet >= 2) || now() >= deadline) {
@@ -6191,6 +6472,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             openNewSession,
             setPastes,
             setDraft: draft.set,
+            draftSessionId: () => draft.sessionId(),
             pasteStash,
             isAlive: () => life.isAlive(),
           })
@@ -7350,10 +7632,18 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // The host's conversation view does not constrain its child, so a plain
         // height:100% let the panel grow with the transcript (measured 15411px,
         // which also pushed the bar off-screen). Own the height explicitly.
+        //
+        // This has to be a LAYOUT effect: the first pass rendered `style:
+        // undefined`, so the container grew with its content and
+        // `scrollHeight == clientHeight`. The auto-scroll then found no
+        // scrollable node, returned, and nothing ever retried. Measuring before
+        // paint means the panel is already constrained on the frame the user
+        // sees, and the observer keeps it right when the column resizes.
         const hostRef = React.useRef(null)
         const [height, setHeight] = React.useState(null)
-        React.useEffect(() => {
-          if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+        const layoutEffect = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
+        layoutEffect(() => {
+          if (typeof window === 'undefined') return undefined
           const measure = () => {
             const node = hostRef.current
             if (!node) return
@@ -7362,8 +7652,25 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             setHeight(previous => (previous === available ? previous : available))
           }
           measure()
-          window.addEventListener('resize', measure)
-          return () => window.removeEventListener('resize', measure)
+          let observer = null
+          if (typeof ResizeObserver === 'function') {
+            observer = new ResizeObserver(measure)
+            const node = hostRef.current
+            // The column above the view changes size when the window, the side
+            // panels or the host composer change; a window resize listener alone
+            // missed every one of those.
+            if (node) {
+              observer.observe(node)
+              if (node.parentElement) observer.observe(node.parentElement)
+            }
+          }
+          if (typeof window.addEventListener === 'function') window.addEventListener('resize', measure)
+          const timer = setTimeout(measure, 0)
+          return () => {
+            clearTimeout(timer)
+            if (observer) observer.disconnect()
+            if (typeof window.removeEventListener === 'function') window.removeEventListener('resize', measure)
+          }
         }, [])
         return h('div', {
           ref: hostRef,

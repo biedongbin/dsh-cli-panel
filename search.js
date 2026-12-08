@@ -12,6 +12,17 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
 import { join } from 'node:path'
+// client.js owns the pure, DOM-free layer and publishes its registry on
+// `globalThis` for Node. The Host half shares that one implementation instead
+// of carrying a second copy of the reminder stripper: the regex it replaces
+// backtracked quadratically on unclosed `<system-reminder>` tags.
+import './client.js'
+
+const REGISTRY = globalThis.__DSH_CLI_REGISTRY__
+if (!REGISTRY || typeof REGISTRY.stripSystemReminders !== 'function') {
+  throw new Error('search.js: client.js did not expose the pure registry')
+}
+const { stripSystemReminders } = REGISTRY
 
 const SKIP = /inject|system|goal|cron|reminder|schedule|team|subagent|continuation/i
 
@@ -168,7 +179,7 @@ export function searchSessions(query, options = {}) {
       const data = event.data || {}
       const source = String(data.source ?? data.origin ?? data.kind ?? '')
       if (SKIP.test(source)) continue
-      const body = textOf(data).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ').replace(/\s+/g, ' ').trim()
+      const body = stripSystemReminders(textOf(data)).replace(/\s+/g, ' ').trim()
       if (body === '' || (needle !== '' && !body.toLowerCase().includes(needle))) continue
       hits.push({
         sessionId: file.id,
