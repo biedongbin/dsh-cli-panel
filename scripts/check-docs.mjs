@@ -87,30 +87,38 @@ try {
   fail(`package.json: could not read the version (${error.message})`)
 }
 
+// A semantic version as written on the release badge and in prose. The
+// optional pre-release suffix keeps `1.0.2-rc.1` from being read as `1.0.2`.
+const VERSION = String.raw`\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?`
+
 const READMES = [
   {
     file: 'README.md',
     badgeAlt: /alt="([\d,]+) test assertions"/,
     table: /\|\s*Test assertions\s*\|\s*\*\*([\d,]+)\*\*\s*—\s*core\s+([\d,]+),\s*registry\s+([\d,]+),\s*render\s+([\d,]+)\s*\|/,
     client: /\|\s*`client.js`\s*\|\s*([\d,]+)\s*lines\s*\|/,
-    releaseBadge: /badge\/release-v(\d+\.\d+\.\d+)/,
-    releaseSentence: /this release stamps `v(\d+\.\d+\.\d+)`/,
-    releaseRow: /\|\s*Release\s*\|\s*(\d+\.\d+\.\d+)\b/,
+    // The lookahead stops the optional suffix at shields' `-blue?style=...`
+    // colour, which would otherwise be swallowed as a pre-release tag.
+    releaseBadge: new RegExp(String.raw`badge/release-v(${VERSION})(?=-[0-9a-z]+\?)`),
+    releaseSentence: new RegExp('this release stamps `v(' + VERSION + ')`'),
+    releaseRow: new RegExp('\\|\\s*Release\\s*\\|\\s*(' + VERSION + ')\\b'),
     proseTotal: /for ([\d,]+) assertions/,
+    countsNote: /^Counts .*`npm run check`.*$/m,
   },
   {
     file: 'README.zh-CN.md',
     badgeAlt: /alt="([\d,]+) 条测试断言"/,
     table: /\|\s*测试断言\s*\|\s*\*\*([\d,]+)\*\*\s*——\s*core\s+([\d,]+)、\s*registry\s+([\d,]+)、\s*render\s+([\d,]+)\s*\|/,
     client: /\|\s*`client.js`\s*\|\s*([\d,]+)\s*行\s*\|/,
-    releaseBadge: /badge\/release-v(\d+\.\d+\.\d+)/,
-    releaseSentence: /本次发布打的是 `v(\d+\.\d+\.\d+)`/,
-    releaseRow: /\|\s*版本\s*\|\s*(\d+\.\d+\.\d+)\b/,
+    releaseBadge: new RegExp(String.raw`badge/release-v(${VERSION})(?=-[0-9a-z]+\?)`),
+    releaseSentence: new RegExp('本次发布打的是 `v(' + VERSION + ')`'),
+    releaseRow: new RegExp('\\|\\s*版本\\s*\\|\\s*(' + VERSION + ')\\b'),
     proseTotal: /跑 ([\d,]+) 条断言/,
+    countsNote: /^.*读数.*`npm run check`.*$/m,
   },
 ]
 
-for (const { file, badgeAlt, table, client, releaseBadge, releaseSentence, releaseRow, proseTotal } of READMES) {
+for (const { file, badgeAlt, table, client, releaseBadge, releaseSentence, releaseRow, proseTotal, countsNote } of READMES) {
   const text = readFileSync(join(ROOT, file), 'utf8')
 
   if (version !== null) {
@@ -179,6 +187,16 @@ for (const { file, badgeAlt, table, client, releaseBadge, releaseSentence, relea
       fail(`${file} client.js lines: table row not found`)
     } else {
       verify(`${file} client.js lines`, number(lines[1]), clientLines, lines[1], `is ${clientLines}`)
+    }
+  }
+
+  const note = countsNote.exec(text)
+  if (note === null) {
+    fail(`${file} counts note: sentence not found`)
+  } else {
+    checks += 1
+    if (/\d+\.\d+/.test(note[0])) {
+      fail(`${file} counts note: the sentence must not carry a version anchor`)
     }
   }
 }
