@@ -107,8 +107,8 @@ const CORE = (() => {
       ].slice(0, 200)
       return {
         file,
-        added: newText.split('\n').length,
-        removed: oldText.split('\n').length,
+        added: countLines(newText),
+        removed: countLines(oldText),
         diff: diff.length > 0 ? diff : undefined,
       }
     }
@@ -226,11 +226,12 @@ const CORE = (() => {
           const failed = data.isError === true || (data.message && data.message.isError === true) || data.reason !== undefined
           if (raw === '') return []
           const lines = raw.split('\n')
-          const head = lines.length > 6 ? lines.slice(0, 6) : lines
+          const total = countLines(raw)
+          const head = total > 6 ? lines.slice(0, 6) : lines
           const clipped = head.join('\n').slice(0, TOOL_OUTPUT_MAX)
-          const more = lines.length > 6 ? `\n… +${lines.length - 6} lines (${tr('row.more')})` : ''
+          const more = total > 6 ? `\n… +${total - 6} lines (${tr('row.more')})` : ''
           const row = { tone: failed ? 'error' : 'output', text: clipped + more, toolId: data.id || data.toolId || data.name }
-          if (lines.length > 6) row.full = raw.slice(0, TOOL_OUTPUT_MAX * 4)
+          if (total > 6) row.full = raw.slice(0, TOOL_OUTPUT_MAX * 4)
           return [row]
         }
         case 'turn/end': {
@@ -2405,7 +2406,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.0'
+    const VERSION = '1.0.1'
 
     // ---------------------------------------------------------------------- css
 
@@ -3496,7 +3497,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }
           if (body.length > 0) {
             const streaming = outputs.some(output => output.row.streaming === true)
-            const lines = outputs.reduce((count, output) => count + String(output.row.text || '').split('\n').length, 0)
+            const lines = outputs.reduce((count, output) => count + CORE.countLines(String(output.row.text || '')), 0)
             const label = outputs.length > 0
               ? `${streaming ? t('native.outputNow') : t('native.output')}${lines === 0 ? '' : ` \u00B7 ${lines} ${t('native.lines')}`}`
               : t('native.diff')
@@ -3589,7 +3590,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (row.tone === 'output' || row.tone === 'error') {
               const text = stripAnsi(String(row.text || ''))
               if (row.tone === 'output') {
-                const lines = String(row.text || '').split('\n').length
+                const lines = CORE.countLines(String(row.text || ''))
                 const outKey = `out:${row.turn === undefined ? 'x' : row.turn}:${index}`
                 nodes.push(h('details', {
                   key: nextKey(),
@@ -3922,7 +3923,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 event.preventDefault()
                 const id = nextPasteId()
                 PASTES.push({ id, text: pastedText })
-                const lines = pastedText.split('\n').length
+                const lines = CORE.countLines(pastedText)
                 const token = `[pasted #${id} +${lines} lines]`
                 const node = event.currentTarget
                 const start = node.selectionStart == null ? 0 : node.selectionStart
@@ -4087,7 +4088,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                   file.text().then(text => {
                     const id = nextPasteId()
                     PASTES.push({ id, text })
-                    const lines = text.split('\n').length
+                    const lines = CORE.countLines(text)
                     setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[pasted #${id} +${lines} lines]`)
                   }).catch(() => {})
                   continue
@@ -4889,7 +4890,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 if (!life.isAlive()) return
                 const id = nextPasteId()
                 PASTES.push({ id, text })
-                const lines = text.split('\n').length
+                const lines = CORE.countLines(text)
                 setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[pasted #${id} +${lines} lines]`)
               }).catch(() => {})
               continue
