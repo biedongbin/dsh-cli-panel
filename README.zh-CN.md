@@ -17,9 +17,10 @@
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
   <img alt="GitHub issues" src="https://img.shields.io/github/issues/biedongbin/dsh-cli-panel?label=issues&style=flat-square">
+  <img alt="CI" src="https://github.com/biedongbin/dsh-cli-panel/actions/workflows/check.yml/badge.svg">
 </p>
 
-> release / tests / license / platform / DSH 这五枚徽章仍是静态的，随每次发版手工更新；stars 与 issues 两枚是动态的，由 shields.io 实时取数。
+> release / tests / license / platform / DSH 这五枚徽章仍是静态的，随每次发版手工更新；stars、issues 与 CI 三枚是动态的。
 
 ---
 
@@ -35,7 +36,7 @@
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel 演示：发提示词、markdown 表格与代码复制、Ctrl+R 历史搜索、/ 命令面板、? 快捷键表、卡片／日志／原生三种模式" width="900">
 </p>
 
-一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.0`。
+一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.1`。
 
 | 卡片模式 | 日志模式 |
 | --- | --- |
@@ -262,7 +263,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 npm run check
 ```
 
-它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 673 条断言。
+它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 673 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
 
 ## 社区
 

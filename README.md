@@ -17,9 +17,10 @@
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
   <img alt="GitHub issues" src="https://img.shields.io/github/issues/biedongbin/dsh-cli-panel?label=issues&style=flat-square">
+  <img alt="CI" src="https://github.com/biedongbin/dsh-cli-panel/actions/workflows/check.yml/badge.svg">
 </p>
 
-> The release / tests / license / platform / DSH badges are still static and updated by hand with each release; the stars and issues badges are live, served by shields.io in real time.
+> The release / tests / license / platform / DSH badges are still static and updated by hand with each release; the stars, issues and CI badges are live.
 
 ---
 
@@ -35,7 +36,7 @@ It is a real, iterated plugin: 1.0.0 is the first public release and corresponds
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel demo: prompt, markdown table and code copy, Ctrl+R history search, / palette, ? key sheet, cards/log/native modes" width="900">
 </p>
 
-A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.0`.
+A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.1`.
 
 | Cards mode | Log mode |
 | --- | --- |
@@ -262,7 +263,7 @@ Reproduce the numbers:
 npm run check
 ```
 
-It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 673 assertions.
+It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 673 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
 
 ## Community
 

@@ -207,7 +207,7 @@ const CORE = (() => {
           if (edit !== null) {
             return [{
               tone: 'edit',
-              text: `✎ ${edit.file}  +${edit.added}${edit.removed > 1 ? ` −${edit.removed}` : ''}`,
+              text: `✎ ${edit.file}${edit.added > 0 ? `  +${edit.added}` : ''}${edit.removed > 0 ? ` −${edit.removed}` : ''}`,
               path: edit.file,
               file: edit.file,
               added: edit.added,
@@ -861,7 +861,7 @@ function formatHelp(commands, groups, t, skills) {
         if (edit === null) continue
         edits.push({
           tone: 'edit',
-          text: `✎ ${edit.file}  +${edit.added}${edit.removed > 1 ? ` −${edit.removed}` : ''}`,
+          text: `✎ ${edit.file}${edit.added > 0 ? `  +${edit.added}` : ''}${edit.removed > 0 ? ` −${edit.removed}` : ''}`,
           path: edit.file,
           file: edit.file,
           added: edit.added,
@@ -3468,7 +3468,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 key: 'a',
                 className: 'dsh-cli-native-tool-args',
                 title: row.file || row.path,
-              }, `${row.file || row.path || ''}  +${row.added || 0}${row.removed > 1 ? ` \u2212${row.removed}` : ''}`),
+              }, `${row.file || row.path || ''}${row.added > 0 ? `  +${row.added}` : ''}${row.removed > 0 ? ` \u2212${row.removed}` : ''}`),
             ]
             : [
               h('span', { key: 'i', className: 'dsh-cli-native-tool-icon' }, nativeToolIcon(row.toolName)),
