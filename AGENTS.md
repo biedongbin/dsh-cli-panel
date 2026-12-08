@@ -21,6 +21,16 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 - **唯一例外**：本文件 `AGENTS.md` 由主线程维护（它是调度契约本身）；用户明确要求主线程直接动手时按用户意图执行，并在回复中说明。
 - **禁止"顺手改一下"**：哪怕一行、哪怕明显是笔误，也要派给 agent。主线程一旦自己动手，单写者与独立验收就失效了。
 
+### R2 · `agy` 委派协议（2026-12-08）
+
+用户说「让 agy ×××」时，理解为：**把这件事作为任务交给 `agy` 这个对等 agent 去做**。不是"让 agy 只读审查"，不是"仅供参考"。
+
+- **`agy` 是对等 agent**：Antigravity CLI（`~/.local/bin/agy`，`-p/--print` 一次性提示词，`--dangerously-skip-permissions` 放行工具）。它有完整工具面，能读能写能执行，能力与 DSH 相当。**不要把它降级成只读脚本，不要默认关进 `/tmp` 副本**——只有任务本身要求隔离时才隔离。
+- **必须实时可见**：委派以**后台作业**运行，输出实时落盘到日志，主线程随时能读到它正在做什么、进行到哪一步、在想什么。**禁止"跑完才给结果"。**
+- **必须可追加**：任务进行中，用户或主线程要能给它补充指令而不中断会话。具体机制以 `agy` 实际支持的 flag 为准（见 `scripts/agy.sh`）。
+- **结论归 `agy`**：跨来源冲突时，`agy` 的结论优先于主线程自述。主线程**不得转述未核实的 `agy` 输出**，也不得用自己派的 agent 去"验收"`agy` 的产出而不注明。
+- **不拿零碎问题打扰用户**：中间过程自己收，攒成一次结论。
+
 ## 运转约定
 
 以下不是规则，是让 R1 可执行的当前做法，可以随情况调整。
@@ -35,7 +45,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 
 ## 项目要点（派单时要给 agent 的最小上下文）
 
-- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.2**。
+- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.3**。
 - 装载方式：软链进 `~/.dsh/profiles/desktop/node_modules/dsh-cli-panel`；改完需完全退出应用再开。
 - 代码：`client.js`（面板/transcript/输入/浮层/状态行）、`index.js`（Host：5 条 exact 路由 + `/file` 白名单）、`search.js`（跨会话搜索，8MB 解压上限）。
 - 架构骨架：顶层纯核心 `CORE` IIFE（无 React，可被 Node 直接 import）+ 四张注册表 `MODES`/`COMMAND_SPECS`/`OVERLAY_SPECS`/`KEY_SPECS` + `useAlive` 生命周期门 + `buildRows` 统一行模型（三种模式共用）。
@@ -52,7 +62,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 | `index.js` | Host 半边：命令探测、5 条路由、`/file` 白名单 |
 | `search.js` | Host 跨会话搜索（frame-aware zstd、每文件 8MB 上限） |
 | `locale/{en,zh}.json` | Plugin Manager 显示元数据（195 个翻译键，需与 `client.js` 同步） |
-| `test/` | `smoke` `host-smoke` `core`（111）`registry`（440）`render`（134 断言） |
+| `test/` | `smoke` `host-smoke` `core`（119）`registry`（440）`render`（160 断言） |
 | `scripts/audit.sh` | 起隔离实例（`scripts/audit.sh 52050`），不动用户 profile |
 
 ## Checks

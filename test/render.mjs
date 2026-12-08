@@ -182,9 +182,15 @@ const ENTRIES = [
 function build(mode, options = {}) {
   const { React, render, runEffects, anchors, keyHandlers, changeHandlers, inputKeyHandlers, elements } = makeReact()
   const removedStorage = []
+  /** Seed values, plus every write this build makes, so a test can audit them. */
+  const storage = { ...(options.storage || {}) }
+  const written = new Map()
+  const readStorage = key => (Object.prototype.hasOwnProperty.call(storage, key) ? storage[key] : undefined)
   globalThis.localStorage = {
     getItem: key => {
       const name = String(key)
+      const seeded = readStorage(name)
+      if (seeded !== undefined) return seeded
       if (name.includes('panes')) {
         if (Array.isArray(options.panes)) {
           return JSON.stringify({
@@ -201,15 +207,39 @@ function build(mode, options = {}) {
       if (name.includes('draft') || name.includes('history') || name.includes('stash')) return ''
       return mode
     },
-    setItem: () => {},
-    removeItem: key => { removedStorage.push(String(key)) },
+    setItem: (key, value) => {
+      written.set(String(key), String(value))
+      storage[String(key)] = String(value)
+    },
+    removeItem: key => {
+      removedStorage.push(String(key))
+      delete storage[String(key)]
+    },
   }
   globalThis.sessionStorage = { getItem: () => '1', setItem: () => {} }
   // Only the in-column View effect touches the DOM; that is all we need.
   globalThis.document = { body: { classList: { add() {}, remove() {} } } }
-  let captured = null
+  // Dropped images are read through FileReader; the browser API is not in Node.
+  globalThis.FileReader = class {
+    readAsDataURL(file) {
+      this.result = `data:${file && file.type ? file.type : 'image/png'};base64,${options.imageBase64 || 'QUJD'}`
+      if (typeof this.onload === 'function') this.onload()
+    }
+  }
+  let captured = options.module || null
   globalThis.window = { __ModuleLoader__: { load: m => { captured = m } }, addEventListener: () => {}, removeEventListener: () => {} }
-  new Function(SRC)()
+  globalThis.fetch = async input => {
+    const url = String(input)
+    if (url.includes('/api/dsh-cli/search')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, hits: Array.isArray(options.remoteHits) ? options.remoteHits : REMOTE_HITS }),
+      }
+    }
+    return { ok: true, status: 200, json: async () => ({}) }
+  }
+  if (!captured) new Function(SRC)()
 
   const calls = []
   const main = []
@@ -226,7 +256,9 @@ function build(mode, options = {}) {
     command: async () => ({ ok: true, value: { matched: true } }),
     prompt: async (parts, promptMode) => {
       const text = (parts || []).filter(part => part && part.type === 'text').map(part => part.text).join(' ')
-      prompts.push({ text, mode: promptMode })
+      const images = (parts || []).filter(part => part && part.type === 'image')
+        .map(part => ({ mediaType: part.mediaType, data: part.data }))
+      prompts.push({ text, mode: promptMode, images })
       if (promptMode === 'steer' && options.steerFails === true) return { ok: false, error: { code: 'session/steer-unsupported', message: 'steer not supported' } }
       if (promptMode === 'queue') {
         pendingSubmissions.push({ text })
@@ -264,14 +296,13 @@ function build(mode, options = {}) {
       return { catch() {} }
     },
   })
-  const ctx = {
-    get: name => ({
+  const services = {
       locale: { register: () => {}, bind: () => k => k },
       shortcuts: options.shortcuts === 'throw'
         ? { register: () => { throw new Error('shortcut service rejected registration') } }
         : options.shortcuts === 'missing' ? undefined : { register: () => () => {} },
       layout: { selectPanel: () => {} },
-      remote: { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }), create: async () => ({ ok: true, value: { sessionId: 's1' } }) } },
+      remote: { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }), create: async () => ({ ok: true, value: { sessionId: options.createSessionId || 's1' } }) } },
       sidebarRight: {
         openResource: address => calls.push('resource:' + address),
         openTab: (kind, options2) => calls.push('tab:' + kind + ':' + (options2 && options2.params && options2.params.url)),
@@ -286,10 +317,17 @@ function build(mode, options = {}) {
           },
           subscribe: () => () => {},
         },
-        retain: () => ({ ready: ready(), release: () => {} }),
+        retain: () => {
+          if (options.retainThrows === true) throw new Error('retain boom')
+          if (options.retainRejects === true) return { ready: Promise.reject(new Error('ready boom')), release: () => {} }
+          return { ready: ready(), release: () => {} }
+        },
         fork: async () => 's2',
       },
-    }[name]),
+  }
+  const ctx = {
+    // Dotted service names (`remote.session`) must resolve like the host does.
+    get: name => String(name).split('.').reduce((value, part) => (value == null ? undefined : value[part]), services),
     effect: fn => fn(),
     slots: {
       inject: (n, cb) => cb(),
@@ -356,6 +394,8 @@ function build(mode, options = {}) {
     getElements: () => elements,
     getPrompts: () => prompts,
     removedStorage,
+    written,
+    module: captured,
     setRunning: value => { running = value === true; notify() },
     pushEntry,
     rerender,
@@ -846,6 +886,199 @@ const tdzOrder = (() => {
   const declAt = submitBody.indexOf('const cleanText')
   return sendAt >= 0 && declAt >= 0 && declAt < sendAt
 })()
+
+// --- 1.0.3 P0 regressions ------------------------------------------------
+const nodeText = node => {
+  if (node === null || node === undefined) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(nodeText).join('')
+  if (typeof node !== 'object') return ''
+  const kids = Array.isArray(node.children) ? node.children : [node.children]
+  return kids.map(nodeText).join('')
+}
+const textareaOf = built => built.getElements().find(node => node.type === 'textarea')
+const typeOnly = (built, text) => {
+  const node = built.getKeyHandlers()[0]
+  node.props.onChange({ target: { value: text, style: {}, scrollHeight: 20 } })
+  return built.rerender()
+}
+const pressEnter = built => {
+  const area = textareaOf(built)
+  const value = area ? String(area.props.value || '') : ''
+  built.getKeyHandlers()[0].props.onKeyDown({
+    key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, nativeEvent: {},
+    currentTarget: { value, selectionStart: value.length, selectionEnd: value.length },
+    preventDefault() {},
+  })
+  return built.rerender()
+}
+const openHistory = built => {
+  built.getKeyHandlers()[0].props.onKeyDown({
+    key: 'r', code: 'KeyR', ctrlKey: true, metaKey: false, altKey: false,
+    nativeEvent: {}, preventDefault() {},
+  })
+  return built.rerender()
+}
+const clickHistoryHit = (built, needle) => {
+  const hit = built.getElements().find(node => node.type === 'button'
+    && String(node.props.className || '').includes('dsh-cli-hist-hit')
+    && nodeText(node).includes(needle))
+  if (hit === undefined) return false
+  hit.props.onClick()
+  built.rerender()
+  return true
+}
+const paneTab = (html, id) => html.includes(`class="dsh-cli-pane-tab active" title="${id}"`)
+const tick = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+// P0 #1: switching sessions in one panel used to keep the live input value and
+// write it into the target session's draft keys.
+const draftSwitch = build('log', {
+  panes: [{ key: 'main', tabs: ['s1'], active: 's1' }],
+  tabs: ['s1', 's2'],
+  storage: { 'dsh-cli.draft.s2': 'B-SAVED-DRAFT' },
+  remoteHits: [
+    { sessionId: 's2', cwd: '/tmp/demo', text: 'HIT-TO-S2', at: Date.now() - 1000 },
+    { sessionId: 's1', cwd: '/tmp/demo', text: 'HIT-BACK-TO-S1', at: Date.now() - 2000 },
+  ],
+})
+typeOnly(draftSwitch, 'A-UNSENT-DRAFT')
+expect('P0-1: pane A must hold its unsent draft before the switch', (textareaOf(draftSwitch) || {}).props?.value === 'A-UNSENT-DRAFT')
+openHistory(draftSwitch)
+await tick(260)
+draftSwitch.rerender()
+expect('P0-1: the history overlay must offer the target session', clickHistoryHit(draftSwitch, 'HIT-TO-S2'))
+draftSwitch.rerender()
+draftSwitch.rerender()
+const afterSwitchValue = (textareaOf(draftSwitch) || {}).props?.value
+expect('P0-1: switching to B must hydrate B, not keep A\'s text', afterSwitchValue === 'B-SAVED-DRAFT')
+expect('P0-1: hydration must not write A\'s draft into B\'s key', ![...draftSwitch.written.keys()].some(key => key.includes('dsh-cli.draft.s2')))
+openHistory(draftSwitch)
+await tick(260)
+draftSwitch.rerender()
+expect('P0-1: the history overlay must offer the way back to A', clickHistoryHit(draftSwitch, 'HIT-BACK-TO-S1'))
+draftSwitch.rerender()
+draftSwitch.rerender()
+expect('P0-1: switching back to A must restore A\'s draft', (textareaOf(draftSwitch) || {}).props?.value === 'A-UNSENT-DRAFT')
+
+// P0 #2a: `/new` in a multi-pane window must switch the pane, not refuse.
+const newRun = build('log', {
+  panes: [{ key: 'main', tabs: ['s1'], active: 's1' }],
+  createSessionId: 's9',
+})
+runCommand(newRun, '/new')
+await tick(30)
+newRun.rerender()
+const newHtml = newRun.rerender()
+expect('P0-2: /new must switch the pane to the created session', paneTab(newHtml, 's9'))
+expect('P0-2: /new must not report the fixed-view refusal', !newHtml.includes('cmd.fixedViewNoSwitch'))
+
+// P0 #2b: `/rewind` in a multi-pane window must fork and switch to the child.
+const rewindRun = build('log', { panes: [{ key: 'main', tabs: ['s1'], active: 's1' }] })
+runCommand(rewindRun, '/rewind')
+rewindRun.rerender()
+const rewindTarget = rewindRun.getElements().find(node => node.type === 'button'
+  && nodeText(node).includes('真正的人类指令'))
+expect('P0-2: /rewind must list a user message', rewindTarget !== undefined)
+if (rewindTarget !== undefined) rewindTarget.props.onClick()
+await tick(30)
+rewindRun.rerender()
+const rewindHtml = rewindRun.rerender()
+expect('P0-2: /rewind must switch to the forked session', paneTab(rewindHtml, 's2'))
+expect('P0-2: /rewind must not report the fixed-view refusal', !rewindHtml.includes('cmd.fixedViewNoSwitch'))
+
+// P0 #2c: clicking a cross-session history hit must switch the pane.
+const historyClick = build('log', { panes: [{ key: 'main', tabs: ['s1'], active: 's1' }] })
+openHistory(historyClick)
+await tick(260)
+historyClick.rerender()
+expect('P0-2: the history overlay must render a host hit', historyClick.getElements().some(node => node.type === 'button'
+  && String(node.props.className || '').includes('dsh-cli-hist-hit')))
+const clickedHistory = clickHistoryHit(historyClick, '瑜伽')
+historyClick.rerender()
+const historyClickHtml = historyClick.rerender()
+expect('P0-2: clicking a history hit must switch the pane', clickedHistory && paneTab(historyClickHtml, 'other-session-1'))
+
+// P0 #3: a failed retain used to throw `ReferenceError: t is not defined`
+// because the factory-scope hook never received the translator.
+const retainThrows = build('log', { retainThrows: true })
+expect('P0-3: a sync retain failure must render panel.retainFailed', retainThrows.getHtml().includes('panel.retainFailed'))
+const rejections = []
+const onRejection = reason => rejections.push(String(reason && reason.message || reason))
+process.on('unhandledRejection', onRejection)
+const retainRejects = build('log', { retainRejects: true })
+await tick(40)
+retainRejects.rerender()
+const rejectHtml = retainRejects.getHtml()
+process.removeListener('unhandledRejection', onRejection)
+expect('P0-3: a rejected retain must render panel.openFailed', rejectHtml.includes('panel.openFailed'))
+expect('P0-3: a rejected retain must not leak an unhandled rejection', rejections.length === 0)
+
+// P0 #4: two panels share one module (as two panes share one process). Pane A
+// pastes, pane B types, and A's paste must still expand on send.
+const PASTE_TEXT = `PASTE-A-${'x'.repeat(900)}-END`
+const panelA = build('log', { panes: [{ key: 'main', tabs: ['s1'], active: 's1' }] })
+const areaA = textareaOf(panelA)
+areaA.props.onPaste({
+  clipboardData: { getData: () => PASTE_TEXT, files: [] },
+  currentTarget: { selectionStart: 0, selectionEnd: 0, setSelectionRange() {} },
+  preventDefault() {},
+})
+panelA.rerender()
+expect('P0-4: a long paste must tokenize in pane A', /\[pasted #\d+ \+\d+ lines\]/.test(panelA.getHtml()))
+const PASTE_TEXT_B = `PASTE-B-${'y'.repeat(900)}-END`
+const panelB = build('log', {
+  panes: [{ key: 'main', tabs: ['s1'], active: 's1' }],
+  module: panelA.module,
+})
+const areaB = textareaOf(panelB)
+areaB.props.onPaste({
+  clipboardData: { getData: () => PASTE_TEXT_B, files: [] },
+  currentTarget: { selectionStart: 0, selectionEnd: 0, setSelectionRange() {} },
+  preventDefault() {},
+})
+panelB.rerender()
+const tokenB = String((textareaOf(panelB) || {}).props?.value || '')
+expect('P0-4: pane B must tokenize its own paste', /\[pasted #\d+ \+\d+ lines\]/.test(tokenB))
+typeOnly(panelB, `${tokenB} tail`)
+panelA.rerender()
+pressEnter(panelA)
+await tick(30)
+panelA.rerender()
+const promptA = panelA.getPrompts()
+expect('P0-4: pane A must still send its paste after pane B typed', promptA.length === 1 && promptA[0].text === PASTE_TEXT)
+expect('P0-4: pane A must not report panel.pasteLost', !panelA.getHtml().includes('panel.pasteLost'))
+pressEnter(panelB)
+await tick(30)
+const promptB = panelB.getPrompts()
+expect('P0-4: pane B must still send its own paste', promptB.length === 1 && promptB[0].text === `${PASTE_TEXT_B} tail`)
+
+// P0 #5: a dropped image lacked `id`, so the token-driven filter removed it on
+// the next render. The chip must appear, survive, and reach the prompt.
+const dropRun = build('log', { panes: [{ key: 'main', tabs: ['s1'], active: 's1' }] })
+dropRun.rerender()
+const dropRoot = dropRun.getElements().find(node => node.type === 'div'
+  && String(node.props.className || '') === 'dsh-cli-root')
+expect('P0-5: the panel root must accept file drops', dropRoot !== undefined)
+if (dropRoot !== undefined) {
+  dropRoot.props.onDrop({
+    defaultPrevented: false,
+    dataTransfer: { getData: () => '', files: [{ type: 'image/png', size: 2048, name: 'shot.png' }] },
+    currentTarget: { closest: () => null },
+    preventDefault() {},
+  })
+}
+dropRun.rerender()
+expect('P0-5: a dropped image must render a chip with a real id',
+  dropRun.getHtml().includes('class="dsh-cli-paste-chip"') && /\[img#img-/.test(dropRun.getHtml()))
+dropRun.rerender()
+expect('P0-5: the dropped image chip must survive the next render', dropRun.getHtml().includes('class="dsh-cli-paste-chip"'))
+pressEnter(dropRun)
+await tick(30)
+const droppedPrompt = dropRun.getPrompts()
+expect('P0-5: the dropped image must be sent with the prompt',
+  droppedPrompt.length === 1 && droppedPrompt[0].images.length === 1 && droppedPrompt[0].images[0].data === 'QUJD')
+expect('P0-5: the dropped image token must be cleared after send', !/\[img#/.test(String((textareaOf(dropRun) || {}).props?.value || '')))
 
 // --- assertions -----------------------------------------------------------
 expect('log must not render cards', results.log.cards === 0)

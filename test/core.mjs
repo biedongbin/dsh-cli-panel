@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 await import('../client.js')
 const CORE = globalThis.__DSH_CLI_CORE__
+const REGISTRY = globalThis.__DSH_CLI_REGISTRY__
 const SRC = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
 if (!CORE) throw new Error('client.js did not expose __DSH_CLI_CORE__ when imported by Node')
@@ -336,5 +337,20 @@ linkedAnchors.forEach(click)
 equal('linkify routes through the same handlers', routeCalls, [['url', 'https://example.com/y'], ['file', '/tmp/a']])
 equal('linkify leaves a non-link string as one child', CORE.linkify(h, 'plain', routes), ['plain'])
 check('the file sink builds the dsh-resource absolute address', SRC.includes('`dsh-resource://file/absolute${clean}`'))
+
+// ---------------------------------------------------- paste stash ownership
+// Every panel owns one stash. Pruning pane B's draft must not remove pane A's
+// payload: the module-level array this replaces made cross-pane typing lose it.
+const stashA = REGISTRY.createPasteStash()
+const stashB = REGISTRY.createPasteStash()
+equal('a fresh paste stash is empty', stashA.size(), 0)
+stashA.remember(7, 'long paste A')
+check('a stash remembers its paste by id', stashA.has(7) && stashA.has('7') && stashA.text('7') === 'long paste A')
+check('another stash does not see it', stashB.size() === 0 && !stashB.has(7))
+equal('pruning another draft must not touch an unowned stash', stashB.prune('typing in pane B'), 0)
+check('the owning stash keeps its paste', stashA.size() === 1)
+equal('pruning the owning draft keeps a referenced paste', stashA.prune('x [pasted #7 +900 lines] y'), 1)
+equal('pruning the owning draft drops an unreferenced paste', stashA.prune('nothing here'), 0)
+check('createPasteStash is exported for the panel', typeof REGISTRY.createPasteStash === 'function')
 
 console.log(`core assertions: ${passed} passed`)

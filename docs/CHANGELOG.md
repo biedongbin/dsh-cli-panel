@@ -1,3 +1,47 @@
+## 1.0.3 · 五条 P0 修复（2026-12-08）
+
+独立审计（`agy`）确认 5 条用户能直接感到的 P0，逐条修复，每条都有可执行的回归断言。
+
+### 1. 切会话串草稿并覆写存储
+
+- 现象：会话 A 有未发草稿时切到 B，B 的输入框显示 A 的文字；随后 A 的内容被写进 `dsh-cli.draft.B` / `dsh-cli.draft.B#<pane>`，再切回 A 也回不到 A 的草稿。
+- 根因：`useDraftAndHistory` 的会话切换 effect 用 `current !== '' ? current : saved` 保留当前值，`lastDraftSession` 只写不读；`controller.set()` 在水合时还会排一次 300ms 落盘。
+- 修法：新增 `draft.hydrate()`——只改可见值与输入框，不排写入；切换时只有 `lastDraftSession.current === sessionId` 才保留当前值，否则严格按目标会话的 `DRAFTS`/localStorage 水合；无编辑不回写。
+- 验收：`test/render.mjs` 的 P0-1 三条断言：A 输入未发草稿 → 从历史跳到 B → 输入框等于 B 的存档、`dsh-cli.draft.s2` 没有任何写入；再跳回 A，A 的草稿仍在。
+
+### 2. `/new` 与 `/rewind` 在 CliMulti 主面板失效
+
+- 现象：多窗格主面板里 `/new` 只提示“当前视图不能切换会话”，`/rewind` 同样；`Ctrl+R` 选中历史后点击不切会话。
+- 根因：`runNew` 与 `rewindTo` 只判断 `fixedSessionId`、忽略 `props.onSwitch`；历史浮层点击直接调 `setSessionId`，而窗格里的 `sessionId` 由 `fixedSessionId` 决定，写入无效。
+- 修法：`CliPanel` 抽出唯一的 `switchSession(id)`（`onPick` → `onSwitch` → `setSessionId` 三路，固定视图且无通道时才提示）与 `canSwitchSession()`；`/new`、`/rewind`、`/branch`、`/resume`、`openNewSession`、历史点击与选择器全部走这一条路径。
+- 验收：`test/render.mjs` 的 P0-2 三条断言：`/new` 后窗格 tab 切到新建的 s9；`/rewind` 后切到 fork 出的 s2；点击跨会话历史命中后切到 other-session-1。
+
+### 3. `useSessionBinding` 引用未声明的 `t`
+
+- 现象：`sessions.retain` 抛错或 `ready` reject 时页面没有提示文案，而是 `ReferenceError: t is not defined`；Promise 路径变成 unhandled rejection。
+- 根因：工厂作用域的 `useSessionBinding` 在两条 catch 里调用 `t()`，但 `t` 只定义在 `apply`/`CliPanel` 闭包里，调用点没有传入。
+- 修法：`useSessionBinding` 从 `options` 解构 `t`，`CliPanel` 调用时显式传入；另加 `bindingErrorRef`，让 retain/open 失败提示不被同一次会话切换的 `setNotice('')` 清掉。
+- 验收：`test/render.mjs` 的 P0-3：注入同步 throw 与 rejected `ready` 的 session，页面分别出现 `panel.retainFailed` / `panel.openFailed`，且 `unhandledRejection` 计数为 0。
+
+### 4. `PASTES` 模块级全局被各窗格互删
+
+- 现象：窗格 A 粘贴 >800 字长文本后，在窗格 B 打字，A 的粘贴消失，发送时报 `panel.pasteLost`。
+- 根因：`PASTES` 是工厂模块级数组；每个 `InputBar` 在 value 变化时按自己的 `referencedPasteIds(value)` 对全局数组 splice，删掉别的窗格仍在引用的条目。
+- 修法：新增 `createPasteStash()`（纯 Map 封装，`remember`/`prune`/`entries`），每个 `CliPanel` 在 `useDraftAndHistory` 里持有一份；InputBar、拖入文本与提交展开都只碰本面板的 stash。
+- 验收：core 的两份 stash 断言（B prune 不动 A 的条目；A 的引用保留/失效规则）；`test/render.mjs` 的 P0-4：同一模块的两个面板，A 粘贴 → B 输入 → A 仍能发送完整 900+ 字原文、无 `panel.pasteLost`。
+
+### 5. 拖入图片缺 `id` 被下一帧清空
+
+- 现象：拖图片进输入框，图片 chip 闪一下就消失，发送也不带图。
+- 根因：`handleDroppedFiles` 往 `pastes` push 图片时漏写 `id`，token 用 `next.length` 当 id；InputBar 的 token 过滤按 `image.id` 匹配，下一帧即清空。
+- 修法：新增唯一的 `attachDroppedFiles(files, sink)`，先 `nextImageId()` 生成 id 再写 token 与 payload，占位 chip 立即出现、FileReader 回填 data；`CliPanel` 与 `SessionPicker` 共用这一个入口。
+- 验收：`test/render.mjs` 的 P0-5：拖入图片后 chip 出现，再渲染一帧仍在；Enter 发送的 prompt 带 1 个 image（data `QUJD`）；发送后 token 清空。
+
+### 读数
+
+- `npm run check` → core **119** / registry **440** / render **160**，合计 **719**；`client.js` **7,398** 行。
+- `node scripts/check-docs.mjs` → 与两文 README 的徽章、统计表、行数、版本句全部对齐。
+
 ## 1.0.2 · 视图切换恢复滚动位置（2026-12-08）
 
 ### 视图切换

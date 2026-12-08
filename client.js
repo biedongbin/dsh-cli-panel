@@ -1005,12 +1005,11 @@ function formatHelp(commands, groups, t, skills) {
     }
 
     async function runBranch(cmd, arg) {
-      const { fixedSessionId, props, setNotice, t, sessions, maxSeqNow, sessionId, branchEchoRef, addTab, setSessionId, title, serviceOf, ctx, setTabTitles } = cmd
+      const { canSwitchSession, switchSession, setNotice, t, sessions, maxSeqNow, sessionId, branchEchoRef, addTab, title, serviceOf, ctx, setTabTitles } = cmd
       const rest = arg.rest
       // The pane layout owns its active session; only the in-column view is
       // a true read-only view that cannot switch away.
-      const canSwitch = fixedSessionId === null || typeof props.onSwitch === 'function'
-      if (!canSwitch) { setNotice(t('cmd.fixedViewNoSwitch')); return }
+      if (!canSwitchSession()) { setNotice(t('cmd.fixedViewNoSwitch')); return }
       if (!sessions || typeof sessions.fork !== 'function') { setNotice(t('cmd.branchFailed')); return }
       const cut = maxSeqNow()
       try {
@@ -1029,8 +1028,7 @@ function formatHelp(commands, groups, t, skills) {
         // The session switch resets local rows; hand the echo across that reset.
         branchEchoRef.current.push({ tone: 'dim', text: echo })
         addTab(created)
-        if (typeof props.onSwitch === 'function') props.onSwitch(created)
-        else setSessionId(created)
+        switchSession(created)
         const oldTitle = title || ''
         const sessionService = serviceOf(ctx, 'remote.session')
         if (oldTitle !== '' && sessionService && typeof sessionService.rename === 'function') {
@@ -1211,9 +1209,9 @@ function formatHelp(commands, groups, t, skills) {
     }
 
     async function runNew(cmd, arg) {
-      const { fixedSessionId, setNotice, t, setOverlay, openNewSession } = cmd
+      const { canSwitchSession, setNotice, t, setOverlay, openNewSession } = cmd
       const rest = arg.rest
-      if (fixedSessionId !== null) {
+      if (!canSwitchSession()) {
         setNotice(t('cmd.fixedViewNoSwitch'))
         return
       }
@@ -1261,13 +1259,11 @@ function formatHelp(commands, groups, t, skills) {
     }
 
     async function runResume(cmd, arg) {
-      const { fixedSessionId, props, setNotice, t, setPickQuery, setPicking } = cmd
+      const { canSwitchSession, setNotice, t, setPickQuery, setPicking } = cmd
       const rest = arg.rest
       // The in-column view cannot switch Sessions, so it says so instead of
       // showing a list whose rows would silently do nothing.
-      if (fixedSessionId !== null
-        && typeof props.onSwitch !== 'function'
-        && typeof props.onPick !== 'function') {
+      if (!canSwitchSession()) {
         setNotice(t('cmd.fixedViewNoSwitch'))
         return
       }
@@ -1489,7 +1485,7 @@ const OVERLAY_SPECS = {
     titleKey: 'overlay.history',
     title: view => `${view.t('overlay.history')} · ${view.historyList === null ? 0 : view.historyList.unified.length}`,
     body: view => {
-      const { h, t, historyList, cursor, query, setQuery, setCursor, setDraft, setAutoPick, setSessionId, setOverlay, setNotice, relativeAgo, dispatchOverlayKey } = view
+      const { h, t, historyList, cursor, query, setQuery, setCursor, setDraft, switchSession, setOverlay, setNotice, relativeAgo, dispatchOverlayKey } = view
       const localMatches = historyList === null ? [] : historyList.local
       const scoped = historyList === null ? [] : historyList.scoped
       const unified = historyList === null ? [] : historyList.unified
@@ -1513,10 +1509,9 @@ const OVERLAY_SPECS = {
             onClick: () => {
               // A mouse click keeps the "jump to that session" shortcut;
               // Enter above adopts the prompt into this session instead.
-              setAutoPick(true)
-              setSessionId(hit.sessionId)
+              const switched = switchSession(hit.sessionId)
               setOverlay(null)
-              setNotice(`${t('overlay.openedFrom')} ${String(hit.sessionId).slice(-8)}`)
+              if (switched) setNotice(`${t('overlay.openedFrom')} ${String(hit.sessionId).slice(-8)}`)
             },
           }, [
             h('span', { key: 't', className: 'dsh-cli-hist-time' }, relativeAgo(hit.at)),
@@ -1843,6 +1838,38 @@ function referencedPasteIds(text) {
 function referencedImages(pastes, text) {
   const ids = referencedImageIds(text)
   return (pastes || []).filter(image => image && ids.has(String(image.id)))
+}
+
+/**
+ * Pasted long text is kept per panel instance: the draft token is the only
+ * reference, and a prune must never reach into another pane's payload. A
+ * module-level array was shared by every pane, so typing in pane B deleted the
+ * paste pane A still had in its draft.
+ */
+function createPasteStash() {
+  const texts = new Map()
+  return {
+    remember(id, text) {
+      if (id === undefined || id === null) return ''
+      const key = String(id)
+      if (typeof text === 'string') texts.set(key, text)
+      return key
+    },
+    text(id) { return texts.get(String(id)) },
+    has(id) { return texts.has(String(id)) },
+    size() { return texts.size },
+    ids() { return [...texts.keys()] },
+    entries() { return [...texts.entries()] },
+    /** Remove only the entries this stash owns that the given draft still uses. */
+    prune(text) {
+      const keep = referencedPasteIds(text)
+      for (const key of [...texts.keys()]) {
+        if (!keep.has(key)) texts.delete(key)
+      }
+      return texts.size
+    },
+    clear() { texts.clear() },
+  }
 }
 
 function restoredScrollTop(snapshot, scrollHeight, clientHeight) {
@@ -2414,6 +2441,7 @@ const REGISTRY = {
   referencedImageIds,
   referencedPasteIds,
   referencedImages,
+  createPasteStash,
   createAliveGate,
   createMarkdownCache,
   hudSnapshot,
@@ -2443,7 +2471,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.2'
+    const VERSION = '1.0.3'
 
     // ---------------------------------------------------------------------- css
 
@@ -3046,10 +3074,51 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       if (!STASHES.has(key)) STASHES.set(key, [])
       return STASHES.get(key)
     }
-    /** Long pastes stay collapsed in the draft and expand on send. */
-    const PASTES = []
     let PASTE_SEQ = 0
     const nextPasteId = () => ++PASTE_SEQ
+    /** Image ids are generated in one place so the token and the payload always agree. */
+    let IMAGE_SEQ = 0
+    const nextImageId = () => `img-${Date.now().toString(36)}-${(++IMAGE_SEQ).toString(36)}`
+
+    /**
+     * Attach dropped files to one panel. Images get a generated id BEFORE the
+     * token is written; an id-less payload was pruned by the token filter on the
+     * next render, so the chip flashed and disappeared. The panel root and the
+     * session picker both call this one helper.
+     */
+    function attachDroppedFiles(files, sink) {
+      for (const file of Array.from(files || [])) {
+        if (!file) continue
+        if (String(file.type).startsWith('image/')) {
+          const id = nextImageId()
+          const token = `[img#${id}]`
+          sink.setPastes(list => list.concat({ id, mediaType: file.type, data: '' }))
+          sink.setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}${token}`)
+          if (typeof FileReader !== 'function') continue
+          const reader = new FileReader()
+          reader.onload = () => {
+            if (!sink.isAlive()) return
+            const result = String(reader.result || '')
+            const comma = result.indexOf(',')
+            if (comma < 0) return
+            sink.setPastes(list => list.map(image => (image.id === id ? { ...image, data: result.slice(comma + 1) } : image)))
+          }
+          reader.readAsDataURL(file)
+          continue
+        }
+        if (file.size <= 200000 && typeof file.text === 'function') {
+          file.text().then(text => {
+            if (!sink.isAlive()) return
+            const id = nextPasteId()
+            sink.pasteStash.remember(id, text)
+            const lines = CORE.countLines(text)
+            sink.setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[pasted #${id} +${lines} lines]`)
+          }).catch(() => {})
+          continue
+        }
+        sink.setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}${file.name}`)
+      }
+    }
     /** Registration failures worth showing, since the console is not reachable from the UI. */
     const PROBLEMS = []
     /** /status diagnostics: registration outcome per shortcut, newest last. */
@@ -3839,7 +3908,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
     function InputBar(props) {
       const {
-        t, vim, vimNormal, draft, inputRef, keyCtxRef, pastes, setPastes,
+        t, vim, vimNormal, draft, inputRef, keyCtxRef, pastes, setPastes, pasteStash,
         notice, queued, queueCount, hostQueueCount, sendQueuedNow, sendQueuedItem, deleteQueued, api,
       } = props
       const {
@@ -3851,7 +3920,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const totalQueued = Number.isFinite(queueCount) ? queueCount : queued.length
       const valueRef = React.useRef(value)
       valueRef.current = value
-      const imageSeqRef = React.useRef(0)
 
       const setLocal = next => {
         const current = draft.get()
@@ -3870,18 +3938,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }, [value])
 
       // Tokens are the source of truth for attachments: deleting [img#id] or
-      // [pasted #id] drops the corresponding payload immediately.
+      // [pasted #id] drops the corresponding payload immediately. The paste
+      // stash is this panel's own, so pane B cannot prune pane A.
       React.useEffect(() => {
         const imageIds = referencedImageIds(value)
         setPastes(list => {
           const next = list.filter(image => imageIds.has(String(image.id)))
           return next.length === list.length ? list : next
         })
-        const pasteIds = referencedPasteIds(value)
-        for (let index = PASTES.length - 1; index >= 0; index -= 1) {
-          if (!pasteIds.has(String(PASTES[index].id))) PASTES.splice(index, 1)
-        }
-      }, [value])
+        pasteStash.prune(value)
+      }, [value, pasteStash])
 
       const onKeyDown = React.useCallback(event => {
         const keyContext = keyCtxRef.current
@@ -3959,7 +4025,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               if (typeof pastedText === 'string' && pastedText.length > 800 && !(event.clipboardData && event.clipboardData.files && event.clipboardData.files.length > 0)) {
                 event.preventDefault()
                 const id = nextPasteId()
-                PASTES.push({ id, text: pastedText })
+                pasteStash.remember(id, pastedText)
                 const lines = CORE.countLines(pastedText)
                 const token = `[pasted #${id} +${lines} lines]`
                 const node = event.currentTarget
@@ -3985,7 +4051,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               const base = `${valueRef.current.slice(0, start)}${valueRef.current.slice(end)}`
               const additions = []
               for (const file of files) {
-                const id = `img-${Date.now().toString(36)}-${++imageSeqRef.current}`
+                const id = nextImageId()
                 const token = `[img#${id}]`
                 additions.push({ id, mediaType: file.type, data: '' })
                 const reader = new FileReader()
@@ -4055,6 +4121,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const {
         t, bar, tabs, panelId, ids, byId, pickQuery, setPickQuery, pickCursor,
         setPickCursor, picking, setPicking, chooseSession, openNewSession, setPastes, setDraft,
+        pasteStash, isAlive,
       } = props
       const needle = pickQuery.trim().toLowerCase()
       const rowsOfPicker = (ids || [])
@@ -4107,31 +4174,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               const files = event.dataTransfer && event.dataTransfer.files
               if (!files || files.length === 0) return
               event.preventDefault()
-              for (const file of Array.from(files)) {
-                if (String(file.type).startsWith('image/')) {
-                  const reader = new FileReader()
-                  reader.onload = () => {
-                    const result = String(reader.result || '')
-                    const comma = result.indexOf(',')
-                    if (comma < 0) return
-                    const id = `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
-                    setPastes(list => list.concat({ id, mediaType: file.type, data: result.slice(comma + 1) }))
-                    setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[img#${id}]`)
-                  }
-                  reader.readAsDataURL(file)
-                  continue
-                }
-                if (file.size <= 200000 && typeof file.text === 'function') {
-                  file.text().then(text => {
-                    const id = nextPasteId()
-                    PASTES.push({ id, text })
-                    const lines = CORE.countLines(text)
-                    setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[pasted #${id} +${lines} lines]`)
-                  }).catch(() => {})
-                  continue
-                }
-                setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}${file.name}`)
-              }
+              attachDroppedFiles(Array.from(files), { setPastes, setDraft, pasteStash, isAlive })
             },
           }, [
             h('style', { key: 'css' }, CSS),
@@ -4231,7 +4274,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     }
 
     function useSessionBinding(sessions, sessionId, options) {
-      const { pendingRef, setNotice, onPending } = options
+      const { pendingRef, setNotice, onPending, t, onError } = options
       const [listState, setListState] = React.useState(() => (sessions ? sessions.list.getSnapshot() : null))
       React.useEffect(() => {
         if (!sessions) return undefined
@@ -4260,6 +4303,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         try {
           reference = sessions.retain(sessionId, { source: 'gateway' })
         } catch (reason) {
+          if (typeof onError === 'function') onError()
           setNotice(t('panel.retainFailed', { message: String(reason && reason.message || reason) }))
           return undefined
         }
@@ -4397,8 +4441,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         setLocal, setViewCleared, branchEchoRef, setModelLabel,
         setExpanded, setGroups, pendingRef, historyWalk, historyDraft,
         setPreview, setNotice, setFocus, inputRef, draftHydrated, lastDraftSession,
+        bindingErrorRef,
       } = api
       const [pastes, setPastes] = React.useState([])
+      const pasteStashRef = React.useRef(null)
+      if (pasteStashRef.current === null) pasteStashRef.current = createPasteStash()
       const valueRef = React.useRef('')
       const setterRef = React.useRef(null)
       const sessionRef = React.useRef(sessionId)
@@ -4497,6 +4544,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (setterRef.current) setterRef.current('')
             purge()
           },
+          /**
+           * Replace the visible draft without scheduling a write. Hydration is
+           * not an edit: persisting here is exactly how session A's text landed
+           * in session B's storage key.
+           */
+          hydrate: value => {
+            const next = typeof value === 'function' ? value(valueRef.current) : String(value ?? '')
+            valueRef.current = next
+            if (setterRef.current) setterRef.current(next)
+            return next
+          },
           clearLocal: () => {
             valueRef.current = ''
             if (setterRef.current) setterRef.current('')
@@ -4529,9 +4587,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           } catch { saved = '' }
         }
         if (typeof saved === 'string' && saved !== '' && LAST_SUBMITTED.get(sessionId) === saved) saved = ''
-        // Never replace text the user is currently typing.
-        const current = valueRef.current
-        controllerRef.current.set(current !== '' ? current : (typeof saved === 'string' ? saved : ''))
+        const nextSaved = typeof saved === 'string' ? saved : ''
+        // A different session hydrates strictly from its own draft. Keeping the
+        // live value here copied A's unsent text into B and then wrote it back
+        // to B's key; `lastDraftSession` existed but was never read.
+        if (lastDraftSession.current !== sessionId) {
+          controllerRef.current.hydrate(nextSaved)
+        } else if (valueRef.current === '' && nextSaved !== '') {
+          controllerRef.current.hydrate(nextSaved)
+        }
         lastDraftSession.current = sessionId
         draftHydrated.current = true
         setLocal([])
@@ -4548,12 +4612,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         historyWalk.current = -1
         historyDraft.current = ''
         setPreview(null)
-        setNotice('')
         try { setFocus(localStorage.getItem(`dsh-cli.focus.${sessionId}`) === '1') } catch { setFocus(false) }
+        // Keep a retain/open failure visible; a normal switch still clears.
+        const keepNotice = Boolean(bindingErrorRef && bindingErrorRef.current)
+        if (bindingErrorRef) bindingErrorRef.current = false
+        if (!keepNotice) setNotice('')
         return () => { flushRef.current?.() }
       }, [sessionId])
 
-      return { draft: controllerRef.current, pastes, setPastes }
+      return { draft: controllerRef.current, pastes, setPastes, pasteStash: pasteStashRef.current }
     }
 
     function usePanelActions(api) {
@@ -4562,9 +4629,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         sessionId, entries, displayRows, allRows, rows, summary, title, skills, panelIdRef,
         PROBLEMS, TABS, VERSION, branchEchoRef, life, queued, pastes, getDraft,
         historyWalk, historyDraft, sentQueued, paletteMoved, historyFor,
-        stashFor, PASTES, query, remoteHits, histScope, targets, tabTitles,
+        stashFor, pasteStash, query, remoteHits, histScope, targets, tabTitles,
         modelLabel, focus, vim, vimNormal, ids, byId, setLocal, setOverlay, setNotice, setExpanded,
         setViewCleared, setVim, setVimNormal, setSessionId, setTabTitles,
+        switchSession, canSwitchSession,
         setPickQuery, setPicking, setCursor, setFocus, setAutoPick, setDraft, clearDraftForSession, setPastes,
         setQueued, nextQueueId, setTargets, setModels, setModelNote, setPreview, setAtEntries,
         setAtDir, setAtNote, setQuery, setGroups, setModelLabel, setRemoteHits,
@@ -4783,17 +4851,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           ]
         }
 
-        /** Pick one listed session: the pane layout owns the switch, the view does not. */
+        /** Pick one listed session through the one switch path of this panel. */
         function chooseSession(id) {
           if (typeof id !== 'string' || id === '') return
           setPicking(false)
           setPickQuery('')
-          if (typeof props.onPick === 'function') { props.onPick(id); return }
-          if (typeof props.onSwitch === 'function') { props.onSwitch(id); return }
-          // The in-column view follows the conversation; it cannot switch away.
-          if (fixedSessionId !== null) { setNotice(t('cmd.fixedViewNoSwitch')); return }
-          setAutoPick(true)
-          setSessionId(id)
+          switchSession(id)
         }
 
         async function openNewSession(cwdOverride) {
@@ -4848,9 +4911,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               return
             }
             setLocal([])
-            if (typeof props.onPick === 'function') props.onPick(created)
-            else if (typeof props.onSwitch === 'function') props.onSwitch(created)
-            else setSessionId(created)
+            switchSession(created)
             setPicking(false)
           } catch (error) {
             setNotice(String(error && error.message || error))
@@ -4883,7 +4944,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         async function rewindTo(atSeq) {
           setOverlay(null)
-          if (fixedSessionId !== null) { setNotice(t('cmd.fixedViewNoSwitch')); return }
+          if (!canSwitchSession()) { setNotice(t('cmd.fixedViewNoSwitch')); return }
           try {
             const created = await sessions.fork({ sessionId, atSeq })
             if (!life.isAlive()) return
@@ -4895,8 +4956,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               return
             }
             setLocal([])
-            setSessionId(childId)
             addTab(childId)
+            switchSession(childId)
             setNotice(`${t('rewind.done', { seq: atSeq })} (${String(childId).slice(-8)})`)
           } catch (reason) {
             setNotice(String(reason && reason.message || reason))
@@ -4905,35 +4966,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
 
         function handleDroppedFiles(files) {
-          for (const file of files) {
-            if (String(file.type).startsWith('image/')) {
-              const reader = new FileReader()
-              reader.onload = () => {
-                if (!life.isAlive()) return
-                const result = String(reader.result || '')
-                const comma = result.indexOf(',')
-                if (comma < 0) return
-                setPastes(list => {
-                  const next = list.concat({ mediaType: file.type, data: result.slice(comma + 1) })
-                  setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[img#${next.length}]`)
-                  return next
-                })
-              }
-              reader.readAsDataURL(file)
-              continue
-            }
-            if (file.size <= 200000 && typeof file.text === 'function') {
-              file.text().then(text => {
-                if (!life.isAlive()) return
-                const id = nextPasteId()
-                PASTES.push({ id, text })
-                const lines = CORE.countLines(text)
-                setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}[pasted #${id} +${lines} lines]`)
-              }).catch(() => {})
-              continue
-            }
-            setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}${file.name}`)
-          }
+          attachDroppedFiles(files, {
+            setPastes,
+            setDraft,
+            pasteStash,
+            isAlive: () => life.isAlive(),
+          })
         }
 
         const flushGuard = React.useRef(false)
@@ -5069,7 +5107,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             // optional
           }
 
-          const pasteById = new Map(PASTES.map(item => [String(item.id), item.text]))
+          const pasteById = new Map(pasteStash.entries().map(([id, text]) => [String(id), text]))
           const missing = [...referencedPasteIds(text)].filter(id => !pasteById.has(String(id)))
           if (missing.length > 0) {
             setDraft(text)
@@ -5236,7 +5274,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         t, ctx, sessions, props, fixedSessionId, face: faceRef.current,
         faceRef, sessionId, entries, displayRows, title, summary, skills,
         PROBLEMS, TABS, VERSION, branchEchoRef,
-        addTab, openNewSession, openRewind, rewindTo,
+        addTab, openNewSession, openRewind, rewindTo, switchSession, canSwitchSession,
         setOverlay, setLocal, setNotice, setExpanded, setViewCleared,
         setVim, setVimNormal, setSessionId, setTabTitles, setPickQuery,
         setPicking, setCursor, setFocus, setAutoPick, focus: api.focus, vim: api.vim,
@@ -5407,11 +5445,35 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return () => { if (controller) controller.abort() }
         }, [overlay, skills.length])
 
+        /**
+         * The one session-switch path. A pane owns its layout (`onSwitch`), a
+         * picker owns the list (`onPick`), and a root panel owns its own state;
+         * only the in-column view cannot switch and says so.
+         */
+        function switchSession(id) {
+          if (typeof id !== 'string' || id === '') return false
+          if (typeof props.onPick === 'function') { props.onPick(id); return true }
+          if (typeof props.onSwitch === 'function') { props.onSwitch(id); return true }
+          if (fixedSessionId !== null) { setNotice(t('cmd.fixedViewNoSwitch')); return false }
+          setAutoPick(true)
+          setSessionId(id)
+          return true
+        }
+        function canSwitchSession() {
+          return fixedSessionId === null
+            || typeof props.onPick === 'function'
+            || typeof props.onSwitch === 'function'
+        }
+
         const submitRef = React.useRef(null)
         const pendingRef = React.useRef(null)
+        /** A retain/open failure must survive the session-switch notice reset. */
+        const bindingErrorRef = React.useRef(false)
         const binding = useSessionBinding(sessions, sessionId, {
           pendingRef,
           setNotice,
+          t,
+          onError: () => { bindingErrorRef.current = true },
           onPending: text => { const run = submitRef.current; if (run) run(text) },
         })
         const { listState, ids, byId, entries, setEntries, faceRef, readyIdRef, running, pendingItems, pendingSessionId } = binding
@@ -5708,11 +5770,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return () => { alive = false; clearTimeout(timer); if (controller !== null) controller.abort() }
         }, [overlay, query])
 
-        const { draft, pastes, setPastes } = useDraftAndHistory({
+        const { draft, pastes, setPastes, pasteStash } = useDraftAndHistory({
           sessionId, paneKey, panelIdRef,
           setLocal, setViewCleared, branchEchoRef, setModelLabel,
           setExpanded, setGroups, pendingRef, historyWalk, historyDraft,
           setPreview, setNotice, setFocus, inputRef, draftHydrated, lastDraftSession,
+          bindingErrorRef,
         })
 
         React.useEffect(() => { if (sessionId !== null) addTab(sessionId) }, [sessionId])
@@ -5897,9 +5960,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           queued, pastes, getDraft: draft.get, targets, tabTitles, remoteHits, histScope, query,
           modelLabel, focus, vim, vimNormal, historyWalk, historyDraft, sentQueued,
           flowRef, inputRef, lastEscapeRef, rowsRef, histSearchTerm,
-          paletteMoved, historyFor, stashFor,
+          paletteMoved, historyFor, stashFor, pasteStash,
           setLocal, setOverlay, setNotice, setExpanded, setViewCleared, setVim,
           setVimNormal, setSessionId, setTabTitles, setPickQuery, setPicking,
+          switchSession, canSwitchSession,
           setCursor, setFocus, setAutoPick, setEntries, setDraft: draft.set, clearDraftForSession, setPastes, setQueued: updateQueued, nextQueueId,
           setTargets, setModels, setModelNote, setPreview, setAtEntries, setAtDir,
           setAtNote, setHostCommands, setQuery, setGroups, setModelLabel,
@@ -5909,7 +5973,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           focusRows, relativeAgo, formatAge, normalizeMode, nextMode, MODES,
           KEY_SHEET, COMMAND_SPECS, HELP_GROUPS, OVERLAY_SPECS, KEY_SPECS,
           dispatchOverlayKey, overlayTitleFor, overlayBodyFor, formatHelp,
-          PASTES,
         }
         const actions = usePanelActions(actionApi)
         const {
@@ -6022,7 +6085,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           h, t, setOverlay, preview, turnNumbers, setGroups, groupRows, displayRows,
           flowRef, todosNow, atEntries, atNote, query, atDir, setDraft: draft.set, loadAtEntries,
           setQuery, historyList, cursor, setCursor, setHistScope, relativeAgo, remoteLoading,
-          setAutoPick, setSessionId, setNotice, commands: COMMANDS, hostCommands,
+          setAutoPick, setSessionId, switchSession, setNotice, commands: COMMANDS, hostCommands,
           skills, statusSections, keySheet: KEY_SHEET, models, modelNote,
           historyRef, historyNarrow,
           describeModel, faceRef, targets, rewindTo, chooseModel, paletteMoved,
@@ -6128,6 +6191,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             openNewSession,
             setPastes,
             setDraft: draft.set,
+            pasteStash,
+            isAlive: () => life.isAlive(),
           })
         }
 
@@ -6231,6 +6296,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             keyCtxRef,
             pastes,
             setPastes,
+            pasteStash,
             notice,
             queued,
             queueCount: queued.length,
