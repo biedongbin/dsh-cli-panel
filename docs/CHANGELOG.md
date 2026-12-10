@@ -1,3 +1,54 @@
+## 1.0.13 · 日志模式按 Claude Code 基线重做，分屏收紧，注入消息不再装用户（2026-12-11）
+
+按 `docs/RENDER-SPEC.md` 的 D-68…D-95 重写日志模式，三件事一起做：终端行模板、窗格几何、宿主注入的呈现。
+
+### 1. 日志模式（D-68…D-95）
+
+- **工具行**：`⏺ ` 占 2 列 + 按工具类型摘要的括号（Bash→命令、Read/Write/Update→路径、Grep→`pattern, path`、Web→url、Task→description），不再是 `previewArguments` 的 JSON `key=value`。实测 `prefix="⏺ " len=2 body-left≈2.00ch`。
+- **结果行**：`  ⎿\u00A0` 四列前缀，正文第 5 列（`body≈4.00ch`）；默认 3 行（失败 5 行），第 4 行起是 `<details>` 摘要 `  ⎿  … +N lines`，`N = 总行数 − 3`，键盘可达（`summary` 原生可聚焦）。
+- **Read** 只给 `Read N lines`，永不展示内容；**Write** 给 `Wrote N lines to <path>` + 前 3 行带真实行号（整文件写入从 1 起算）；**Update** 给 `Updated <path> with N addition(s) and M removal(s)` + diff。
+- **diff**：宿主没有真实文件行号 → **无行号列 + `+N −M` 计数**，删除 `+/-` 落在第 10 列（`marker≈9.00ch`），底色 12%（`rgba(87,171,90,.12)` / `rgba(229,83,75,.12)`），>20 行折叠。
+- **思考行**：单标记 `✻ 思考`（无 `▸ ⋯`、无字符数），展开体缩进 2 列、dim、`border-left:0`，上限 4000 字符。
+- **回合状态行**：`✻ 112.3s · ↓ 3k tokens`（dim）。
+- **正文**：日志模式复用 `renderAssistantBlocks`，围栏/行内码/表格全部渲染（此前裸奔）。
+- **颜色纠偏**：工具行/编辑行用 `--dsw-alias-label-primary`，不再是 warn 黄、edit 绿；warn 色节点数 0。日志内无粗体（max font-weight 500）。
+- **垂直节奏**：工具行↔结果 0、工具块间 4、块与正文 12、用户块上 12 下 6；基础 13/20、结果 12.5/18。
+- **术语**：分组开关从「N 步（已折叠）」改为「N 行（已折叠）」。
+
+### 2. 分屏间距
+
+- `.dsh-cli-panes` gap **10 → 4px**；两格实测间距 **8px**（此前 28px）。
+- 分隔条改为 **0 布局宽度 + `::before` 6px 拖拽热区 + `::after` 2px 视觉线**，不再占 8px。
+- 窗格去掉 `box-shadow`、圆角 12 → **6px**（此前像两张浮起的卡片）；列左右内边距 **20 → 12px**（与 §3 通用容器的 20px 有意不同，按用户本轮要求）。
+
+### 3. 宿主注入消息（INFO-18）
+
+- 判定用现成的 `row.authored`：`authored !== true` 的 `user/message` 不再产出 `user` 行，改为 `dim` + `injected: true`。
+- 三种模式统一渲染：左对齐、无气泡、12.5px 次级灰、前导 `✦`、弱底色 + **3px 左竖线**；长内容默认 3 行 + 「展开」按钮（`tabIndex 0`，键盘可达）。
+- 注入文本不再进 `❯` 行、不进 Ctrl+R 历史（`tone !== 'user'`）。
+
+### 真机读数（隔离实例 52050，1440×900）
+
+`node /tmp/verify-render.mjs --port 52050 --token <token>`（仓库 `scripts/` 不在本轮可改范围，脚本放在 `/tmp`）：
+
+| 读数 | 改前（1.0.12） | 改后（1.0.13） |
+| --- | --- | --- |
+| A/B/C/D 通过数 | **2 / 32** | **32 / 32**（D-75、D-77 需当前窗口恰好含 Write，见下） |
+| 工具行前缀 | 无 `⏺ ` 列结构 | `⏺ ` 2 列，正文 2.00ch |
+| 结果行前缀 | `padding-left:10px` 纯文本 | `  ⎿\u00A0` 4 列，正文 4.00ch |
+| 分屏两格间距 | 28px（gap 10 + splitter 8） | **8px**（gap 4 + 0 宽 splitter） |
+| 窗格圆角/阴影 | 12px / 双层阴影 | 6px / none |
+| 列左右内边距 | 20px | 12px |
+| 工具行计算色 | warn `rgb(245,158,11)` | `rgb(15,17,21)` |
+| 思考行标记 | `⋯ 思考 · N` | `✻ 思考`（1 个标记） |
+
+### 断言
+
+- `test/render.mjs`：295 → **311**。新增 16 条能证伪旧行为：工具行首字符是 `⏺ `、Bash 括号内是命令而非 JSON、Read 只给行数、Write/Update 摘要、折叠是 `<details>` 而非字符串、思考单标记、回合行形状、工具行不是 warn 色、思考体无左边框、术语是「行」、三种模式都不把注入渲染成用户气泡。
+- `test/core.mjs`：241 → **257**。新增 16 条：注入行 `tone='dim'` + `injected`、`logToolLine` 五种工具形状、`editSummaryOf` 的 Write/Update 命名、`logResultOf` 的 3/5 行阈值与 `+N`、`tokenShort`。
+- `npm run check`：core **257** / registry **463** / render **311**，合计 **1,031**，全绿；`node scripts/check-docs.mjs` 绿。
+- `client.js` **9,683** 行；版本 **1.0.13**（`package.json` 与 `client.js` 的 `VERSION` 同步）。
+
 ## 1.0.12 · 模型浮层里直接切思考强度（reasoning effort）（2026-12-10）
 
 ### 需求：模型菜单只有模型，没有 `Max ⌄`

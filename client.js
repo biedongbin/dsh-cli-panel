@@ -239,10 +239,139 @@ const CORE = (() => {
       ].slice(0, 200)
       return {
         file,
+        name: /write|create_file/i.test(name) ? 'Write' : 'Update',
         added: countLines(newText),
         removed: countLines(oldText),
+        content: newText,
         diff: diff.length > 0 ? diff : undefined,
       }
+    }
+
+    // ---------------------------------------------------- terminal (log) lines
+    /** Claude Code's name for a tool; MCP prefixes are stripped first. */
+    const TOOL_LABELS = {
+      bash: 'Bash',
+      read: 'Read',
+      read_image: 'Read',
+      write: 'Write',
+      edit: 'Update',
+      str_replace_editor: 'Update',
+      create_file: 'Write',
+      grep: 'Grep',
+      glob: 'Glob',
+      web_search: 'WebSearch',
+      web_fetch: 'WebFetch',
+      subagent: 'Task',
+      subagent_fork: 'Task',
+      send_message: 'Send',
+      wait_agent: 'Wait',
+      list_agents: 'Agents',
+      interrupt_agent: 'Interrupt',
+      todo_write: 'Todo',
+    }
+
+    /** @returns the tool's terminal display name (`bash` → `Bash`). */
+    function toolLabelOf(name) {
+      const raw = String(name || 'tool')
+      const bare = raw.replace(/^mcp__[^_]+_+/i, '')
+      const exact = TOOL_LABELS[bare.toLowerCase()]
+      if (exact !== undefined) return exact
+      if (/web_?search|websearch/i.test(bare)) return 'WebSearch'
+      if (/web_?fetch|webfetch|webreader|fetch/i.test(bare)) return 'WebFetch'
+      return bare.slice(0, 1).toUpperCase() + bare.slice(1)
+    }
+
+    /**
+     * The text inside a tool's parentheses in the terminal: a **typed** summary
+     * (command / path / pattern / url / description), never a JSON preview.
+     * @returns one line, at most 120 characters.
+     */
+    function logArgsOf(name, raw) {
+      const source = String(raw === undefined || raw === null ? '' : raw)
+      let parsed = null
+      try {
+        parsed = JSON.parse(source)
+      } catch {
+        parsed = null
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return clip(source.replace(/\s+/g, ' '), 120)
+      const pick = (...keys) => {
+        for (const key of keys) {
+          const value = parsed[key]
+          if (typeof value === 'string' && value.trim() !== '') return value.trim()
+        }
+        return ''
+      }
+      const lower = String(name || '').toLowerCase()
+      const oneLine = value => clip(value.split('\n')[0], 120)
+      if (/bash|shell|exec|terminal|run/.test(lower)) return oneLine(pick('command', 'description') || '')
+      if (/read|write|edit|patch|str_replace|create_file/.test(lower)) return oneLine(pick('file_path', 'path', 'file') || '')
+      if (/grep/.test(lower)) {
+        const pattern = pick('pattern', 'query')
+        const path = pick('path')
+        return oneLine(path === '' ? pattern : `${pattern}, ${path}`)
+      }
+      if (/glob/.test(lower)) return oneLine(pick('pattern') === '' ? pick('path') : pick('pattern'))
+      if (/web|fetch|browse/.test(lower)) return oneLine(pick('url', 'query') || '')
+      if (/subagent|task|agent|message/.test(lower)) return oneLine(pick('description', 'prompt', 'agent', 'agent_id', 'name') || '')
+      for (const value of Object.values(parsed)) {
+        if (typeof value === 'string' && value.trim() !== '') return oneLine(value.trim())
+      }
+      return clip(source.replace(/\s+/g, ' '), 120)
+    }
+
+    /** @returns the whole tool line: `⏺ Bash(ls -la)` (prefix is 2 columns). */
+    function logToolLine(row) {
+      const label = row && row.toolLabel !== undefined ? row.toolLabel : toolLabelOf(row && row.toolName)
+      const args = row && row.toolLineArgs !== undefined ? row.toolLineArgs : logArgsOf(row && row.toolName, row && row.toolArgsRaw)
+      return `\u23FA ${label}(${args})`
+    }
+
+    /** `1234` → `1.2k`; the turn status line in the terminal. */
+    function tokenShort(count) {
+      if (!(count > 0)) return ''
+      return count >= 1000 ? `${Math.round(count / 100) / 10}k` : String(count)
+    }
+
+    /** `12` → `12 additions`; singular forms matter in the summary line. */
+    function plural(count, one, many) {
+      return `${count} ${count === 1 ? one : many}`
+    }
+
+    /**
+     * The result block of one tool, cut for the terminal: 3 lines (5 for a
+     * failure), plus the count the fold control shows. Read gets a line count
+     * instead of its content; Write/Update get the summary Claude prints.
+     * @returns `{ head, more, raw, label }`.
+     */
+    function logResultOf(row) {
+      const raw = String(row && row.raw !== undefined ? row.raw : (row && row.text !== undefined ? row.text : ''))
+      const lines = raw.replace(/\r/g, '').split('\n')
+      const total = countLines(raw)
+      const label = toolLabelOf(row && row.toolName)
+      const edit = row && row.edit ? row.edit : null
+      if (label === 'Read') return { head: [`Read ${total} lines`], more: 0, raw: '', label }
+      if (edit !== null && edit.name === 'Write') {
+        return { head: [`Wrote ${countLines(edit.content)} lines to ${edit.file}`], more: 0, raw: '', label }
+      }
+      if (edit !== null && edit.name === 'Update') {
+        return {
+          head: [`Updated ${edit.file} with ${plural(edit.added, 'addition', 'additions')} and ${plural(edit.removed, 'removal', 'removals')}`],
+          more: 0,
+          raw: '',
+          label,
+        }
+      }
+      if (label === 'Grep') {
+        const hits = lines.filter(line => /^[^:\n]+:\d+:/.test(line)).length
+        if (hits > 0) {
+          const files = new Set(lines.filter(line => /^[^:\n]+:\d+:/.test(line)).map(line => line.slice(0, line.indexOf(':')))).size
+          return { head: [`${hits} matches in ${files} files`], more: Math.max(0, total - hits), raw: lines.slice(hits).join('\n'), label }
+        }
+      }
+      const shown = row && row.tone === 'error' ? 5 : 3
+      const head = lines.slice(0, shown)
+      return { head, more: Math.max(0, total - shown), raw: lines.slice(shown).join('\n'), label }
     }
 
     /**
@@ -289,7 +418,7 @@ const CORE = (() => {
         if (text === '') return []
         const kind = String(chunk && chunk.type || '')
         if (/reason|thinking/i.test(kind)) {
-          return [{ tone: 'reason', text: `⋯ ${tr('row.thinking')} · ${text.length}`, full: text, chars: text.length, streaming: true }]
+          return [{ tone: 'reason', text: `\u273B ${tr('row.thinking')}`, full: text, chars: text.length, streaming: true }]
         }
         if (/tool.*(result|output)/i.test(kind)) {
           return [{ tone: 'output', text, streaming: true }]
@@ -325,12 +454,16 @@ const CORE = (() => {
             .replace(/\n{3,}/g, '\n\n')
             .trim()
           if (text !== '' || images.length > 0) {
+            // A Host injection is not a prompt: it leaves the `❯` shape and the
+            // user bubble for a dim notice row, in all three modes (INFO-18).
+            const injected = authored !== true
             const row = {
-              tone: 'user',
-              text: text === '' ? '' : `❯ ${text}`,
+              tone: injected ? 'dim' : 'user',
+              text: injected ? text : (text === '' ? '' : `❯ ${text}`),
               at: typeof entry.event.time === 'number' ? entry.event.time : undefined,
               authored,
             }
+            if (injected) row.injected = true
             if (images.length > 0) row.images = images
             rows.push(row)
           }
@@ -347,7 +480,10 @@ const CORE = (() => {
             if (reasoning !== '') {
               rows.push({
                 tone: 'reason',
-                text: `⋯ ${tr('row.thinking')} · ${reasoning.length}`,
+                // One marker, no character count: the terminal prints
+                // `✻ 思考` (§3.0.5). Duration is not in entries, so it is
+                // omitted rather than invented.
+                text: `✻ ${tr('row.thinking')}`,
                 full: reasoning.slice(0, 4000),
                 chars: reasoning.length,
               })
@@ -371,13 +507,26 @@ const CORE = (() => {
               added: edit.added,
               removed: edit.removed,
               diff: edit.diff,
+              toolName: String(data.name || ''),
+              toolArgsRaw: String(data.arguments === undefined ? '' : data.arguments),
+              toolLabel: edit.name,
+              edit,
             }]
           }
           const name = String(data.name || 'tool')
           const args = previewArguments(data.arguments)
           const fullLine = `⏺ ${name}(${args})`
           const shortLine = fullLine.length > 140 ? `${fullLine.slice(0, 140)}…` : fullLine
-          return [{ tone: 'tool', text: shortLine, full: fullLine.length > 140 ? fullLine : undefined, dot: 'run', toolName: name, toolArgs: args }]
+          return [{
+            tone: 'tool',
+            text: shortLine,
+            full: fullLine.length > 140 ? fullLine : undefined,
+            dot: 'run',
+            toolName: name,
+            toolArgs: args,
+            toolArgsRaw: String(data.arguments === undefined ? '' : data.arguments),
+            toolLineArgs: logArgsOf(name, data.arguments),
+          }]
         }
         case 'tool/result': {
           const raw = asText(data.message ?? data).trim()
@@ -385,11 +534,19 @@ const CORE = (() => {
           if (raw === '') return []
           const lines = raw.split('\n')
           const total = countLines(raw)
-          const head = total > 6 ? lines.slice(0, 6) : lines
+          // §3.0.3: 3 lines in every mode, 5 for a failure (an error must be
+          // visible). `raw` keeps the whole text for the terminal's fold.
+          const shown = failed ? 5 : 3
+          const head = lines.slice(0, shown)
           const clipped = head.join('\n').slice(0, TOOL_OUTPUT_MAX)
-          const more = total > 6 ? `\n… +${total - 6} lines (${tr('row.more')})` : ''
-          const row = { tone: failed ? 'error' : 'output', text: clipped + more, toolId: data.id || data.toolId || data.name }
-          if (total > 6) row.full = raw.slice(0, TOOL_OUTPUT_MAX * 4)
+          const more = total > shown ? `\n… +${total - shown} lines (${tr('row.more')})` : ''
+          const row = {
+            tone: failed ? 'error' : 'output',
+            text: clipped + more,
+            raw: raw.slice(0, TOOL_OUTPUT_MAX * 4),
+            toolId: data.id || data.toolId || data.name,
+          }
+          if (total > shown) row.full = raw.slice(0, TOOL_OUTPUT_MAX * 4)
           return [row]
         }
         case 'turn/end': {
@@ -429,6 +586,11 @@ const CORE = (() => {
       }
       let currentTurn = null
       let currentStep = null
+      // Per-call bookkeeping so a result knows which tool it belongs to (the
+      // result event carries no name) and so a turn can total its output tokens.
+      const calls = new Map()
+      let lastCall = null
+      const turnTokens = new Map()
       for (const entry of entries || []) {
         const event = entry && entry.type === 'event' ? entry.event : null
         if (event && event.type === 'turn/start' && event.data && event.data.turn !== undefined) currentTurn = event.data.turn
@@ -436,16 +598,36 @@ const CORE = (() => {
         if (event && event.type === 'turn/start' && typeof event.time === 'number') {
           turnStart.set(event.data && event.data.turn, event.time)
         }
+        if (event && event.type === 'assistant/message' && currentTurn !== null) {
+          const message = (event.data && event.data.message) || event.data || {}
+          const usage = message.usage || (event.data && event.data.usage) || {}
+          const output = Number(usage.outputTokens)
+          if (output > 0) turnTokens.set(currentTurn, (turnTokens.get(currentTurn) || 0) + output)
+        }
         if (event && event.type === 'turn/end') {
           const started = turnStart.get(event.data && event.data.turn)
           if (typeof started === 'number' && typeof event.time === 'number') {
             const seconds = Math.max(0, Math.round((event.time - started) / 100) / 10)
-            rows.push({ tone: 'dim', text: `· ${tr('row.elapsed')} ${seconds}s` })
+            rows.push({
+              tone: 'dim',
+              text: `· ${tr('row.elapsed')} ${seconds}s`,
+              turn: event.data && event.data.turn,
+              turnStats: { seconds, tokens: turnTokens.get(event.data && event.data.turn) || 0 },
+            })
             continue
           }
         }
-        if (event && event.type === 'tool/call' && typeof event.time === 'number') pendingCallTime = event.time
-        if (event && event.type === 'tool/call') lastCallRow = null
+        if (event && event.type === 'tool/call') {
+          if (typeof event.time === 'number') pendingCallTime = event.time
+          lastCall = {
+            name: String((event.data && event.data.name) || ''),
+            args: String((event.data && event.data.arguments) || ''),
+            edit: editSummaryOf(event.data),
+          }
+          const callId = event.data && (event.data.callId !== undefined ? event.data.callId : event.data.id)
+          if (callId !== undefined) calls.set(String(callId), lastCall)
+          lastCallRow = null
+        }
         if (event && event.type === 'tool/result' && typeof event.time === 'number' && pendingCallTime !== null) {
           const seconds = Math.max(0, Math.round((event.time - pendingCallTime) / 100) / 10)
           pendingCallTime = null
@@ -453,11 +635,21 @@ const CORE = (() => {
           const failed = Boolean(event.data && event.data.isError)
           if (lastCallRow !== null) lastCallRow.dot = failed ? 'fail' : 'ok'
           if (failed) produced.push({ tone: 'dim', text: `· ${tr('row.failHint')}` })
+          const resultId = event.data && (
+            (event.data.message && (event.data.message.toolCallId
+              || (event.data.message.source && event.data.message.source.callId)))
+            || event.data.toolCallId || event.data.callId || event.data.id)
+          const call = (resultId !== undefined && calls.get(String(resultId))) || lastCall
           if (produced.length > 0) {
             produced[0].text = `${produced[0].text}\n  ${tr('row.toolTook')} ${seconds}s`
             produced[0].seconds = seconds
           }
           for (const row of produced) {
+            if (call !== null) {
+              row.toolName = call.name
+              row.toolArgsRaw = call.args
+              if (call.edit !== null && call.edit !== undefined) row.edit = call.edit
+            }
             if (currentTurn !== null) row.turn = currentTurn
             if (row.step === undefined) row.step = event.data && event.data.step !== undefined ? event.data.step : currentStep
             row.transient = false
@@ -885,6 +1077,11 @@ const CORE = (() => {
     clip,
     previewArguments,
     editSummaryOf,
+    toolLabelOf,
+    logArgsOf,
+    logToolLine,
+    logResultOf,
+    tokenShort,
     rowsOfEntry,
     isUserAuthored,
     trimPromptHistory,
@@ -3200,7 +3397,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
       asText, describeEnd, clip, previewArguments, editSummaryOf, rowsOfEntry,
       isUserAuthored, trimPromptHistory, readPromptHistory, writePromptHistory,
       buildRows, focusRows, groupRows, shortNumber, ansiSegments, stripAnsi,
-      linkify, markdownBlocks,
+      linkify, markdownBlocks, toolLabelOf, logArgsOf, logToolLine, logResultOf, tokenShort,
     } = CORE
 
     /** Set by `apply`: the right-panel entry points and the Session in view. */
@@ -3209,7 +3406,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.12'
+    const VERSION = '1.0.13'
 
     // ---------------------------------------------------------------------- css
 
@@ -3339,7 +3536,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 .dsh-cli-tab-label { background: none; border: 0; font: inherit; font-size: 11px; color: var(--dsw-alias-label-secondary);
   padding: 1px 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dsh-cli-tab.active .dsh-cli-tab-label { color: var(--dsw-alias-label-primary); }
-.dsh-cli-pane-head { display: flex; align-items: center; gap: 2px; padding: 6px 8px 0; background: var(--dcli-surface-raised); border-radius: 10px 10px 0 0; border-bottom: 1px solid var(--dsw-alias-border-l1); position: relative; }
+.dsh-cli-pane-head { display: flex; align-items: center; gap: 2px; padding: 6px 8px 0; background: var(--dcli-surface-raised); border-radius: 6px 6px 0 0; border-bottom: 1px solid var(--dsw-alias-border-l1); position: relative; }
 .dsh-cli-pane-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; flex: 0 1 auto; }
 .dsh-cli-pane-tab { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; padding: 5px 10px; border: 1px solid transparent; border-bottom: none; border-radius: var(--dcli-radius) var(--dcli-radius) 0 0; font-size: 12px; color: var(--dcli-muted); cursor: pointer; white-space: nowrap; }
 .dsh-cli-pane-tab.active { background: var(--dcli-surface); border-color: var(--dcli-border); color: var(--dcli-ink); font-weight: 500; position: relative; top: 1px; }
@@ -3359,15 +3556,25 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 .dsh-cli-pane-menu-empty { color: var(--dcli-subtle); font-size: 12px; padding: 6px 8px; }
 .dsh-cli-pane-empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; position: relative; }
 .dsh-cli-pane-pick { border: 1px dashed var(--dsw-alias-border-l2); border-radius: var(--dcli-radius); background: none; color: var(--dsw-alias-label-secondary); font: inherit; padding: 10px 16px; cursor: pointer; }
-.dsh-cli-panes { display: flex; flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; min-height: 0; gap: 10px; padding: var(--dcli-pad-x); position: relative; overflow: auto; background: var(--dcli-surface-2); }
-.dsh-cli-panes .dsh-cli-pane-splitter { flex: 0 0 8px; align-self: stretch; cursor: col-resize; border-radius: 4px; position: relative; z-index: 2; }
-.dsh-cli-pane-splitter-column { flex: 0 0 8px; width: auto; height: 8px; cursor: row-resize; }
-.dsh-cli-pane-splitter:hover { background: var(--dsw-alias-brand-primary); opacity: 0.35; }
+.dsh-cli-panes { display: flex; flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; min-height: 0; gap: 4px; padding: var(--dcli-pad-x); position: relative; overflow: auto; background: var(--dcli-surface-2); }
+/* Zero layout width: the 2px line and the 6px drag zone are painted by
+   pseudo-elements, so the panes keep their 4px gap instead of paying 8px for
+   a bar nobody sees. */
+.dsh-cli-panes .dsh-cli-pane-splitter { flex: 0 0 0; width: 0; align-self: stretch; cursor: col-resize; position: relative; z-index: 3; }
+.dsh-cli-panes .dsh-cli-pane-splitter::before { content: ''; position: absolute; top: 0; bottom: 0; left: -3px; right: -3px; cursor: col-resize; background: transparent; }
+.dsh-cli-panes .dsh-cli-pane-splitter::after { content: ''; position: absolute; top: 6px; bottom: 6px; left: -1px; width: 2px; border-radius: 1px; background: var(--dcli-border-strong); }
+.dsh-cli-panes .dsh-cli-pane-splitter:hover::after { background: var(--dsw-alias-brand-primary); }
+.dsh-cli-pane-splitter-column { flex: 0 0 0; width: auto; height: 0; cursor: row-resize; }
+.dsh-cli-pane-splitter-column::before { content: ''; position: absolute; left: 0; right: 0; top: -3px; bottom: -3px; cursor: row-resize; }
+.dsh-cli-pane-splitter-column::after { content: ''; position: absolute; left: 6px; right: 6px; top: -1px; height: 2px; width: auto; border-radius: 1px; background: var(--dcli-border-strong); }
+.dsh-cli-pane-splitter-column:hover::after { background: var(--dsw-alias-brand-primary); }
 .dsh-cli-pane[data-drop-side] { outline: 2px dashed var(--dsw-alias-brand-primary); outline-offset: -3px; }
 .dsh-cli-pane { flex: 1 1 0; min-width: 0; min-height: 0; max-height: 100%; display: flex;
-  flex-direction: column; border: 1px solid var(--dcli-border-strong); border-radius: 12px;
+  flex-direction: column; border: 1px solid var(--dcli-border-strong); border-radius: 6px;
   overflow: visible; position: relative; background: var(--dcli-surface);
-  box-shadow: 0 1px 2px var(--dcli-shadow-1), 0 6px 16px var(--dcli-shadow-3); }
+  /* Flat panes: a shadow made the two panes read as two floating cards with a
+     void between them. */
+  box-shadow: none; }
 .dsh-cli-panes-three .dsh-cli-pane { flex: 1 1 0; max-width: none; }
 .dsh-cli-panes-column { flex-direction: column; flex-wrap: nowrap; overflow: auto; }
 .dsh-cli-panes-column .dsh-cli-pane { width: 100%; max-width: 100%; flex: 1 1 auto; min-height: 120px; }
@@ -3389,7 +3596,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
   padding: 0; white-space: pre-wrap; word-break: break-word; }
 /* The transcript fills its pane: the column is the flow's width and the text
    starts at the left padding, never centred. */
-.dsh-cli-column { width: 100%; max-width: none; margin: 0; padding: 16px 20px 24px;
+.dsh-cli-column { width: 100%; max-width: none; margin: 0; padding: 16px 12px 24px;
   padding-bottom: calc(24px + var(--dcli-composer-h, 96px)); min-height: 100%; box-sizing: border-box; }
 .dsh-cli-scroll-bottom { position: absolute; right: 14px; bottom: calc(var(--dcli-composer-h, 96px) + 12px); z-index: 5;
   border: 1px solid var(--dcli-border); border-radius: 999px; background: var(--dcli-surface);
@@ -3436,6 +3643,68 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 .dsh-cli-row.output { color: var(--dsw-alias-label-secondary); padding-left: 10px; }
 .dsh-cli-row.dim { color: var(--dsw-alias-state-idle-primary); }
 .dsh-cli-row.error { color: var(--dsw-alias-state-error-primary); }
+
+/* ------------------------------------------------ terminal (log) mode ---- */
+/* §3.0 is the baseline: 13/20 grid, the record glyph takes 2 columns, the
+   result glyph takes 4, tool lines carry no colour, nothing is bold, and
+   results are 12.5/18. */
+.dsh-cli-column[data-mode="log"] { font-size: 13px; line-height: 20px; }
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.user { margin: 12px 0 6px; }
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.tool,
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.edit { color: var(--dsw-alias-label-primary); margin: 4px 0 0; font-weight: 400; }
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant { margin: 12px 0 0; }
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.output { color: var(--dsw-alias-label-secondary); margin: 0; padding-left: 0; font-size: 12.5px; line-height: 18px; }
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.dim { margin: 2px 0; }
+.dsh-cli-column[data-mode="log"] .dsh-cli-group-toggle { margin: 4px 0; }
+.dsh-cli-log-tool { display: grid; grid-template-columns: 2ch 1fr; margin: 0; }
+.dsh-cli-log-tool .dsh-cli-log-toolline { grid-column: 2; white-space: pre-wrap; }
+.dsh-cli-log-prefix { grid-column: 1; white-space: pre; }
+.dsh-cli-log-result { color: var(--dsw-alias-label-secondary); }
+.dsh-cli-log-rline { display: grid; grid-template-columns: 4ch 1fr; }
+.dsh-cli-log-rline > span:last-child { grid-column: 2; white-space: pre-wrap; }
+.dsh-cli-log-code { padding-left: 3ch; font-size: 12.5px; line-height: 18px; }
+.dsh-cli-log-codeline { display: grid; grid-template-columns: 5ch 1fr; }
+.dsh-cli-log-lineno { text-align: right; opacity: 0.45; user-select: none; white-space: pre; }
+.dsh-cli-log-codetext { white-space: pre-wrap; }
+.dsh-cli-log-diffline { display: grid; grid-template-columns: 6ch 1ch 1fr; }
+.dsh-cli-log-diffline.add { background: rgba(87, 171, 90, 0.12); color: var(--dsw-alias-state-success-primary); }
+.dsh-cli-log-diffline.del { background: rgba(229, 83, 75, 0.12); color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-log-diffline.ctx { opacity: 0.75; }
+.dsh-cli-log-fold { margin: 0; }
+.dsh-cli-log-fold > summary { list-style: none; cursor: pointer; display: grid; grid-template-columns: 4ch 1fr; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-log-fold > summary::-webkit-details-marker { display: none; }
+.dsh-cli-log-fold > summary::before { content: none; }
+.dsh-cli-log-fold > summary:hover { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-log-full { margin: 2px 0 0; padding: 2px 0 0 4ch; font: inherit; font-size: 12px; line-height: 18px; white-space: pre-wrap; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-row.reason.dsh-cli-log-think { border-left: 0; padding-left: 0; margin: 2px 0; font-style: normal; opacity: 1; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-log-think > summary { list-style: none; cursor: pointer; font-style: normal; }
+.dsh-cli-log-think > summary::-webkit-details-marker { display: none; }
+.dsh-cli-log-think > summary::before { content: none; }
+.dsh-cli-log-think > summary::before { content: none; }
+.dsh-cli-log-thinkmark { opacity: 0.85; }
+.dsh-cli-log-thinkbody { margin: 0; padding: 2px 0 2px 2ch; border: 0; font: inherit; font-size: 12.5px; line-height: 18px; white-space: pre-wrap; color: var(--dsw-alias-label-secondary); opacity: 0.8; }
+.dsh-cli-log-turn { margin: 10px 0 4px; color: var(--dsw-alias-label-secondary); opacity: 0.85; }
+.dsh-cli-log-md { margin: 12px 0 0; display: flow-root; }
+.dsh-cli-log-md .dsh-cli-h, .dsh-cli-log-md strong, .dsh-cli-log-md b,
+.dsh-cli-column[data-mode="log"] .dsh-cli-table th, .dsh-cli-column[data-mode="log"] .dsh-cli-h { font-weight: 500; }
+/* §3.0.2: Claude never emits bold in the terminal; hierarchy is dim + grey only. */
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant * { font-weight: inherit; }
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant .dsh-cli-h,
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant strong,
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant b,
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant th { font-weight: 500; }
+/* Host injection (INFO-18): never a bubble, never the prompt glyph, never
+   brand colour. */
+.dsh-cli-note-inject { margin: 8px 0; padding: 5px 10px 5px 9px; border-left: 3px solid var(--dsw-alias-border-l2);
+  background: rgba(16, 24, 40, 0.04); border-radius: 0 6px 6px 0; color: var(--dsw-alias-label-secondary);
+  font-size: 12.5px; line-height: 18px; font-family: var(--dcli-ui-font); }
+.dsh-cli-note-inject-head { display: flex; gap: 6px; align-items: flex-start; }
+.dsh-cli-note-inject-icon { flex: none; opacity: 0.7; }
+.dsh-cli-note-inject-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.dsh-cli-note-inject-text.is-clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.dsh-cli-note-inject-more { margin: 4px 0 0 16px; border: 0; background: none; color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 11.5px; line-height: 16px; cursor: pointer; padding: 0; text-decoration: underline; }
+.dsh-cli-note-inject-more:hover { color: var(--dsw-alias-brand-primary); }
 .dsh-cli-cta { margin-top: 8px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer;
   border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: none; color: inherit; }
 .dsh-cli-cta:hover { border-color: var(--dsw-alias-brand-primary); }
@@ -4540,8 +4809,215 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return [h('div', { key, className: 'dsh-cli-native-stream' }, text)]
         }
       }
+        /**
+         * Host-injected notice (INFO-18). Never a user bubble: left aligned,
+         * no bubble, 12.5px secondary, one leading glyph, a weak tint with a
+         * 3px left rule, and 3 lines until the reader expands it.
+         */
+        function renderNotice(row, rowKey) {
+          const text = stripAnsi(String(row.text || ''))
+          const lines = text.split('\n')
+          const open = expanded[rowKey] === true
+          const head = open ? lines : lines.slice(0, 3)
+          const more = Math.max(0, lines.length - 3)
+          // A single long paragraph wraps past three rows without having four
+          // logical lines, so the block is also long when its text is.
+          const long = more > 0 || text.length > 180
+          return h('div', {
+            key: `n${rowKey}`,
+            className: 'dsh-cli-note-inject',
+            'data-turn': row.turn === undefined ? undefined : String(row.turn),
+          }, [
+            h('div', { key: 'h', className: 'dsh-cli-note-inject-head' }, [
+              h('span', { key: 'i', className: 'dsh-cli-note-inject-icon' }, '\u2726'),
+              h('span', { key: 't', className: `dsh-cli-note-inject-text${long && !open ? ' is-clamped' : ''}` }, head.join('\n')),
+            ]),
+            long ? h('button', {
+              key: 'm',
+              type: 'button',
+              className: 'dsh-cli-note-inject-more',
+              'aria-expanded': open ? 'true' : 'false',
+              onClick: () => setExpanded(value => ({ ...value, [rowKey]: !open })),
+            }, open ? t('row.less') : (more > 0 ? `${t('row.expand')} \u00b7 \u2026 +${more}` : t('row.expand'))) : null,
+          ])
+        }
+
+        /** `  ⎿\u00A0` — 2 spaces + U+23BF + NBSP, four columns in the grid. */
+        const termPrefix = () => h('span', { key: 'p', className: 'dsh-cli-log-prefix' }, '  \u23BF\u00A0')
+
+        /** One rendered result line, prefixed with the four-column `⎿` gutter. */
+        function termLine(line, order, extra) {
+          return h('div', { key: `l${order}`, className: `dsh-cli-log-rline${extra === undefined ? '' : ` ${extra}`}` }, [
+            termPrefix(),
+            h('span', { key: 't' }, line),
+          ])
+        }
+
+        /** A fold control whose summary keeps the `  ⎿ ` prefix (D-53). */
+        function termFold(summary, body, key) {
+          return h('details', { key, className: 'dsh-cli-log-fold' }, [
+            h('summary', { key: 's' }, [termPrefix(), h('span', { key: 't' }, summary)]),
+            body,
+          ])
+        }
+
+        /** Write body: line numbers are real (a whole-file write starts at 1). */
+        function termWriteBody(content, key) {
+          const lines = String(content === undefined ? '' : content).replace(/\r/g, '').split('\n')
+          const shown = lines.slice(0, 3).map((line, order) => h('div', { key: `c${order}`, className: 'dsh-cli-log-codeline' }, [
+            h('span', { key: 'n', className: 'dsh-cli-log-lineno' }, String(order + 1).padStart(4, ' ')),
+            h('span', { key: 't', className: 'dsh-cli-log-codetext' }, line),
+          ]))
+          const more = lines.length - 3
+          if (more <= 0) return h('div', { key, className: 'dsh-cli-log-code' }, shown)
+          return h('div', { key, className: 'dsh-cli-log-code' }, [
+            ...shown,
+            termFold(
+              `\u2026 +${more} lines`,
+              h('pre', { key: 'b', className: 'dsh-cli-log-full' }, lines.slice(3).join('\n')),
+              'fold',
+            ),
+          ])
+        }
+
+        /**
+         * Update body. The Host gives no real file line numbers, so there is no
+         * number column at all — never an array index posing as one (D-79).
+         */
+        function termDiffBody(diff, key) {
+          const lines = Array.isArray(diff) ? diff : []
+          const rowsOf = list => list.map((line, order) => {
+            const marker = line.charAt(0)
+            const text = line.slice(1)
+            const cls = marker === '+' ? 'add' : marker === '-' ? 'del' : 'ctx'
+            return h('div', { key: `d${order}`, className: `dsh-cli-log-diffline ${cls}` }, [
+              h('span', { key: 'g', className: 'dsh-cli-log-gutter' }),
+              h('span', { key: 'm', className: 'dsh-cli-log-marker' }, marker),
+              h('span', { key: 't', className: 'dsh-cli-log-codetext' }, text),
+            ])
+          })
+          const limit = 20
+          if (lines.length <= limit) return h('div', { key, className: 'dsh-cli-log-code' }, rowsOf(lines))
+          return h('div', { key, className: 'dsh-cli-log-code' }, [
+            ...rowsOf(lines.slice(0, limit)),
+            termFold(
+              `\u2026 +${lines.length - limit} lines`,
+              h('pre', { key: 'b', className: 'dsh-cli-log-full' }, lines.slice(limit).join('\n')),
+              'fold',
+            ),
+          ])
+        }
+
+        /** Tool line + (for edit/write) the summary Claude prints and its body. */
+        function renderLogTool(row, rowKey) {
+          const editish = row.tone === 'edit'
+          const tool = h('div', {
+            key: 't',
+            className: `dsh-cli-row ${editish ? 'edit' : 'tool'} dsh-cli-log-tool`,
+          }, [
+            h('span', { key: 'p', className: 'dsh-cli-log-prefix' }, '\u23FA '),
+            h('span', { key: 'l', className: 'dsh-cli-log-toolline' }, logToolLine(row).slice(2)),
+          ])
+          const edit = row.edit
+          if (!editish || edit === undefined) return tool
+          const summary = logResultOf(row).head[0]
+          const body = edit.name === 'Write' ? termWriteBody(edit.content, 'body') : termDiffBody(edit.diff, 'body')
+          return h('div', { key: `b${rowKey}`, className: 'dsh-cli-log-block' }, [
+            tool,
+            h('div', { key: 'r', className: 'dsh-cli-row output dsh-cli-log-result' }, [termLine(summary, 0)]),
+            body,
+          ])
+        }
+
+        /** Result block: 3 lines (5 for a failure) + a focusable fold control. */
+        function renderLogResult(row, rowKey) {
+          // A Write/Update already printed its summary on the edit block; the
+          // raw Host result ("File written") would duplicate it.
+          if (row.edit !== undefined) return null
+          const info = logResultOf(row)
+          const failed = row.tone === 'error'
+          const nodes = info.head.map((line, order) => termLine(
+            order === 0 && failed ? `Error: ${String(line).replace(/^Error:\s*/, '')}` : line,
+            order,
+          ))
+          if (info.more > 0) {
+            const full = String(row.raw === undefined ? row.text : row.raw).slice(0, 2400)
+            nodes.push(termFold(`\u2026 +${info.more} lines`, h('pre', { key: 'b', className: 'dsh-cli-log-full' }, full), 'fold'))
+          }
+          return h('div', {
+            key: `o${rowKey}`,
+            className: `dsh-cli-row output dsh-cli-log-result${failed ? ' error' : ''}`,
+          }, nodes)
+        }
+
+        /** `✻ 思考` — one marker, no `▸`, no `⋯`, no character count. */
+        function renderLogThink(row, rowKey) {
+          const body = String(row.full !== undefined ? row.full : row.text || '').slice(0, 4000)
+          return h('details', {
+            key: `t${rowKey}`,
+            className: 'dsh-cli-row reason dsh-cli-log-think',
+            open: expanded[rowKey] === true,
+            onToggle: event => {
+              const next = event.currentTarget.open
+              setExpanded(value => (value[rowKey] === next ? value : { ...value, [rowKey]: next }))
+            },
+          }, [
+            h('summary', { key: 's' }, [
+              h('span', { key: 'm', className: 'dsh-cli-log-thinkmark' }, '\u273B '),
+              h('span', { key: 't' }, t('row.thinking')),
+            ]),
+            h('pre', { key: 'b', className: 'dsh-cli-log-thinkbody' }, body),
+          ])
+        }
+
+        /** Turn status line: `✻ 4.9s · ↓ 1.2k tokens`, dim. */
+        function renderLogTurn(row, rowKey) {
+          const stats = row.turnStats || {}
+          const tokens = tokenShort(stats.tokens)
+          return h('div', { key: `s${rowKey}`, className: 'dsh-cli-row dim dsh-cli-log-turn' },
+            `\u273B ${stats.seconds === undefined ? '' : `${stats.seconds}s`}${tokens === '' ? '' : ` \u00B7 \u2193 ${tokens} tokens`}`)
+        }
+
+        function renderLogDim(row, rowKey) {
+          return h('div', {
+            key: `x${rowKey}`,
+            className: `dsh-cli-row ${row.tone}`,
+          }, linkify(h, stripAnsi(String(row.text || '')), OPEN))
+        }
+
+        /** The terminal row, one per display row, sharing the row model. */
+        function renderLogLine(row, index, key) {
+          const rowKey = key === undefined ? keyAt(index) : key
+          if (row.injected === true) return renderNotice(row, rowKey)
+          if (row.turnStats !== undefined) return renderLogTurn(row, rowKey)
+          if (row.tone === 'reason') return renderLogThink(row, rowKey)
+          if (row.tone === 'tool' || row.tone === 'edit') return renderLogTool(row, rowKey)
+          if (row.tone === 'output' || row.tone === 'error') return renderLogResult(row, rowKey)
+          if (row.tone === 'assistant') {
+            return h('div', {
+              key: `a${rowKey}`,
+              className: 'dsh-cli-row assistant dsh-cli-log-md',
+              'data-turn': row.turn === undefined ? undefined : String(row.turn),
+            }, renderAssistantBlocks(`log:${rowKey}`, String(row.text || ''), `lg${rowKey}-`, {
+              links: OPEN,
+              copy: copyToClipboard,
+              labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') },
+            }, row.streaming === true))
+          }
+          if (row.tone === 'user') {
+            const text = String(row.text || '')
+            return h('div', {
+              key: `u${rowKey}`,
+              className: 'dsh-cli-row user dsh-cli-log-user',
+              'data-turn': row.turn === undefined ? undefined : String(row.turn),
+            }, [linkify(h, text, OPEN)])
+          }
+          return renderLogDim(row, rowKey)
+        }
+
         function renderLogRow(row, index, key) {
           const rowKey = key === undefined ? keyAt(index) : key
+          if (row.injected === true) return renderNotice(row, rowKey)
           if (row.full !== undefined && row.diff === undefined) {
             // Native <details> so expansion works even if a synthetic click is
             // swallowed by an embedding surface.
@@ -4643,15 +5119,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }
 
         function renderGroup(segment) {
-          const open = groups[segment.start] === true
+          // Tool blocks are visible by default (Claude's output is the tool line
+          // plus its first three result lines); the toggle folds them away.
+          const open = groups[segment.start] !== false
           return h('div', { key: `g${segment.start}`, className: 'dsh-cli-group' }, [
             h('button', {
               key: 'toggle',
               type: 'button',
               className: 'dsh-cli-group-toggle',
               onClick: () => setGroups(value => ({ ...value, [segment.start]: !open })),
-            }, `${open ? '▾' : '▸'} ${segment.items.length} ${t('row.steps')}`),
-            ...(open ? segment.items.map(item => renderLogRow(item.row, item.index, item.key)) : []),
+            }, `${open ? '▾' : '▸'} ${segment.items.length} ${open ? t('row.rows') : t('row.rowsFolded')}`),
+            ...(open ? segment.items.map(item => renderLogLine(item.row, item.index, item.key)) : []),
           ])
         }
 
@@ -4756,6 +5234,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const turnOf = row => (row.turn === undefined ? undefined : String(row.turn))
           while (index < rows.length) {
             const row = rows[index]
+            if (row.injected === true) {
+              nodes.push(renderNotice(row, keyAt(index)))
+              index += 1
+              continue
+            }
             if (row.tone === 'user') {
               const text = String(row.text || '').replace(/^\u276F /, '').trim()
               nodes.push(h('div', { key: nextKey(), className: 'dsh-cli-native-user', 'data-turn': turnOf(row) },
@@ -4889,7 +5372,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32
           },
         },
-        h('div', { className: 'dsh-cli-column' },
+        h('div', { className: 'dsh-cli-column', 'data-mode': mode },
           displayRows.length === 0
             ? h('div', { className: 'dsh-cli-empty' }, [
               h('div', { key: 'a' }, t('panel.empty')),
@@ -4925,7 +5408,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                     }, '⧉'),
                   ],
               )),
-              log: () => segments.map(segment => (segment.kind === 'row' ? renderLogRow(segment.row, segment.index, segment.key) : renderGroup(segment))),
+              log: () => segments.map(segment => (segment.kind === 'row' ? renderLogLine(segment.row, segment.index, segment.key) : renderGroup(segment))),
             }),
         ),
       )
@@ -8099,7 +8582,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'row.thinking': 'thinking',
         'row.failHint': 'failed — press Ctrl+O to expand the full output',
         'row.openFile': 'open this file in the right panel',
-        'row.steps': 'steps (collapsed)',
+        'row.rows': 'rows',
+        'row.rowsFolded': 'rows (collapsed)',
         'row.copied': 'copied',
         'row.toolTook': 'took',
         'row.elapsed': 'took',
@@ -8366,7 +8850,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'row.thinking': '思考',
         'row.failHint': '执行失败 — 按 Ctrl+O 展开完整输出',
         'row.openFile': '在右栏打开该文件',
-        'row.steps': '步（已折叠）',
+        'row.rows': '行',
+        'row.rowsFolded': '行（已折叠）',
         'row.copied': '已复制',
         'row.toolTook': '耗时',
         'row.elapsed': '耗时',

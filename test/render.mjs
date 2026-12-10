@@ -1267,7 +1267,7 @@ expect('log keeps the ❯ prompt prefix', parityHtml.log.includes('❯ 把报告
 expect('native drops the ❯ prompt prefix', !parityHtml.native.includes('❯ 把报告整理成表格'))
 // Tool calls survive too: log folds them into one collapsed process group, the
 // other two modes render them as rows/cards.
-expect('log folds the tool burst into one group', parityHtml.log.includes('row.steps'))
+expect('log folds the tool burst into one group', parityHtml.log.includes('row.rows'))
 expect('cards must show the tool call', parityHtml.cards.includes('bash'))
 expect('native must show the tool call', parityHtml.native.includes('bash'))
 expect('native edit card must name the file', parityHtml.native.includes('/tmp/demo.ts'))
@@ -1631,7 +1631,7 @@ expect('the effort arrows consult the caret guard',
 expect('the root is a two-row grid', /\.dsh-cli-root \{[^}]*display: grid/.test(SRC) && SRC.includes('grid-template-rows: auto minmax(0, 1fr)'))
 expect('the content region is grid row 2', SRC.includes('.dsh-cli-content { grid-row: 2;'))
 expect('the transcript is wrapped in the full-width column', /class="dsh-cli-flow"[^>]*><div class="dsh-cli-column"/.test(parityHtml.native) || parityHtml.native.includes('class="dsh-cli-column"'))
-expect('the column fills the pane instead of a centred cap', SRC.includes('.dsh-cli-column { width: 100%; max-width: none; margin: 0;') && SRC.includes('padding: 16px 20px 24px;') && !SRC.includes('--dcli-column') && !SRC.includes('margin: 0 auto'))
+expect('the column fills the pane instead of a centred cap', SRC.includes('.dsh-cli-column { width: 100%; max-width: none; margin: 0;') && SRC.includes('padding: 16px 12px 24px;') && !SRC.includes('--dcli-column') && !SRC.includes('margin: 0 auto'))
 expect('the table fills the column and scrolls inside its own box', SRC.includes('.dsh-cli-table-wrap { width: 100%; overflow-x: auto; }') && SRC.includes('.dsh-cli-table { width: 100%;'))
 expect('the user bubble is capped relative to the full width', SRC.includes('.dsh-cli-native-bubble { max-width: min(100%, 82%);'))
 expect('the code surfaces read the host markdown tokens', SRC.includes('--dcli-code-bg: var(--dsw-alias-markdown-code-block, #F9FAFB)') && SRC.includes('--dcli-code-inline: var(--dsw-alias-markdown-inline-code, #FAFAFA)'))
@@ -1670,7 +1670,7 @@ expect('streaming deltas must concatenate exactly', streamNativeHtml.includes('�
 const streamCardsHtml = build('cards', { entries: STREAM_ENTRIES }).getHtml()
 expect('streaming deltas must render one assistant card', (streamCardsHtml.match(/class="dsh-cli-card assistant"/g) || []).length === 1)
 const streamLogHtml = build('log', { entries: STREAM_ENTRIES }).getHtml()
-expect('streaming deltas must render one assistant log row', (streamLogHtml.match(/class="dsh-cli-row assistant"/g) || []).length === 1)
+expect('streaming deltas must render one assistant log row', (streamLogHtml.match(/class="dsh-cli-row assistant\b/g) || []).length === 1)
 expect('the assistant answer forces full width, never fit-content', SRC.includes('.dsh-cli-native-answer { display: block; margin: 16px 0 0; align-self: stretch;')
   && SRC.includes('width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }')
   && !/\.dsh-cli-native-answer \{[^}]*fit-content/.test(SRC)
@@ -1810,6 +1810,63 @@ if (brokenImg !== undefined) brokenImg.props.onError()
 const brokenHtml = brokenRun.rerender()
 expect('a failed thumbnail shows an icon and the file name', brokenHtml.includes('class="dsh-cli-thumb-fallback"')
   && brokenHtml.includes('shot-1.png') && !brokenHtml.includes('class="dsh-cli-thumb-img"'))
+
+
+// --- 1.0.13: the terminal baseline (D-68 … D-95) --------------------------
+// Every assertion below fails on 1.0.12: tool lines used to be JSON previews
+// painted warn-yellow, results were 6-line plain text with the fold baked into
+// the string, thinking had two markers plus a character count, and a Host
+// injection rendered as a user bubble.
+const LOG_ENTRIES = [
+  { type: 'event', event: { type: 'turn/start', data: { turn: 1 }, time: 0 } },
+  { type: 'event', event: { type: 'tool/call', data: { name: 'bash', callId: 'c1', arguments: JSON.stringify({ command: 'ls -la /etc | head -5' }) }, time: 100 } },
+  { type: 'event', event: { type: 'tool/result', data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'a\nb\nc\nd\ne' }] } }, time: 300 } },
+  { type: 'event', event: { type: 'tool/call', data: { name: 'read', callId: 'c2', arguments: JSON.stringify({ file_path: '/etc/hosts' }) }, time: 400 } },
+  { type: 'event', event: { type: 'tool/result', data: { message: { toolCallId: 'c2', content: [{ type: 'text', text: '127.0.0.1 localhost\n::1 localhost' }] } }, time: 500 } },
+  { type: 'event', event: { type: 'tool/call', data: { name: 'write', callId: 'c3', arguments: JSON.stringify({ file_path: '/tmp/x.txt', content: 'one\ntwo\nthree' }) }, time: 600 } },
+  { type: 'event', event: { type: 'tool/call', data: { name: 'edit', callId: 'c4', arguments: JSON.stringify({ file_path: '/tmp/x.txt', old_string: 'two', new_string: 'TWO' }) }, time: 700 } },
+  { type: 'event', event: { type: 'assistant/message', data: { message: { content: [{ type: 'reasoning', text: '先看渲染层' }] } }, time: 800 } },
+  { type: 'event', event: { type: 'user/message', data: { content: [{ type: 'text', text: 'Background subagent ship-111 finished' }], source: { kind: 'subagent-settled' } }, time: 900 } },
+  { type: 'event', event: { type: 'turn/end', data: { turn: 1 }, time: 5900 } },
+]
+const logToolHtml = build('log', { entries: LOG_ENTRIES }).getHtml()
+const logToolBare = logToolHtml.replace(/<style[\s\S]*?<\/style>/g, '')
+expect('D-68: the tool line is the record glyph, two columns, then the name',
+  logToolHtml.includes('class="dsh-cli-log-prefix">⏺ </span><span key="l" class="dsh-cli-log-toolline">Bash(ls -la /etc | head -5)'))
+expect('D-95: a tool line carries the typed argument, never a JSON preview',
+  !logToolHtml.includes('command=') && !logToolHtml.includes('{&quot;') && !logToolHtml.includes('{"'))
+expect('D-74: Read prints a line count instead of the file content',
+  logToolHtml.includes('Read 2 lines') && !logToolHtml.includes('127.0.0.1 localhost'))
+expect('D-75: Write prints Wrote N lines to <path>', logToolHtml.includes('Wrote 3 lines to /tmp/x.txt'))
+expect('D-76: Update prints Updated <path> with N addition(s) and M removal(s)',
+  logToolHtml.includes('Updated /tmp/x.txt with 1 addition and 1 removal'))
+expect('D-79: the derived diff carries no fabricated line-number column',
+  !logToolBare.includes('dsh-cli-diff-n') && logToolBare.includes('dsh-cli-log-diffline add')
+  && logToolBare.includes('dsh-cli-log-diffline del'))
+expect('D-71/D-72: results use the four-column prefix and fold after three lines',
+  logToolHtml.includes('  ⎿\u00a0') && logToolHtml.includes('… +2 lines'))
+expect('D-73: the fold is a details control, not a string in the body',
+  logToolHtml.includes('class="dsh-cli-log-fold">'))
+expect('D-81: thinking has one marker and no character count',
+  logToolHtml.includes('✻ ') && !logToolHtml.includes('⋯') && !logToolHtml.includes('思考 · '))
+expect('D-89: the turn line is the Claude shape', /✻ 5\.9s/.test(logToolHtml))
+expect('D-69: the log tool row is not painted with the warn token',
+  SRC.includes('.dsh-cli-column[data-mode="log"] .dsh-cli-row.tool,')
+  && SRC.includes('.dsh-cli-column[data-mode="log"] .dsh-cli-row.edit { color: var(--dsw-alias-label-primary)'))
+expect('D-82: the thinking body has no left rule and a two-column indent',
+  SRC.includes('.dsh-cli-log-think { border-left: 0; padding-left: 0;')
+  && SRC.includes('.dsh-cli-log-thinkbody { margin: 0; padding: 2px 0 2px 2ch; border: 0;'))
+expect('D-85: the group toggle says rows, never steps',
+  SRC.includes("t('row.rows')") && SRC.includes('row.rowsFolded') && !SRC.includes("'row.steps'"))
+const logInjectHtml = build('log', { entries: LOG_ENTRIES }).getHtml()
+expect('D-58: a Host injection never becomes a ❯ row',
+  !logInjectHtml.includes('❯ Background subagent') && logInjectHtml.includes('dsh-cli-note-inject'))
+const cardsInjectHtml = build('cards', { entries: LOG_ENTRIES }).getHtml()
+expect('D-45: a Host injection never becomes a user card',
+  !cardsInjectHtml.includes('❯ Background subagent') && cardsInjectHtml.includes('dsh-cli-note-inject'))
+const nativeInjectHtml = build('native', { entries: LOG_ENTRIES }).getHtml()
+expect('D-33: a Host injection never becomes a native user bubble',
+  !nativeInjectHtml.includes('❯ Background subagent') && nativeInjectHtml.includes('dsh-cli-note-inject'))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

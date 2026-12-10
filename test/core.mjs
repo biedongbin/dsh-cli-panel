@@ -67,13 +67,14 @@ const translate = (key, params) => {
 
 // ------------------------------------------------------------ export surface
 equal('core export surface', Object.keys(CORE).sort(), [
-  'asText', 'describeEnd', 'clip', 'previewArguments', 'editSummaryOf', 'rowsOfEntry',
+  'asText', 'describeEnd', 'clip', 'previewArguments', 'editSummaryOf',
+  'toolLabelOf', 'logArgsOf', 'logToolLine', 'logResultOf', 'tokenShort', 'rowsOfEntry',
   'isUserAuthored', 'trimPromptHistory', 'readPromptHistory', 'writePromptHistory', 'userSearchHits',
   'buildRows', 'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
   'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
   'scrollSnapshot', 'resolveInitialScroll',
 ].sort())
-check('countLines stays a normal function beside the 23 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 23)
+check('countLines stays a normal function beside the 28 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 28)
 check('the new pure helpers live on the registry beside createPasteStash',
   typeof REGISTRY.stripSystemReminders === 'function'
   && typeof REGISTRY.followBottom === 'function'
@@ -344,6 +345,32 @@ equal('the notice row is tagged as not authored', noticeRows[0].authored, false)
 const promptRows = CORE.rowsOfEntry({ type: 'event', event: realPrompt }, translate)
 equal('the real prompt row keeps authored true', promptRows[0].authored, true)
 equal('buildRows keeps the notice visible', CORE.buildRows([{ type: 'event', event: hostJobNotice }], 600, translate).length, 1)
+
+// 1.0.13: the injection leaves user-row shape for a dim notice row (INFO-18).
+equal('an injected message is not a user row', CORE.rowsOfEntry({ type: 'event', event: hostJobNotice }, translate)[0].tone, 'dim')
+equal('an injected message is flagged for the notice renderer', CORE.rowsOfEntry({ type: 'event', event: hostSubagent }, translate)[0].injected, true)
+check('an injected row carries no prompt prefix', !CORE.rowsOfEntry({ type: 'event', event: hostSubagent }, translate)[0].text.startsWith('❯ '))
+check('a real prompt keeps the prompt prefix', promptRows[0].text.startsWith('❯ '))
+
+// 1.0.13: the terminal tool line is a typed summary, never a JSON preview.
+equal('bash line is the command', CORE.logToolLine({ toolName: 'bash', toolArgsRaw: JSON.stringify({ command: 'ls -la /etc | head -5', description: 'list' }) }), '⏺ Bash(ls -la /etc | head -5)')
+equal('read line is the path', CORE.logToolLine({ toolName: 'read', toolArgsRaw: JSON.stringify({ file_path: '/etc/hosts', limit: 10 }) }), '⏺ Read(/etc/hosts)')
+equal('grep line is pattern, path', CORE.logToolLine({ toolName: 'grep', toolArgsRaw: JSON.stringify({ pattern: 'TODO', path: 'src/' }) }), '⏺ Grep(TODO, src/)')
+equal('web line is the url', CORE.logToolLine({ toolName: 'mcp__exa__web_fetch_exa', toolArgsRaw: JSON.stringify({ url: 'https://x.dev' }) }), '⏺ WebFetch(https://x.dev)')
+equal('task line is the description', CORE.logToolLine({ toolName: 'subagent', toolArgsRaw: JSON.stringify({ description: '审计渲染层', prompt: 'long' }) }), '⏺ Task(审计渲染层)')
+check('no tool line carries a JSON preview', !CORE.logToolLine({ toolName: 'edit', toolArgsRaw: JSON.stringify({ file_path: '/tmp/x' }) }).includes('{"'))
+equal('write is called Write and update is called Update',
+  [CORE.editSummaryOf({ name: 'write', arguments: JSON.stringify({ file_path: '/tmp/a', content: 'x' }) }).name,
+    CORE.editSummaryOf({ name: 'edit', arguments: JSON.stringify({ file_path: '/tmp/a', old_string: 'x', new_string: 'y' }) }).name].join('/'),
+  'Write/Update')
+
+// 1.0.13: Read never shows content; a result folds after three lines.
+equal('Read prints a line count', CORE.logResultOf({ toolName: 'read', raw: 'a\nb\nc' }).head[0], 'Read 3 lines')
+const folded = CORE.logResultOf({ toolName: 'bash', raw: '1\n2\n3\n4\n5' })
+equal('three lines stay visible', folded.head.length, 3)
+equal('the fourth line becomes a count', folded.more, 2)
+equal('a failure keeps five lines visible', CORE.logResultOf({ toolName: 'bash', tone: 'error', raw: '1\n2\n3\n4\n5\n6\n7' }).head.length, 5)
+equal('tokens are short', CORE.tokenShort(1234), '1.2k')
 
 // Durable history: a polluted list saved by an older build is pruned on read,
 // and a write never stores the notices.
