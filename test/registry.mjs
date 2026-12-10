@@ -145,7 +145,26 @@ equal('unknown overlay title is empty', REGISTRY.overlayTitleFor('nope', view), 
 equal('unknown overlay body is null', REGISTRY.overlayBodyFor('nope', view), null)
 check('history overlay owns Enter/Arrow/Escape keys', ['Enter', 'ArrowUp', 'ArrowDown', 'Escape', 'Ctrl+S'].every(key => typeof REGISTRY.overlays.history.keys[key] === 'function'))
 check('commands overlay owns Enter/Tab/Arrow keys', ['Enter', 'Tab', 'ArrowUp', 'ArrowDown', 'Escape'].every(key => typeof REGISTRY.overlays.commands.keys[key] === 'function'))
-check('model overlay owns Enter/Arrow keys', ['Enter', 'ArrowUp', 'ArrowDown', 'Escape'].every(key => typeof REGISTRY.overlays.model.keys[key] === 'function'))
+check('model overlay owns Enter/Arrow keys', ['Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Escape'].every(key => typeof REGISTRY.overlays.model.keys[key] === 'function'))
+// ←/→ belong to the effort row only while the caret does not: a declined key
+// returns false so the composer's own caret movement still happens.
+let effortSteps = 0
+const fakeKey = { preventDefault() {} }
+const declined = REGISTRY.overlays.model.keys.ArrowRight(fakeKey, {
+  effortKeysFree: () => false,
+  stepEffort: () => { effortSteps += 1 },
+})
+check('←/→ decline while typed text owns the caret', declined === false && effortSteps === 0)
+const accepted = REGISTRY.overlays.model.keys.ArrowRight(fakeKey, {
+  effortKeysFree: () => true,
+  stepEffort: () => { effortSteps += 1 },
+})
+check('←/→ step the effort once the caret is out of the way', accepted === true && effortSteps === 1)
+let commits = 0
+const enterResult = REGISTRY.overlays.model.keys.Enter(fakeKey, {
+  models: [], cursor: 0, commitModel: () => { commits += 1 },
+})
+check('Enter commits the menu selection', enterResult !== false && commits === 1)
 const literalOverlayIds = [...SRC.matchAll(/setOverlay\('([a-z]+)'\)/g)].map(match => match[1])
 for (const id of new Set(literalOverlayIds)) {
   check(`setOverlay(${id}) resolves in the table`, REGISTRY.overlays[id] !== undefined)

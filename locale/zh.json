@@ -3,5 +3,12 @@
     "title": "CLI 面板",
     "description": "整窗的终端风面板：把会话日志渲染成行，用一行输入框发送消息或执行斜杠命令。",
     "detail": "docs/DETAIL.md"
+  },
+  "strings": {
+    "overlay.modelFoot": "↑↓ 模型 · ←→ 强度 · Enter 确认 · Esc 关闭",
+    "overlay.effort": "思考强度",
+    "overlay.effortDefault": "默认",
+    "overlay.effortLower": "降低思考强度",
+    "overlay.effortRaise": "提高思考强度"
   }
 }

@@ -1,3 +1,113 @@
+## 1.0.12 · 模型浮层里直接切思考强度（reasoning effort）（2026-12-10）
+
+### 需求：模型菜单只有模型，没有 `Max ⌄`
+
+底部芯片显示 `DeepSeek V4.1 Flash 1017 · routing group · max`，但 `⌥P` 打开后只有模型列表，没有可切换的思考强度。
+
+### 宿主怎么暴露（先说结论，不是"宿主未提供"）
+
+模型目录真的带强度字段。隔离实例 52050 上 `session/modelCatalog` 的真实返回（只留一个 provider 的一段）：
+
+```json
+{"provider":"magpie","model":"group/deepseek-v4-1-flash-1017",
+ "name":"DeepSeek V4.1 Flash 1017 · routing group",
+ "reasoning":{"efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"},{"id":"max","name":"Max"}]}}
+```
+
+`deepseek-account` 的两个模型是 4 档并带默认值：
+
+```json
+{"id":"deepseek-flash","name":"DeepSeek-V4.1-Flash",
+ "reasoning":{"efforts":[{"id":"off","name":"Off"},{"id":"low","name":"Low"},
+ {"id":"high","name":"High"},{"id":"max","name":"Max"}],"defaultEffort":"high"}}
+```
+
+- 类型（`@deepseek-ai/dsh-api-session-controller/lib/types/types.d.ts:88-110`）：`ModelReasoningEffort { id; name; description? }`、`ModelReasoning { efforts; defaultEffort? }`、`ModelCatalogModel.reasoning?`。
+- 写入口同一个 RPC：`session/selectModel`，请求类型 `SessionSelectModelRequest extends ModelSelection`，即 `{ sessionId, provider, model, reasoningEffort? }`（`types.d.ts:284`）。Host 实现在 `dsh-api-session-controller/src/commands.ts:166` `async selectModel(request)`：`requireModel()` 校验模型，`llm.resolveCallConfig(selected)` 校验强度，然后 `agent.model.select(selected)` 并异步保存为默认选择。
+- 当前值：Session projection `modelSelection` 的 `lastUsed` / `pending`，字段 `reasoningEffort`；芯片上的 `max` 就来自这里（`effortNow()`）。
+- 原实现的缺口：`chooseModel()` 只发了 `provider` + `model`，没带 `reasoningEffort`；模型目录加载时也只保留了 `provider/model/name`，把 `reasoning` 丢了。
+
+### 交互（按用户新规格，不是纵向分节）
+
+`⌥P` / 点芯片打开同一个模型浮层：
+
+- `↑` / `↓`：只移动模型高亮，不改强度；
+- `←` / `→`：切强度档位（在**当前会话模型**的档位表里循环），模型高亮不动；
+- `Enter`：一次 `selectModel` 同时提交"高亮模型 + 当前强度"并关闭；
+- `Esc`：关闭，不写入；
+- 列表下方一行 `思考强度 ‹ max ›`，`‹` `›` 是真实按钮，鼠标也能点；
+- 底部提示改为 `↑↓ 模型 · ←→ 强度 · Enter 确认 · Esc 关闭`。
+
+强度行与模型行同一套度量：行高 32、左右 12、13/20、选中与悬停不变；标签用次级色，值用主色。`↑↓` 不重置强度，避免"看一眼别的模型就把准备提交的档位弄丢"。
+
+选中的模型若没有当前档位（例如从 3 档模型切到 4 档模型，或反过来），`Enter` 按该模型的 `defaultEffort`，没有默认值就发"provider default"（省略字段），和原生选择器一致。
+
+### 键盘冲突：`←/→` 与过滤输入框
+
+模型浮层本身没有过滤输入框，但 composer 的 textarea 一直挂着，输入的文字可能还在。处理方式：
+
+- `dispatchOverlayKey` 允许处理器返回 `false`（未消费）；只有返回非 `false` 才保留 capture 阶段的 `__dshCliOverlayKey` 标记。
+- 模型浮层的 `ArrowLeft` / `ArrowRight` 先查 `effortKeysFree()`：**输入框有焦点且有非空文字 → 返回 `false`**，不 `preventDefault`，光标照常移动；输入框为空或未聚焦 → 才切强度。
+- 窗口 capture 与 textarea bubble 两次派发由 `__dshCliOverlayKey` 去重：消费时只执行一次；未消费时两次都返回 `false`，没有副作用。
+
+真机读数：输入 `hello`（光标 5）后 `⌥P` 打开，按 `←` → 光标 4、强度仍 `max`；清空后按 `→` → `max` → `off`。
+
+### 真机读数（隔离实例 52050，1440×900，`getComputedStyle`）
+
+| 项 | 模型行 | 强度行 | 差异 |
+| --- | --- | --- | --- |
+| 行高 | 32 px | 32 px | 0 |
+| 左右 padding | 12 px | 12 px | 0 |
+| 字号 / 行高 | 13 px / 20 px | 13 px / 20 px | 0 |
+| 标签色 | `rgb(15,17,21)` 主色 | `rgb(97,102,107)` 次级色 | 仅标签色 |
+| 值色 | 主色 | `rgb(15,17,21)` 主色 | 0 |
+| 选中底色 / 圆角 | `rgb(236,238,241)` / 8 px | 不适用 | — |
+| outline | none | none | 0 |
+
+操作序列（每步真机读取）：
+
+| 步骤 | 高亮模型 | 强度 | 芯片 |
+| --- | --- | --- | --- |
+| 打开 | deepseek-account / DeepSeek-V4.1-Flash | `high`（该模型默认） | `模型`（空会话） |
+| 鼠标 `‹` / `›` / `‹` | 不变 | `low` / `high` / `low` | 不变 |
+| `Enter` | 同上 | `low` | `DeepSeek-V4.1-Flash · low` |
+| `↓`×3 | DeepSeek-V4-Pro → magpie Flash 1017 → magpie Flash Free | `low` 不变 | 不变 |
+| `↑`×1 | magpie Flash 1017 | `low` 不变 | 不变 |
+| `→` `→` `←` | 不变 | `high` / `max` / `high` | 不变 |
+| `Enter` | magpie Flash 1017 | `high` | `DeepSeek V4.1 Flash 1017 · routing group · high` |
+| 再开 → 切 max → `Enter` | magpie Flash 1017 | `max` | `DeepSeek V4.1 Flash 1017 · routing group · max` |
+| 切到 deepseek-account 后 `Enter` | DeepSeek-V4.1-Flash | `max` | `DeepSeek-V4.1-Flash · max` |
+| 同上再 `→`×2 | 不变 | `max` → `off` → `low` | — |
+
+档位表确实跟着模型变：magpie 三档 `low/high/max`，从 `high` 连按 `→` 是 `max → low`（无 `off`）；`deepseek-account` 四档，`max` 之后按 `→` 是 `off`。
+
+宿主接受证据（同一实例的 RPC 返回与落盘事件）：
+
+```json
+{"ok":true,"value":{"selected":{"provider":"magpie","model":"group/deepseek-v4-1-flash-1017","reasoningEffort":"max"}}}
+```
+
+会话日志（`/tmp/dsh-audit/sessions/.../session.v4.jsonl.zstd`，zstd 解压后）：
+
+```json
+{"type":"model/selection","seq":6,"data":{"provider":"magpie","model":"group/deepseek-v4-1-flash-1017","reasoningEffort":"max"}}
+{"type":"model/selection","seq":7,"data":{"provider":"deepseek-account","model":"deepseek-flash","reasoningEffort":"max"}}
+```
+
+截图：`/tmp/effort-menu.png`、`/tmp/effort-chip.png`。
+
+### 断言与文案
+
+- `test/render.mjs`：+22（271 → 295）。覆盖：强度行在菜单体内、初始档位取"生效值"、32/12/13/20 度量、两个鼠标按钮、`←/→` 只改草稿且不写宿主、`↑/↓` 不动强度、`Enter` 一次写入模型+强度、菜单关闭、芯片立即带 `· max`、鼠标 `‹` 改档、无档位模型显示默认且箭头禁用、两种语言的底部提示、locale 键同步。
+- `test/registry.mjs`：+3（460 → 463）。`←/→` 在输入框有文字时返回 `false`（不消费），空输入框时消费；`Enter` 调 `commitModel`。
+- 翻译键（`client.js` 的 `DICTIONARIES.en/zh` 与 `locale/{en,zh}.json` 同步）：新增 `overlay.effort`、`overlay.effortDefault`、`overlay.effortLower`、`overlay.effortRaise`，改写 `overlay.modelFoot`。
+
+### 读数
+
+- `npm run check`：core **241** / registry **463** / render **295**，合计 **999**，全绿。
+- `node scripts/check-docs.mjs`：ok。
+- `client.js` **9,198** 行；版本 **1.0.12**（`package.json` 与 `client.js` 的 `VERSION` 同步）。
+
 ## 1.0.11 · 权限与模型菜单共用一套样式；图片缩略图与预览层（2026-12-10）
 
 ### 需求 A：访问模式菜单与模型菜单样式不统一

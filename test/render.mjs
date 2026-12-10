@@ -316,7 +316,9 @@ function build(mode, options = {}) {
     projections: {
       faceOf: key => ({
         getSnapshot: () => {
-          if (key === 'modelSelection') return { lastUsed: { provider: 'magpie', model: 'flash' }, pending: null }
+          if (key === 'modelSelection') {
+            return options.modelSelection || { lastUsed: { provider: 'magpie', model: 'flash' }, pending: null }
+          }
           if (key === 'tokenUsage') return { uncachedInputTokens: 1234, outputTokens: 5678, cacheReadTokens: 9012, cacheWriteTokens: 0 }
           if (key === 'contextPressure') return { pressureTokens: 20480, projectedTokens: 22528, contextWindow: 131072 }
           if (key === 'contextBreakdown') return { systemTokens: 1200, toolsTokens: 3400, messageTokens: 15880 }
@@ -359,9 +361,18 @@ function build(mode, options = {}) {
           // to prove the chip and the overlay reach the Host, not just that a
           // setter name exists in the source.
           selectModel: async args => {
-            modelSelects.push({ provider: args.provider, model: args.model, sessionId: args.sessionId })
+            modelSelects.push({ provider: args.provider, model: args.model, sessionId: args.sessionId, reasoningEffort: args.reasoningEffort })
             if (options.selectModelFails === true) return { ok: false, error: { code: 'model/unsupported', message: 'no such model' } }
-            return { ok: true, value: {} }
+            return {
+              ok: true,
+              value: {
+                selected: {
+                  provider: args.provider,
+                  model: args.model,
+                  ...(args.reasoningEffort === undefined ? {} : { reasoningEffort: args.reasoningEffort }),
+                },
+              },
+            }
           },
           create: async () => ({ ok: true, value: { sessionId: options.createSessionId || 's1' } }),
         },
@@ -1494,6 +1505,127 @@ expect('the model chip follows the chosen model', modelAfter.includes('dsh-cli-c
 // missing setter from a good one. The transcript line is written after it, so a
 // ReferenceError in the handler leaves this line out (the 1.0.4 regression).
 expect('choosing a model writes the transcript line', modelAfter.includes('model → magpie/flash'))
+
+// --- 1.0.12: reasoning effort lives in the model menu ------------------------
+// One extra 32px row under the same list: ↑/↓ move the model highlight, ←/→
+// step a *draft* level, Enter is the single Host write, and the chip updates
+// from that response. No second overlay, no second renderer.
+const effortModels = [{
+  id: 'magpie',
+  models: [
+    { id: 'flash', name: 'Flash', reasoning: { efforts: [
+      { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' },
+    ] } },
+    { id: 'pro', name: 'Pro', reasoning: { efforts: [
+      { id: 'low', name: 'Low' }, { id: 'max', name: 'Max' },
+    ], defaultEffort: 'max' } },
+    { id: 'plain', name: 'Plain' },
+  ],
+}]
+const effortRun = build('cards', {
+  models: effortModels,
+  modelSelection: { lastUsed: { provider: 'magpie', model: 'flash', reasoningEffort: 'max' }, pending: null },
+})
+effortRun.rerender()
+const effortChip = chipOf(effortRun, 'dsh-cli-cmodel')
+if (effortChip !== undefined) effortChip.props.onClick()
+effortRun.rerender()
+await tick(20)
+const effortOpen = effortRun.rerender()
+effortRun.rerender()
+const effortRowOf = built => built.getElements().find(node => node.type === 'div'
+  && String(node.props.className || '').split(' ').includes('dsh-cli-menu-effort'))
+const effortStepButtons = built => built.getElements().filter(node => node.type === 'button'
+  && String(node.props.className || '').includes('dsh-cli-menu-effort-step'))
+const activeRowText = built => {
+  const row = built.getElements().find(node => node.type === 'button'
+    && String(node.props.className || '').includes('dsh-cli-menu-row is-active'))
+  return row === undefined ? '' : nodeText(row)
+}
+const pressMenuKey = (built, key) => {
+  const handler = built.getKeyHandlers()[0] && built.getKeyHandlers()[0].props.onKeyDown
+  if (handler === undefined) return false
+  handler({ key, nativeEvent: {}, preventDefault() {}, target: null })
+  return true
+}
+expect('the model menu renders the effort row inside the menu body',
+  effortOpen.includes('dsh-cli-menu-effort') && effortRowOf(effortRun) !== undefined)
+expect('the effort row opens on the level in force',
+  effortRowOf(effortRun) !== undefined && nodeText(effortRowOf(effortRun)).includes('max'))
+expect('the effort row is one 32px row with the menu insets and type',
+  /\.dsh-cli-menu-effort \{[^}]*height: 32px; padding: 0 12px;/.test(SRC)
+  && /\.dsh-cli-menu-effort \{[^}]*font-size: 13px; line-height: 20px;/.test(SRC)
+  && SRC.includes('.dsh-cli-menu-after { box-sizing: border-box; padding: 0 6px; }'))
+expect('the effort row has two mouse-reachable step buttons', effortStepButtons(effortRun).length === 2)
+pressMenuKey(effortRun, 'ArrowLeft')
+effortRun.rerender()
+expect('← lowers the pending level', nodeText(effortRowOf(effortRun)).includes('high'))
+expect('← does not write through the Host', effortRun.modelSelects.length === 0)
+pressMenuKey(effortRun, 'ArrowLeft')
+effortRun.rerender()
+expect('a second ← reaches low', nodeText(effortRowOf(effortRun)).includes('low'))
+pressMenuKey(effortRun, 'ArrowRight')
+effortRun.rerender()
+expect('→ raises back to high', nodeText(effortRowOf(effortRun)).includes('high'))
+expect('←/→ leave the model highlight alone', activeRowText(effortRun).includes('Flash'))
+pressMenuKey(effortRun, 'ArrowDown')
+effortRun.rerender()
+effortRun.rerender()
+expect('↓ moves only the model highlight', activeRowText(effortRun).includes('Pro'))
+expect('↓ never writes a model selection', effortRun.modelSelects.length === 0)
+expect('browsing models leaves the pending level alone', nodeText(effortRowOf(effortRun)).includes('high'))
+pressMenuKey(effortRun, 'Enter')
+await tick(20)
+const effortAfter = effortRun.rerender()
+expect('Enter writes model and effort in one selectModel request',
+  effortRun.modelSelects.length === 1
+  && effortRun.modelSelects[0].provider === 'magpie'
+  && effortRun.modelSelects[0].model === 'pro'
+  && effortRun.modelSelects[0].reasoningEffort === 'max')
+expect('Enter closes the menu', !effortAfter.includes('class="dsh-cli-menu-body'))
+expect('the chip updates immediately with the committed level',
+  nodeText(chipOf(effortRun, 'dsh-cli-cmodel')).includes('Pro · max'))
+// Reopen and use the mouse: the ‹ button steps the draft, it never writes.
+if (chipOf(effortRun, 'dsh-cli-cmodel') !== undefined) chipOf(effortRun, 'dsh-cli-cmodel').props.onClick()
+effortRun.rerender()
+await tick(20)
+effortRun.rerender()
+const stepButtons = effortStepButtons(effortRun)
+if (stepButtons[0] !== undefined) stepButtons[0].props.onClick({ preventDefault() {} })
+effortRun.rerender()
+expect('the ‹ button steps the pending level', nodeText(effortRowOf(effortRun)).includes('low'))
+expect('the ‹ button does not write through the Host', effortRun.modelSelects.length === 1)
+// A Session model that declares no reasoning levels shows the provider
+// default and disables both arrows.
+const plainRun = build('cards', {
+  models: [{ id: 'magpie', models: [{ id: 'plain', name: 'Plain' }] }],
+  modelSelection: { lastUsed: { provider: 'magpie', model: 'plain' }, pending: null },
+})
+plainRun.rerender()
+const plainChip = chipOf(plainRun, 'dsh-cli-cmodel')
+if (plainChip !== undefined) plainChip.props.onClick()
+plainRun.rerender()
+await tick(20)
+plainRun.rerender()
+plainRun.rerender()
+expect('a model without effort levels shows the provider default',
+  nodeText(effortRowOf(plainRun)).includes('overlay.effortDefault'))
+expect('a model without effort levels disables both arrows',
+  effortStepButtons(plainRun).every(node => node.props.disabled === true))
+expect('the footer names both axes', effortOpen.includes('overlay.modelFoot'))
+expect('the footer copy names ←→ and the effort', SRC.includes('↑↓ 模型 · ←→ 强度 · Enter 确认 · Esc 关闭')
+  && SRC.includes('\\u2190\\u2192 effort'))
+const localeEn = JSON.parse(fs.readFileSync(new URL('../locale/en.json', import.meta.url), 'utf8'))
+const localeZh = JSON.parse(fs.readFileSync(new URL('../locale/zh.json', import.meta.url), 'utf8'))
+const effortLocaleKeys = ['overlay.effort', 'overlay.effortDefault', 'overlay.effortLower', 'overlay.effortRaise']
+expect('both locale files carry the effort copy under the same keys',
+  effortLocaleKeys.every(key => typeof localeEn.strings[key] === 'string' && typeof localeZh.strings[key] === 'string')
+  && localeEn.strings['overlay.effort'] !== localeZh.strings['overlay.effort'])
+expect('the two locale dictionaries keep identical key sets',
+  Object.keys(localeEn.strings).sort().join(',') === Object.keys(localeZh.strings).sort().join(','))
+// The caret keeps ←/→ whenever typed text is focused; the table declines the key.
+expect('the effort arrows consult the caret guard',
+  /ArrowLeft: \(event, view\) => \{\s*if \(typeof view\.effortKeysFree === 'function' && !view\.effortKeysFree\(\)\) return false/.test(SRC))
 
 // --- 1.0.5: layout contract ------------------------------------------------
 expect('the root is a two-row grid', /\.dsh-cli-root \{[^}]*display: grid/.test(SRC) && SRC.includes('grid-template-rows: auto minmax(0, 1fr)'))

@@ -1680,8 +1680,11 @@ function dispatchOverlayKey(id, event, view) {
   if (!spec) return false
   const handler = spec.keys[overlayKeyId(event)]
   if (typeof handler !== 'function') return false
-  handler(event, view)
-  return true
+  // A handler returns false when the key belongs to the field it was pressed
+  // in (a caret in typed text). Only a consumed key may preventDefault, and
+  // only a consumed key may keep the capture-phase marker set.
+  const consumed = handler(event, view)
+  return consumed === false ? false : true
 }
 
 function overlayTitleFor(id, view) {
@@ -1758,7 +1761,59 @@ function renderOverlayMenu(view, options) {
           h('span', { key: 'label', className: 'dsh-cli-menu-row-label' }, item.label),
           index === active ? h('span', { key: 'check', className: 'dsh-cli-menu-check' }, '\u2713') : null,
         ]))),
+    // One extra row under the list (the model menu's effort selector). It is
+    // passed already built so this renderer stays the only owner of row
+    // metrics, not of every menu's controls.
+    options.after ? h('div', { key: 'after', className: 'dsh-cli-menu-after' }, [options.after]) : null,
     options.footer ? h('div', { key: 'foot', className: 'dsh-cli-menu-foot' }, options.footer) : null,
+  ])
+}
+
+/**
+ * The model menu's horizontal effort selector.
+ *
+ * One 32px row with the same 12px inset and 13/20 type as a menu row: a
+ * secondary-colour label, two step buttons and the pending level in the
+ * primary colour. Stepping only moves the draft; Enter commits model + effort
+ * together, so Esc keeps meaning "close without applying".
+ */
+function renderEffortRow(view, options) {
+  const h = view.h
+  const t = view.t
+  const entry = options.entry
+  const efforts = entry && Array.isArray(entry.efforts) ? entry.efforts : []
+  const disabled = efforts.length === 0 || options.disabled === true
+  const value = options.value === '' || options.value === undefined
+    ? t('overlay.effortDefault')
+    : String(options.value)
+  const step = delta => event => {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault()
+    if (disabled || typeof options.onStep !== 'function') return
+    options.onStep(delta)
+  }
+  return h('div', {
+    className: `dsh-cli-menu-effort${disabled ? ' is-disabled' : ''}`,
+    role: 'group',
+    'aria-label': t('overlay.effort'),
+  }, [
+    h('span', { key: 'l', className: 'dsh-cli-menu-effort-label' }, t('overlay.effort')),
+    h('button', {
+      key: 'p',
+      type: 'button',
+      className: 'dsh-cli-menu-effort-step',
+      'aria-label': t('overlay.effortLower'),
+      disabled,
+      onClick: step(-1),
+    }, '\u2039'),
+    h('span', { key: 'v', className: 'dsh-cli-menu-effort-value', 'data-effort': String(options.value || '') }, value),
+    h('button', {
+      key: 'n',
+      type: 'button',
+      className: 'dsh-cli-menu-effort-step',
+      'aria-label': t('overlay.effortRaise'),
+      disabled,
+      onClick: step(1),
+    }, '\u203a'),
   ])
 }
 
@@ -2166,15 +2221,27 @@ const OVERLAY_SPECS = {
     body: view => {
       const { t, models, modelNote, cursor, chooseModel } = view
       const active = models.length === 0 ? -1 : Math.max(0, Math.min(cursor, models.length - 1))
+      const entry = active < 0 ? undefined : models[active]
       return renderOverlayMenu(view, {
         id: 'model',
         align: 'right',
         active,
-        items: models.map(entry => ({
-          label: `${entry.provider} / ${entry.name}`,
-          onClick: () => { chooseModel(entry) },
+        items: models.map(item => ({
+          label: `${item.provider} / ${item.name}`,
+          onClick: () => { chooseModel(item) },
         })),
         empty: t('overlay.modelPick'),
+        // Under the list: the horizontal effort selector. It shows the level
+        // of the Session's model (browsing the list must not reset it), steps
+        // a draft only, and Enter is the single write.
+        after: entry === undefined ? null : renderEffortRow(view, {
+          entry,
+          value: view.effortDraft,
+          onStep: delta => {
+            view.stepEffort(delta)
+            if (typeof view.focusInput === 'function') view.focusInput()
+          },
+        }),
         footer: modelNote === '' ? t('overlay.modelFoot') : modelNote,
       })
     },
@@ -2182,16 +2249,29 @@ const OVERLAY_SPECS = {
       Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
       ArrowDown: (event, view) => {
         event.preventDefault()
-        view.setCursor(value => Math.max(0, Math.min(view.models.length - 1, value + 1)))
+        view.moveModel(1)
       },
       ArrowUp: (event, view) => {
         event.preventDefault()
-        view.setCursor(value => Math.max(0, Math.min(view.models.length - 1, value - 1)))
+        view.moveModel(-1)
+      },
+      // ←/→ belong to the effort row only when the composer's caret is not in
+      // typed text; otherwise the handler declines and the caret moves.
+      ArrowLeft: (event, view) => {
+        if (typeof view.effortKeysFree === 'function' && !view.effortKeysFree()) return false
+        event.preventDefault()
+        view.stepEffort(-1)
+        return true
+      },
+      ArrowRight: (event, view) => {
+        if (typeof view.effortKeysFree === 'function' && !view.effortKeysFree()) return false
+        event.preventDefault()
+        view.stepEffort(1)
+        return true
       },
       Enter: (event, view) => {
         event.preventDefault()
-        const pick = view.models[Math.max(0, Math.min(view.cursor, view.models.length - 1))]
-        if (pick !== undefined) view.chooseModel(pick)
+        view.commitModel()
       },
     },
   },
@@ -2218,7 +2298,7 @@ function commandPaletteLength(view) {
 // the single window listener and shortcuts.register all read this table.
 
 /** The keys an open overlay owns before the composer's own handlers see them. */
-const OVERLAY_NAV_KEYS = ['ArrowUp', 'ArrowDown', 'Enter', 'Escape', 'Tab']
+const OVERLAY_NAV_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Tab']
 
 /**
  * Give the open overlay first refusal on the navigation keys.
@@ -3129,7 +3209,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.11'
+    const VERSION = '1.0.12'
 
     // ---------------------------------------------------------------------- css
 
@@ -3461,6 +3541,25 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
   color: var(--dsw-alias-label-tertiary, #81858c); }
 .dsh-cli-menu-empty { padding: 10px 12px; font-size: 13px; line-height: 20px;
   color: var(--dsw-alias-label-secondary); }
+/* The model menu's horizontal effort selector: same 32px row, same 12px inset,
+   same 13/20 type as a menu row; only the parts differ (secondary label, two
+   20px step buttons hugging a primary-colour value). */
+.dsh-cli-menu-after { box-sizing: border-box; padding: 0 6px; }
+.dsh-cli-menu-effort { display: flex; align-items: center; gap: 4px; box-sizing: border-box;
+  width: 100%; height: 32px; padding: 0 12px; margin: 0;
+  font-family: inherit; font-size: 13px; line-height: 20px; }
+.dsh-cli-menu-effort-label { flex: 0 0 auto; margin-right: 8px;
+  color: var(--dsw-alias-label-secondary); }
+.dsh-cli-menu-effort-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--dsw-alias-label-primary); }
+.dsh-cli-menu-effort.is-disabled .dsh-cli-menu-effort-value { color: var(--dsw-alias-label-tertiary, #81858c); }
+.dsh-cli-menu-effort-step { display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; width: 20px; height: 20px; margin: 0; padding: 0;
+  border: 0; border-radius: 4px; background: none; outline: none; cursor: pointer;
+  color: var(--dsw-alias-label-secondary); font-family: inherit; font-size: 13px; line-height: 20px; }
+.dsh-cli-menu-effort-step:hover { background: #f5f6f8; color: var(--dsw-alias-label-primary); }
+.dsh-cli-menu-effort-step:focus, .dsh-cli-menu-effort-step:focus-visible { outline: none; }
+.dsh-cli-menu-effort-step:disabled { cursor: default; opacity: .45; background: none; }
 .dsh-cli-overlay-head { flex: none; display: flex; align-items: baseline; gap: 10px; font-size: 11px;
   color: var(--dsw-alias-label-secondary); margin-bottom: 4px; letter-spacing: .04em; }
 .dsh-cli-overlay-head-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -5456,6 +5555,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const [skills, setSkills] = React.useState([])
       const [models, setModels] = React.useState([])
       const [modelNote, setModelNote] = React.useState('')
+      /** Pending reasoning level in the model menu; Enter is the only write. */
+      const [effortDraft, setEffortDraft] = React.useState('')
       /** Large-image preview: `{ images, index }` or null. Lives in the layer. */
       const [lightbox, setLightbox] = React.useState(null)
       /** Last permission value written by this panel; the projection wins on read. */
@@ -5471,7 +5572,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         setViewCleared, vim, setVim, vimNormal, setVimNormal, preview, setPreview,
         targets, setTargets, histScope, setHistScope, remoteHits, setRemoteHits, remoteLoading, setRemoteLoading,
         modelLabel, setModelLabel, skills, setSkills, models, setModels,
-        modelNote, setModelNote, lightbox, setLightbox, permissionValue, setPermissionValue,
+        modelNote, setModelNote, effortDraft, setEffortDraft,
+        lightbox, setLightbox, permissionValue, setPermissionValue,
       }
     }
 
@@ -5843,28 +5945,48 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         markdownBlocks, linkify, stripAnsi, ansiSegments, focusRows, relativeAgo,
         formatAge, normalizeMode, nextMode, MODES, KEY_SHEET, COMMAND_SPECS,
         HELP_GROUPS, OVERLAY_SPECS, KEY_SPECS, dispatchOverlayKey, overlayTitleFor,
-        overlayBodyFor, formatHelp,
+        overlayBodyFor, formatHelp, committedEffortRef,
       } = api
-        async function chooseModel(entry) {
+        /**
+         * Write one model + reasoning selection through the Host.
+         *
+         * The Host's `session/selectModel` takes the effort as an optional
+         * field of the same request (`SessionSelectModelRequest extends
+         * ModelSelection`); an empty effort means the provider default and is
+         * omitted rather than sent as `''`.
+         */
+        async function chooseModel(entry, effort) {
           const sessionService = serviceOf(ctx, 'remote.session')
           if (!sessionService || sessionId === null) return
+          const requested = effort === undefined || effort === null ? '' : String(effort)
+          const request = { sessionId, provider: entry.provider, model: entry.model }
+          if (requested !== '') request.reasoningEffort = requested
           try {
-            const result = await sessionService.selectModel({
-              sessionId,
-              provider: entry.provider,
-              model: entry.model,
-            })
+            const result = await sessionService.selectModel(request)
             if (!life.isAlive()) return
             if (result && result.ok === false) {
               setModelNote(`${result.error.code}: ${result.error.message}`)
               return
             }
             setOverlay(null)
+            const selected = result && result.value && result.value.selected ? result.value.selected : null
+            const applied = selected && selected.reasoningEffort !== undefined && selected.reasoningEffort !== null
+              ? String(selected.reasoningEffort)
+              : requested
+            if (committedEffortRef && committedEffortRef.current !== undefined) {
+              committedEffortRef.current = {
+                sessionId,
+                provider: entry.provider,
+                model: entry.model,
+                effort: applied,
+                set: true,
+              }
+            }
             setModelLabel(`${entry.provider} / ${entry.name || entry.model}`)
-            setModelTitle(String(entry.name || entry.model || ''))
+            setModelTitle(`${entry.name || entry.model || ''}${applied === '' ? '' : ` · ${applied}`}`)
             setLocal(previous => previous.concat({
               tone: 'dim',
-              text: `· model → ${entry.provider}/${entry.model}`,
+              text: `· model → ${entry.provider}/${entry.model}${applied === '' ? '' : ` · ${applied}`}`,
             }))
           } catch (error) {
             setModelNote(String(error && error.message || error))
@@ -6549,7 +6671,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           setViewCleared, vim, setVim, vimNormal, setVimNormal, preview, setPreview,
           targets, setTargets, histScope, setHistScope, remoteHits, setRemoteHits, remoteLoading, setRemoteLoading,
           modelLabel, setModelLabel, skills, setSkills, models, setModels,
-          modelNote, setModelNote, lightbox, setLightbox, permissionValue, setPermissionValue,
+          modelNote, setModelNote, effortDraft, setEffortDraft,
+          lightbox, setLightbox, permissionValue, setPermissionValue,
         } = overlayHost
         // Read the catalog from the service directly instead of relying on the
         // slot's standard props: the panel must survive a runtime that does not
@@ -6737,6 +6860,19 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           })
         }, [setLightbox])
 
+        /** Normalize the Host's provider-authored reasoning metadata for a row. */
+        function reasoningOf(model) {
+          const reasoning = model && model.reasoning
+          const efforts = reasoning && Array.isArray(reasoning.efforts)
+            ? reasoning.efforts.map(item => ({ id: String(item.id), name: String(item.name || item.id) }))
+            : []
+          const raw = reasoning && reasoning.defaultEffort
+          return {
+            efforts,
+            defaultEffort: raw === undefined || raw === null ? '' : String(raw),
+          }
+        }
+
         React.useEffect(() => {
           if (overlay !== 'model' || models.length > 0) return
           const sessionService = serviceOf(ctx, 'remote.session')
@@ -6753,7 +6889,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const flat = []
             for (const group of result.value.groups || []) {
               for (const model of group.models || []) {
-                flat.push({ provider: group.id, model: model.id, name: model.name || model.id })
+                const reasoning = reasoningOf(model)
+                flat.push({
+                  provider: group.id,
+                  model: model.id,
+                  name: model.name || model.id,
+                  efforts: reasoning.efforts,
+                  defaultEffort: reasoning.defaultEffort,
+                })
               }
             }
             setModels(flat)
@@ -7315,7 +7458,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               for (const entry of group.models || []) {
                 if (group.id !== provider || (entry.id !== model && entry.name !== model)) continue
                 const effort = effortNow()
-                const suffix = effort && effort.effort ? ` · ${effort.effort}` : ''
+                const committed = committedEffortRef.current
+                // The panel's own write is trusted over a projection frame that
+                // may still describe the previous route for one render.
+                const applied = committed && committed.set === true && committed.sessionId === sessionId
+                  && committed.provider === group.id && committed.model === entry.id
+                  ? committed.effort
+                  : (effort && effort.provider === group.id && effort.model === entry.id ? effort.effort : '')
+                const suffix = applied === '' ? '' : ` · ${applied}`
                 setModelTitle(`${entry.name || entry.id}${suffix}`)
                 return
               }
@@ -7323,6 +7473,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }).catch(() => {})
           return () => { alive = false }
         }, [sessionId, modelLabel])
+
+        /** Last selection this panel wrote, used to keep the chip ahead of the projection. */
+        const committedEffortRef = React.useRef({ sessionId: '', provider: '', model: '', effort: '', set: false })
 
         const actionApi = {
           t, ctx, sessions, props, fixedSessionId, faceRef, readyIdRef, pendingRef, panelIdRef,
@@ -7345,6 +7498,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           focusRows, relativeAgo, formatAge, normalizeMode, nextMode, MODES,
           KEY_SHEET, COMMAND_SPECS, HELP_GROUPS, OVERLAY_SPECS, KEY_SPECS,
           dispatchOverlayKey, overlayTitleFor, overlayBodyFor, formatHelp,
+          committedEffortRef,
         }
         const actions = usePanelActions(actionApi)
         const {
@@ -7354,6 +7508,118 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           pressureNow, breakdownNow, effortNow, maxSeqNow, assistantTexts,
         } = actions
         submitRef.current = submit
+
+        /**
+         * Levels one model row can pick. The provider-default state is not a
+         * slot: it is what the row shows before an effort is chosen, and the
+         * first ←/→ leaves it for the nearest declared level.
+         */
+        function effortSlots(entry) {
+          const efforts = entry && Array.isArray(entry.efforts) ? entry.efforts : []
+          return efforts.map(item => item.id)
+        }
+
+        /** Level a row opens on: the one in force on that route, else its declared default. */
+        function effortForEntry(entry, applied) {
+          const slots = effortSlots(entry)
+          if (slots.length === 0) return ''
+          if (applied && applied.provider === entry.provider && applied.model === entry.model
+            && slots.includes(applied.effort)) return applied.effort
+          if (entry.defaultEffort && slots.includes(entry.defaultEffort)) return entry.defaultEffort
+          return ''
+        }
+
+        function currentModelEntry() {
+          if (models.length === 0) return undefined
+          return models[Math.max(0, Math.min(cursor, models.length - 1))]
+        }
+
+        /** Selection in force: this panel's last write first, then the projection. */
+        function appliedSelection() {
+          const committed = committedEffortRef.current
+          if (committed && committed.set === true && committed.sessionId === sessionId) {
+            return { provider: committed.provider, model: committed.model, effort: committed.effort }
+          }
+          return effortNow()
+        }
+
+        function entryOfSelection(selection) {
+          if (!selection) return undefined
+          return models.find(item => item.provider === selection.provider && item.model === selection.model)
+        }
+
+        /**
+         * Levels the effort row offers. The row belongs to the Session's model,
+         * not to the highlighted list row: ↑/↓ only browse, so browsing must
+         * never rewrite the level the user is about to commit.
+         */
+        function effortSlotsInForce() {
+          const entry = entryOfSelection(appliedSelection()) || currentModelEntry()
+          return effortSlots(entry)
+        }
+
+        /** ↓/↑ move the highlighted model; the effort draft stays put. */
+        function moveModel(delta) {
+          if (models.length === 0) return
+          setCursor(value => Math.max(0, Math.min(models.length - 1, value + delta)))
+        }
+
+        /** ←/→ and the ‹ › buttons step the pending level only; Enter writes it. */
+        function stepEffort(delta) {
+          const slots = effortSlotsInForce()
+          if (slots.length === 0) return
+          setEffortDraft(previous => {
+            const at = slots.indexOf(previous)
+            if (at < 0) return delta > 0 ? slots[0] : slots[slots.length - 1]
+            return slots[((at + delta) % slots.length + slots.length) % slots.length]
+          })
+        }
+
+        /** Enter: one Host write carrying the highlighted model and pending level. */
+        function commitModel() {
+          const entry = currentModelEntry()
+          if (entry === undefined) { setOverlay(null); return }
+          const slots = effortSlots(entry)
+          // A model that does not offer the pending level falls back to its own
+          // default (or the provider default), exactly like the native selector.
+          const effort = slots.includes(effortDraft) ? effortDraft : effortForEntry(entry, effortNow())
+          setEffortDraft(effort)
+          chooseModel(entry, effort)
+        }
+
+        /** Open the menu on the level in force for this Session. */
+        function seedEffortDraft() {
+          const applied = appliedSelection()
+          const entry = entryOfSelection(applied) || currentModelEntry()
+          setEffortDraft(entry === undefined ? '' : effortForEntry(entry, applied))
+        }
+
+        /**
+         * ←/→ stay with the caret while the composer holds typed text and is
+         * focused; an empty or blurred composer hands them to the effort row.
+         */
+        function effortKeysFree() {
+          const input = inputRef.current
+          const active = typeof document !== 'undefined' ? document.activeElement : null
+          const focused = input !== null && input !== undefined && active === input
+          if (!focused) return true
+          let text = ''
+          try { text = String(draft.get() || '') } catch { text = '' }
+          return text === ''
+        }
+
+        /** Return focus to the composer so the overlay's key table keeps hearing arrows. */
+        function focusInput() {
+          const node = inputRef.current
+          if (node && typeof node.focus === 'function') node.focus()
+        }
+
+        // Opening the menu re-seeds the effort draft from the selection in
+        // force. Browsing the list (cursor) deliberately does not re-seed it.
+        React.useEffect(() => {
+          if (overlay !== 'model') return
+          seedEffortDraft()
+        }, [overlay, models.length])
         const wasRunningRef = React.useRef(false)
         React.useEffect(() => {
           const was = wasRunningRef.current
@@ -7473,6 +7739,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           skills, statusSections, keySheet: KEY_SHEET, models, modelNote,
           historyRef, historyNarrow,
           describeModel, faceRef, targets, rewindTo, chooseModel, paletteMoved,
+          effortDraft, moveModel, stepEffort, commitModel, effortKeysFree, focusInput,
           submit, permissionValue: permissionNow, choosePermission,
         }
         overlayView.dispatchOverlayKey = (id, event) => dispatchOverlayKey(id, event, overlayView)
@@ -7877,7 +8144,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'overlay.model': 'model',
         'overlay.modelHint': 'Opt+P',
         'overlay.permissionHint': 'Shift+Tab',
-        'overlay.modelFoot': '\u2191\u2193 select \u00B7 Enter confirm \u00B7 Esc close',
+        'overlay.modelFoot': '\u2191\u2193 model \u00B7 \u2190\u2192 effort \u00B7 Enter confirm \u00B7 Esc close',
+        'overlay.effort': 'effort',
+        'overlay.effortDefault': 'Default',
+        'overlay.effortLower': 'lower reasoning effort',
+        'overlay.effortRaise': 'raise reasoning effort',
         'overlay.modelNow': 'current:',
         'overlay.modelPick': 'no model in the catalogue',
         'shortcut.history': 'CLI: search prompt history',
@@ -8140,7 +8411,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'overlay.model': '模型',
         'overlay.modelHint': '⌥P',
         'overlay.permissionHint': '⇧Tab',
-        'overlay.modelFoot': '↑↓ 选择 · Enter 确认 · Esc 关闭',
+        'overlay.modelFoot': '↑↓ 模型 · ←→ 强度 · Enter 确认 · Esc 关闭',
+        'overlay.effort': '思考强度',
+        'overlay.effortDefault': '默认',
+        'overlay.effortLower': '降低思考强度',
+        'overlay.effortRaise': '提高思考强度',
         'overlay.modelNow': '当前：',
         'overlay.modelPick': '目录里没有可用模型',
         'shortcut.history': 'CLI：搜索历史输入',

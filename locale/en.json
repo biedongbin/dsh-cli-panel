@@ -3,5 +3,12 @@
     "title": "CLI panel",
     "description": "A full-window terminal-style panel that renders a session's durable log as lines and takes slash commands or prompts from a single input row.",
     "detail": "docs/DETAIL.md"
+  },
+  "strings": {
+    "overlay.modelFoot": "↑↓ model · ←→ effort · Enter confirm · Esc close",
+    "overlay.effort": "effort",
+    "overlay.effortDefault": "Default",
+    "overlay.effortLower": "lower reasoning effort",
+    "overlay.effortRaise": "raise reasoning effort"
   }
 }
