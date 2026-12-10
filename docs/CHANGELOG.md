@@ -1,3 +1,38 @@
+## 1.0.14 · 原生模式按工具类型出卡片，错误形状补全，注入消息可展开（2026-12-11）
+
+按 `docs/RENDER-SPEC.md` 的 INFO-05…INFO-16、INFO-14、D-80 做三件事：原生模式不再是「⚙ 工具名 + 原始参数预览」，`tool/result` 按 `source.callId` 回连到调用，失败与注入两条路径补齐交互。
+
+### 1. 原生工具卡（原生模式）
+
+- 新增纯函数 `toolVariantOf` / `toolTitleKeyOf` / `toolSummaryOf` / `toolFieldsOf` / `toolBlocksOf` / `toolResultSummaryOf`（CORE 28 → 35 个导出），标题、参数摘要、字段、结果摘要全部由一张按工具类型的表驱动。
+- `renderNativeToolCard` 重写：24px 标题行（图标 + 本地化标题 + 参数摘要 + 右侧状态）→ `dl` 字段网格（每个字段 `dt`+`dd`，带 `data-field`）→ 可折叠子块（`任务内容` / 待办条目）→ `调用结果` 区（`查看` 按钮 + `details` 全文）。
+- DOM 锚点：卡片根 `.dsh-cli-native-tool[data-tool][data-call-id][data-state][data-variant]`；`data-state ∈ running|ok|error`；工具名同时进无障碍树（`dsh-cli-sr`），标题保持本地化。
+- 运行中：`已启动 · 用时 Ns`，`TranscriptView` 每 1 秒重绘一次（仅当有 `state=running` 的调用），结果到达后切 `已完成`/`失败` 并停表。
+- 结果回连：`buildRows` 记 `callId → {row,startedAt}`，`tool/result` 用 `message.source.callId`（其次 `toolCallId`/`callId`/`id`）配对；配对成功的调用行带上 `state/seconds/result/meta`，结果行标 `absorbed`，原生模式不再画第二行。耗时改为按每次调用自己的 `startedAt` 计算，并行调用不再串时间。
+- 覆盖优先工具：`bash`、`read`/`read_image`、`edit`/`write`、`grep`/`glob`、`web_fetch`/`web_search`、`subagent`/`subagent_fork`、`todo_write`；其余走 generic 兜底（标题「工具调用」+ 工具名 + 首个参数），共 44 个工具名全覆盖。
+
+### 2. 日志模式复用同一套摘要
+
+- `logArgsOf` 改为 `toolSummaryOf` 的别名，日志 `⏺ name(摘要)` 与卡片摘要同一个函数；`logResultOf` 改为 `toolResultSummaryOf` 的包装，`Read N lines` / `Wrote N lines to <path>` / `Updated <path> with …` / `N matches in M files` 两处一字不差。
+- 新增 glob 结果摘要 `N paths`；失败结果优先展示错误正文，不再先被 Read 的行数吞掉。
+
+### 3. 错误行（D-80）
+
+- `rowsOfEntry` 的失败判定补上 `data.error = {code, name}`（实测 1247 条），该形状此前被当成灰色输出；错误文本为空但有 code 时显示 `code: name`。
+- 失败结果仍是「默认可见前 5 行 + 其余折叠」；卡片里的结果区带 `data-failed="true"`，边框、`调用结果` 标签与正文都用 error token。
+
+### 4. 注入消息的展开控件（C3）
+
+- 折叠类名从 `dsh-cli-note-inject-*` 改为 `dsh-cli-notice-*`，只有根节点保留 `dsh-cli-note-inject`：折叠按钮真正落在「最近的 note-inject 祖先」内部，审计与键盘都能找到它。
+- 图标改为 `order:-1` 的 DOM 次子，让 `textContent` 以宿主通知原文开头（`Background job …`），不再被 `✦` 挡住按文本前缀的识别。
+- 长注入仍是 3 行截断 + `button[aria-expanded]`（`查看` 文案 `展开 · … +N` / `收起`），实测 54px → 1998px。
+
+### 5. 断言
+
+- `core` 257 → 285：摘要/字段/子块/结果摘要、`file_path` 取值、`{code,name}` 错误形状、5 行失败、`callId` 回连与并行耗时。
+- `render` 311 → 336：卡片 `data-tool`/`data-call-id`/`data-state`、`dl` 字段、`任务内容`、`调用结果`+`查看`、失败红、运行中计时 4s→7s、注入折叠按钮与类名作用域。
+- `registry` 463 不变（导出面计数 28 → 35）。
+
 ## 1.0.13 · 日志模式按 Claude Code 基线重做，分屏收紧，注入消息不再装用户（2026-12-11）
 
 按 `docs/RENDER-SPEC.md` 的 D-68…D-95 重写日志模式，三件事一起做：终端行模板、窗格几何、宿主注入的呈现。

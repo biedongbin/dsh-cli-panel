@@ -68,13 +68,15 @@ const translate = (key, params) => {
 // ------------------------------------------------------------ export surface
 equal('core export surface', Object.keys(CORE).sort(), [
   'asText', 'describeEnd', 'clip', 'previewArguments', 'editSummaryOf',
-  'toolLabelOf', 'logArgsOf', 'logToolLine', 'logResultOf', 'tokenShort', 'rowsOfEntry',
+  'toolLabelOf', 'toolVariantOf', 'toolTitleKeyOf', 'toolArgsOf', 'toolSummaryOf',
+  'toolFieldsOf', 'toolBlocksOf', 'toolResultSummaryOf',
+  'logArgsOf', 'logToolLine', 'logResultOf', 'tokenShort', 'rowsOfEntry',
   'isUserAuthored', 'trimPromptHistory', 'readPromptHistory', 'writePromptHistory', 'userSearchHits',
   'buildRows', 'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
   'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
   'scrollSnapshot', 'resolveInitialScroll',
 ].sort())
-check('countLines stays a normal function beside the 28 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 28)
+check('countLines stays a normal function beside the 35 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 35)
 check('the new pure helpers live on the registry beside createPasteStash',
   typeof REGISTRY.stripSystemReminders === 'function'
   && typeof REGISTRY.followBottom === 'function'
@@ -371,6 +373,71 @@ equal('three lines stay visible', folded.head.length, 3)
 equal('the fourth line becomes a count', folded.more, 2)
 equal('a failure keeps five lines visible', CORE.logResultOf({ toolName: 'bash', tone: 'error', raw: '1\n2\n3\n4\n5\n6\n7' }).head.length, 5)
 equal('tokens are short', CORE.tokenShort(1234), '1.2k')
+
+// 1.0.14: one typed summary drives the terminal line and the native card.
+equal('write takes file_path, not path', CORE.toolSummaryOf('write', JSON.stringify({ file_path: '/tmp/out.md', content: 'x' })), '/tmp/out.md')
+equal('bash takes the command before the description', CORE.toolSummaryOf('bash', JSON.stringify({ command: 'ls -la', description: 'list files' })), 'ls -la')
+equal('the card summary and the log line read the same function',
+  CORE.logArgsOf('grep', JSON.stringify({ pattern: 'TODO', path: 'src' })), CORE.toolSummaryOf('grep', JSON.stringify({ pattern: 'TODO', path: 'src' })))
+check('a tool title key exists for every family',
+  ['bash', 'read', 'write', 'edit', 'grep', 'glob', 'web_fetch', 'web_search', 'subagent', 'todo_write']
+    .every(name => CORE.toolTitleKeyOf(name).startsWith('tool.title.')))
+equal('an unknown tool falls back to the generic title', CORE.toolTitleKeyOf('mcp__x__y'), 'tool.title.generic')
+equal('the generic summary is the first string argument', CORE.toolSummaryOf('plugin_manager', JSON.stringify({ action: 'list_plugins' })), 'list_plugins')
+
+// Field values are argument text, never a JSON dump.
+const subagentFields = CORE.toolFieldsOf('subagent', JSON.stringify({ description: '重做日志模式输出设计', prompt: '仓库 ...', name: 'log-mode-study' }), { id: 'call-7' })
+equal('subagent fields are description/name/id', subagentFields.map(field => field.key).join(','), 'description,name,id')
+equal('the subagent name comes from the arguments', subagentFields[1].value, 'log-mode-study')
+check('no field value is JSON', subagentFields.every(field => !/[{}]/.test(field.value)))
+check('each field carries its own data-field key', subagentFields.every(field => typeof field.key === 'string' && field.key !== ''))
+const subagentBlocks = CORE.toolBlocksOf('subagent', JSON.stringify({ prompt: '第一行\n第二行' }))
+equal('the subagent prompt is one foldable block', subagentBlocks.length, 1)
+equal('the foldable block is labelled 任务内容', subagentBlocks[0].labelKey, 'tool.field.task')
+equal('the foldable block keeps the prompt text', subagentBlocks[0].text, '第一行\n第二行')
+
+// Result summaries are shared too.
+equal('read result is a line count', CORE.toolResultSummaryOf('read', { text: 'a\nb\nc' }).head[0], 'Read 3 lines')
+equal('write result names the file', CORE.toolResultSummaryOf('write', {
+  text: 'done',
+  edit: CORE.editSummaryOf({ name: 'write', arguments: JSON.stringify({ file_path: '/tmp/x.txt', content: '1\n2\n3' }) }),
+}).head[0], 'Wrote 3 lines to /tmp/x.txt')
+equal('grep result counts matches and files', CORE.toolResultSummaryOf('grep', {
+  text: 'src/a.js:1:x\nsrc/a.js:2:y\nsrc/b.js:9:z',
+}).head[0], '3 matches in 2 files')
+equal('the log result is the card result', CORE.logResultOf({ toolName: 'grep', raw: 'src/a.js:1:x' }).head[0], '1 matches in 1 files')
+
+// D-80: `data.error = {code, name}` is a failure, not a grey output row.
+const errorResult = CORE.rowsOfEntry({
+  type: 'event',
+  event: { type: 'tool/result', time: 5, data: { error: { code: 'ENOENT', name: 'FileNotFound' } } },
+}, translate)
+equal('the {code,name} error shape renders one error row', errorResult.length, 1)
+equal('the {code,name} error row is red', errorResult[0].tone, 'error')
+equal('the {code,name} error row spells the code', errorResult[0].text, 'ENOENT: FileNotFound')
+const failedLines = CORE.rowsOfEntry({
+  type: 'event',
+  event: { type: 'tool/result', time: 6, data: { isError: true, message: { content: [{ type: 'text', text: 'l1\nl2\nl3\nl4\nl5\nl6\nl7' }] } } },
+}, translate)
+equal('a failure keeps five lines visible', failedLines[0].text.split('\n').length >= 5, true)
+check('the sixth failure line is folded into a count', failedLines[0].text.includes('+2 lines'))
+
+// The result is connected to its call through `message.source.callId`, even
+// when a second call arrives in between.
+const callsFixture = [
+  { type: 'event', event: { type: 'tool/call', time: 1000, data: { callId: 'c1', name: 'bash', arguments: '{"command":"one"}' } } },
+  { type: 'event', event: { type: 'tool/call', time: 2000, data: { callId: 'c2', name: 'read', arguments: '{"file_path":"/tmp/a"}' } } },
+  { type: 'event', event: { type: 'tool/result', time: 4000, data: { message: { source: { callId: 'c1' }, content: [{ type: 'text', text: 'c1 out' }] } } } },
+]
+const connected = CORE.buildRows(callsFixture, 600, translate)
+const firstCall = connected.find(row => row.tone === 'tool' && row.callId === 'c1')
+const secondCall = connected.find(row => row.tone === 'tool' && row.callId === 'c2')
+equal('the first call owns its result', firstCall && firstCall.result && firstCall.result.text, 'c1 out')
+equal('the first call is settled', firstCall && firstCall.state, 'ok')
+equal('the second call is still running', secondCall && secondCall.state, 'running')
+check('the settled call records its duration', firstCall && firstCall.seconds === 3)
+check('the result row is absorbed by the card', connected.some(row => row.absorbed === true && row.text.includes('c1 out')))
+check('the running call has no result attached', secondCall && secondCall.result === undefined)
 
 // Durable history: a polluted list saved by an older build is pruned on read,
 // and a write never stores the notices.

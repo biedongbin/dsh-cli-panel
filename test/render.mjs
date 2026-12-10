@@ -1298,6 +1298,10 @@ const big = build('native', { deferUpdates: true, entries: bigEntries })
 let bigHtml = big.rerender()
 const detailsChunks = html => html.split('<details').slice(1)
 const chunkWith = (html, marker) => detailsChunks(html).find(chunk => chunk.includes(marker))
+// Since 1.0.14 the tool result lives inside its card, so the marker also
+// appears in the card's visible head: target the card's own result fold.
+const resultChunkWith = (html, marker) => detailsChunks(html)
+  .find(chunk => chunk.includes('class="dsh-cli-native-tool-result"') && chunk.includes(marker))
 const chunkOpen = chunk => chunk !== undefined && /open="true"/.test(chunk.split('>')[0])
 const firstBatchDetails = detailsChunks(bigHtml).length
 expect('the first paint is a batch, not the whole transcript', firstBatchDetails > 0)
@@ -1305,6 +1309,7 @@ expect('the first paint is smaller than the transcript', !bigHtml.includes('prom
 const MARK = 'out 55'
 expect('the target tool output is inside the first batch', chunkWith(bigHtml, MARK) !== undefined)
 const targetNode = big.getElements().slice().reverse().find(node => node.type === 'details'
+  && String(node.props.className || '').includes('dsh-cli-native-tool-result')
   && JSON.stringify(node.children).includes(MARK))
 expect('the target details element is reachable', targetNode !== undefined)
 if (targetNode !== undefined && typeof targetNode.props.onToggle === 'function') {
@@ -1317,14 +1322,14 @@ if (targetNode !== undefined && typeof targetNode.props.onToggle === 'function')
   }
   expect('one details toggle survives the deferred updater', bigToggleError === null)
   bigHtml = big.rerender()
-  expect('expanding one row opens exactly that row', chunkOpen(chunkWith(bigHtml, MARK)))
+  expect('expanding one row opens exactly that row', chunkOpen(resultChunkWith(bigHtml, MARK)))
   expect('expanding one row leaves the others closed', detailsChunks(bigHtml).filter(chunk => /open="true"/.test(chunk.split('>')[0])).length === 1)
   for (let round = 0; round < 14; round += 1) {
     await new Promise(resolve => setTimeout(resolve, 20))
     bigHtml = big.rerender()
   }
   expect('the batches painted more than the first batch', detailsChunks(bigHtml).length > firstBatchDetails)
-  expect('the same row is still the open one after batching', chunkOpen(chunkWith(bigHtml, MARK)))
+  expect('the same row is still the open one after batching', chunkOpen(resultChunkWith(bigHtml, MARK)))
   expect('batching does not move the open state to another row', detailsChunks(bigHtml).filter(chunk => /open="true"/.test(chunk.split('>')[0])).length === 1)
 }
 
@@ -1354,15 +1359,17 @@ const detailCount = html => html.split('<details').length - 1
 const toggleNodes = toggleRun.getElements()
   .filter(node => node.type === 'details' && typeof node.props.onToggle === 'function')
 const toggleNodeOf = cls => toggleNodes.find(node => String(node.props.className || '').includes(cls))
-// One node per onToggle site: the tool result, the thinking block, the output.
+// One node per onToggle site: the card's result fold and the thinking block.
+// 1.0.14 moved the tool result into its card, so there is no separate output
+// details to toggle for a result that belongs to a call.
 const toggleSite = {
   toolResult: toggleNodeOf('dsh-cli-native-tool-result'),
   think: toggleNodeOf('dsh-cli-native-think'),
-  output: toggleNodeOf('dsh-cli-native-output'),
 }
-expect('the toggle fixture paints all three details sites', Object.values(toggleSite).every(node => node !== undefined))
+expect('the toggle fixture paints both details sites', Object.values(toggleSite).every(node => node !== undefined))
 expect('the toggle fixture paints more than one expandable details', detailCount(toggleBase) >= 3)
 expect('the toggle fixture starts closed', openChunks(toggleBase).length === 0)
+expect('the owned result has no standalone output details', toggleNodeOf('dsh-cli-native-output') === undefined)
 const toggleTargets = Object.values(toggleSite).filter(node => node !== undefined)
 let toggleError = null
 try {
@@ -1371,14 +1378,13 @@ try {
 } catch (error) {
   toggleError = error
 }
-expect('three details must expand together without a nulled currentTarget', toggleError === null)
+expect('two details must expand together without a nulled currentTarget', toggleError === null)
 if (toggleError !== null) console.error(`  details toggle threw: ${toggleError.message}`)
 const openedHtml = toggleRun.rerender()
 expect('the tool-result onToggle opens its own row', openChunks(openedHtml, 'dsh-cli-native-tool-result').length === 1)
 expect('the thinking onToggle opens its own row', openChunks(openedHtml, 'dsh-cli-native-think').length === 1)
-expect('the output onToggle opens its own row', openChunks(openedHtml, 'dsh-cli-native-output').length === 1)
-expect('the batched toggle opens exactly the three dispatched details', openChunks(openedHtml).length === 3)
-expect('the details that were not dispatched stay closed', detailCount(openedHtml) - openChunks(openedHtml).length === detailCount(toggleBase) - 3)
+expect('the batched toggle opens exactly the two dispatched details', openChunks(openedHtml).length === 2)
+expect('the details that were not dispatched stay closed', detailCount(openedHtml) - openChunks(openedHtml).length === detailCount(toggleBase) - 2)
 let collapseError = null
 try {
   for (const node of toggleTargets) reactDispatch(node.props.onToggle, { open: false })
@@ -1386,8 +1392,8 @@ try {
 } catch (error) {
   collapseError = error
 }
-expect('collapsing three details together must not throw either', collapseError === null)
-expect('the batched collapse closes all three', openChunks(toggleRun.rerender()).length === 0)
+expect('collapsing together must not throw either', collapseError === null)
+expect('the batched collapse closes both', openChunks(toggleRun.rerender()).length === 0)
 // End to end through the panel's own Ctrl+O key handler: key spec ->
 // setExpanded -> render. This is the path the crash report describes.
 const pressCtrlO = built => {
@@ -1867,6 +1873,93 @@ expect('D-45: a Host injection never becomes a user card',
 const nativeInjectHtml = build('native', { entries: LOG_ENTRIES }).getHtml()
 expect('D-33: a Host injection never becomes a native user bubble',
   !nativeInjectHtml.includes('❯ Background subagent') && nativeInjectHtml.includes('dsh-cli-note-inject'))
+
+// --- 1.0.14: native tool cards, built per tool family ----------------------
+// The card model reads `tool/call` arguments; the result is connected back
+// through `message.source.callId` (the result event carries no tool name).
+const longNotice = `Background job 42 started and will do nothing else
+${'第二行：' + '注入内容'.repeat(40)}
+第三行
+第四行`
+const cardEntries = [
+  { type: 'event', event: { type: 'user/message', time: 100, data: { source: { kind: 'tool-jobs' }, content: [{ type: 'text', text: longNotice }] } } },
+  {
+    type: 'event',
+    event: {
+      type: 'tool/call',
+      time: 1000,
+      data: { callId: 'call-sub', name: 'subagent', arguments: JSON.stringify({ description: '重做日志模式输出设计', prompt: '仓库路径……\n第二段任务内容', name: 'log-mode-study' }) },
+    },
+  },
+  { type: 'event', event: { type: 'tool/result', time: 4000, data: { message: { source: { callId: 'call-sub' }, content: [{ type: 'text', text: 'started subagent log-mode-study' }] } } } },
+  { type: 'event', event: { type: 'tool/call', time: 5000, data: { callId: 'call-bash', name: 'bash', arguments: JSON.stringify({ command: 'sleep 3', description: '等三秒' }) } } },
+  { type: 'event', event: { type: 'tool/call', time: 6000, data: { callId: 'call-err', name: 'read', arguments: JSON.stringify({ file_path: '/tmp/nope.txt' }) } } },
+  { type: 'event', event: { type: 'tool/result', time: 6100, data: { message: { source: { callId: 'call-err' }, isError: true, content: [{ type: 'text', text: 'ENOENT: no such file or directory' }] } } } },
+]
+const cardHtml = build('native', { entries: cardEntries }).getHtml()
+const cardBare = cardHtml.replace(/<style[\s\S]*?<\/style>/g, '')
+expect('a subagent call renders as a card keyed by tool name',
+  cardBare.includes('class="dsh-cli-native-tool"') && cardBare.includes('data-tool="subagent"'))
+expect('the card carries the call id the result was connected to',
+  cardBare.includes('data-call-id="call-sub"') && cardBare.includes('title="tool.title.subagent"') === false)
+expect('the settled card is marked ok', /data-tool="subagent"[^>]*data-state="ok"/.test(cardBare))
+expect('the running call is marked running', /data-tool="bash"[^>]*data-state="running"/.test(cardBare))
+expect('the failed call is marked error', /data-tool="read"[^>]*data-state="error"/.test(cardBare))
+expect('the running card ticks its own elapsed field',
+  /class="dsh-cli-tool-status is-running">tool\.status\.started \u00B7 tool\.elapsed \d+s/.test(cardBare))
+expect('the settled card shows a duration too',
+  /class="dsh-cli-tool-status">tool\.status\.done \u00B7 tool\.elapsed 3s/.test(cardBare))
+// The field grid: two dt/dd pairs, each with its own data-field anchor.
+expect('the subagent card has a field grid',
+  cardBare.includes('class="dsh-cli-tool-fields"'))
+expect('each field has its own data-field key',
+  cardBare.includes('data-field="description"') && cardBare.includes('data-field="name"') && cardBare.includes('data-field="id"'))
+expect('the description field carries the raw argument text',
+  cardBare.includes('重做日志模式输出设计'))
+expect('the field value is never a JSON dump', !/data-field="[^"]+"[^>]*>\s*\{\s*"/.test(cardBare))
+expect('the subagent prompt is a foldable 任务内容 block',
+  cardBare.includes('class="dsh-cli-tool-block"') && cardBare.includes('tool.field.task') && cardBare.includes('第二段任务内容'))
+expect('the result area says 调用结果 and offers 查看',
+  cardBare.includes('class="dsh-cli-tool-result-label">tool.result') && /class="dsh-cli-tool-view" aria-expanded="false" title="tool.viewHint">tool\.view/.test(cardBare))
+expect('the failed result area is marked for the red styling',
+  cardBare.includes('class="dsh-cli-tool-result" data-failed="true"'))
+expect('the failure renders five lines by default (D-80)',
+  SRC.includes("if (result.failed === true) {\n        const shown = 5"))
+expect('a failed result keeps the error colour token on the card',
+  SRC.includes('.dsh-cli-tool-result[data-failed="true"] .dsh-cli-tool-result-body') && SRC.includes('var(--dsw-alias-state-error-primary)'))
+// One card per call, not one per result event (the 1.0.13 bug).
+expect('the result event does not paint a second card', (cardBare.match(/class="dsh-cli-native-tool"/g) || []).length === 3)
+expect('the tool-result fold is inside the card', /class="dsh-cli-tool-result"[\s\S]*class="dsh-cli-native-tool-result"/.test(cardBare))
+
+// --- 1.0.14: the injected notice's fold control is discoverable ------------
+// C3 walks from the text node to the nearest class matching /note-inject|inject/
+// and then looks for a button inside it: the text span must therefore not carry
+// that class itself.
+const noticeChunk = cardBare.slice(cardBare.indexOf('dsh-cli-note-inject'), cardBare.indexOf('dsh-cli-note-inject') + 1200)
+expect('the long injection is clamped to three lines', cardBare.includes('dsh-cli-notice-text is-clamped'))
+expect('the injection exposes a keyboard-reachable expand button',
+  /<button[^>]*class="dsh-cli-notice-more"[^>]*aria-expanded="false"/.test(cardBare))
+expect('only the notice root carries the note-inject class', (cardBare.match(/note-inject/g) || []).length === 1)
+expect('the notice text span is outside the note-inject namespace', cardBare.includes('dsh-cli-notice-text') && !cardBare.includes('dsh-cli-note-inject-text'))
+expect('the notice markup keeps its text inside the root', noticeChunk.includes('dsh-cli-notice-text'))
+
+// --- 1.0.14: a running card's clock advances -------------------------------
+const tickNow = 1700000000000
+const realNow = Date.now
+Date.now = () => tickNow
+const tickEntries = [{
+  type: 'event',
+  event: { type: 'tool/call', time: tickNow - 4000, callId: 'tick-1', data: { callId: 'tick-1', name: 'bash', arguments: JSON.stringify({ command: 'sleep 600' }) } },
+}]
+const tickRun = build('native', { entries: tickEntries })
+const tickFirst = String(tickRun.getHtml())
+Date.now = () => tickNow + 3000
+const tickSecond = String(tickRun.rerender())
+Date.now = realNow
+expect('a running card shows 已启动 plus a live elapsed field',
+  /class="dsh-cli-tool-status is-running">tool\.status\.started \u00B7 tool\.elapsed 4s/.test(tickFirst))
+expect('the elapsed field grows with the clock (4s -> 7s)',
+  /class="dsh-cli-tool-status is-running">tool\.status\.started \u00B7 tool\.elapsed 7s/.test(tickSecond))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

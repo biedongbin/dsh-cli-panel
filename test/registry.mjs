@@ -408,6 +408,6 @@ check('the four tables are file-scope', SRC.includes('const MODES = {')
   && SRC.includes('const KEY_SPECS = ['))
 check('the panel has a single textarea dispatcher', SRC.includes("dispatchKeys(KEY_SPECS, keyContext, event, 'textarea')"))
 check('shortcuts are registered from the table', SRC.includes('for (const spec of KEY_SPECS)') && SRC.includes('if (!spec.shortcut) continue'))
-check('core still exposes the same 28 functions', Object.keys(CORE).length === 28)
+check('core still exposes the same 35 functions', Object.keys(CORE).length === 35)
 
 console.log(`registry assertions: ${passed} passed`)

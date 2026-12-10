@@ -281,20 +281,74 @@ const CORE = (() => {
       return bare.slice(0, 1).toUpperCase() + bare.slice(1)
     }
 
+    /** The display family of a tool: one table drives titles, keys and cards. */
+    function toolVariantOf(name) {
+      const bare = String(name || '').toLowerCase().replace(/^mcp__[^_]+_+/, '')
+      if (bare === '') return 'generic'
+      if (/^(?:bash|shell|exec|terminal|run)/.test(bare)) return 'bash'
+      if (/read_image|readimage/.test(bare)) return 'readImage'
+      if (/^read/.test(bare)) return 'read'
+      if (/^(?:write|create_file)/.test(bare)) return 'write'
+      if (/^(?:edit|patch|str_replace)/.test(bare)) return 'edit'
+      if (/grep/.test(bare)) return 'grep'
+      if (/glob|find_files?/.test(bare)) return 'glob'
+      if (/web_?fetch|webfetch|webreader/.test(bare)) return 'webFetch'
+      if (/web_?search|websearch/.test(bare)) return 'webSearch'
+      if (/^subagent_fork/.test(bare)) return 'subagentFork'
+      if (/^(?:subagent|task)/.test(bare)) return 'subagent'
+      if (/todo/.test(bare)) return 'todo'
+      if (/send_message/.test(bare)) return 'sendMessage'
+      if (/job_output/.test(bare)) return 'jobOutput'
+      return 'generic'
+    }
+
+    const TOOL_TITLE_KEYS = {
+      bash: 'tool.title.bash',
+      read: 'tool.title.read',
+      readImage: 'tool.title.readImage',
+      write: 'tool.title.write',
+      edit: 'tool.title.edit',
+      grep: 'tool.title.grep',
+      glob: 'tool.title.glob',
+      webFetch: 'tool.title.webFetch',
+      webSearch: 'tool.title.webSearch',
+      subagent: 'tool.title.subagent',
+      subagentFork: 'tool.title.subagentFork',
+      todo: 'tool.title.todo',
+      sendMessage: 'tool.title.sendMessage',
+      jobOutput: 'tool.title.jobOutput',
+      generic: 'tool.title.generic',
+    }
+
+    /** @returns the dictionary key of a tool's display title. */
+    function toolTitleKeyOf(name) {
+      return TOOL_TITLE_KEYS[toolVariantOf(name)] || TOOL_TITLE_KEYS.generic
+    }
+
+    /** Parse `arguments` (JSON string or already-parsed object); null when not an object. */
+    function toolArgsOf(raw) {
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw
+      const source = String(raw === undefined || raw === null ? '' : raw)
+      if (source === '') return {}
+      try {
+        const parsed = JSON.parse(source)
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+      } catch {
+        return null
+      }
+    }
+
+    const firstArgLine = value => clip(String(value).split('\n')[0], 120)
+
     /**
-     * The text inside a tool's parentheses in the terminal: a **typed** summary
-     * (command / path / pattern / url / description), never a JSON preview.
+     * The one typed summary both the terminal line and the native card print:
+     * command / path / pattern / url / description, never a JSON preview.
      * @returns one line, at most 120 characters.
      */
-    function logArgsOf(name, raw) {
-      const source = String(raw === undefined || raw === null ? '' : raw)
-      let parsed = null
-      try {
-        parsed = JSON.parse(source)
-      } catch {
-        parsed = null
-      }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return clip(source.replace(/\s+/g, ' '), 120)
+    function toolSummaryOf(name, raw) {
+      const parsed = toolArgsOf(raw)
+      const source = typeof raw === 'string' ? raw : ''
+      if (parsed === null) return clip(source.replace(/\s+/g, ' '), 120)
       const pick = (...keys) => {
         for (const key of keys) {
           const value = parsed[key]
@@ -302,22 +356,217 @@ const CORE = (() => {
         }
         return ''
       }
-      const lower = String(name || '').toLowerCase()
-      const oneLine = value => clip(value.split('\n')[0], 120)
-      if (/bash|shell|exec|terminal|run/.test(lower)) return oneLine(pick('command', 'description') || '')
-      if (/read|write|edit|patch|str_replace|create_file/.test(lower)) return oneLine(pick('file_path', 'path', 'file') || '')
-      if (/grep/.test(lower)) {
-        const pattern = pick('pattern', 'query')
-        const path = pick('path')
-        return oneLine(path === '' ? pattern : `${pattern}, ${path}`)
+      switch (toolVariantOf(name)) {
+        case 'bash': return firstArgLine(pick('command') || pick('description'))
+        case 'read':
+        case 'readImage':
+        case 'write':
+        case 'edit': return firstArgLine(pick('file_path', 'path', 'file'))
+        case 'grep': {
+          const pattern = firstArgLine(pick('pattern', 'query'))
+          const path = firstArgLine(pick('path'))
+          return path === '' ? pattern : `${pattern}, ${path}`
+        }
+        case 'glob': return firstArgLine(pick('pattern') || pick('path'))
+        case 'webFetch': return firstArgLine(pick('url'))
+        case 'webSearch': {
+          const many = Array.isArray(parsed.queries) ? parsed.queries.filter(value => typeof value === 'string' && value !== '') : []
+          return firstArgLine(many.length > 0 ? many.join(', ') : (pick('query') || pick('pattern') || pick('url')))
+        }
+        case 'subagent':
+        case 'subagentFork': return firstArgLine(pick('description') || pick('prompt'))
+        case 'sendMessage': return firstArgLine(pick('agent') || pick('agent_id') || pick('target'))
+        case 'jobOutput': return firstArgLine(pick('job_id'))
+        case 'todo': {
+          const list = Array.isArray(parsed.todos) ? parsed.todos : []
+          const done = list.filter(item => item && /^(completed|done)$/i.test(String(item.status || ''))).length
+          const active = list.find(item => item && /^(in_progress|running|active)$/i.test(String(item.status || '')))
+          const head = `${done}/${list.length}`
+          return active && typeof active.content === 'string' && active.content.trim() !== ''
+            ? `${head} \u00B7 ${firstArgLine(active.content.trim())}`
+            : head
+        }
+        default: {
+          for (const value of Object.values(parsed)) {
+            if (typeof value === 'string' && value.trim() !== '') return firstArgLine(value.trim())
+            if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+          }
+          return clip(source.replace(/\s+/g, ' '), 120)
+        }
       }
-      if (/glob/.test(lower)) return oneLine(pick('pattern') === '' ? pick('path') : pick('pattern'))
-      if (/web|fetch|browse/.test(lower)) return oneLine(pick('url', 'query') || '')
-      if (/subagent|task|agent|message/.test(lower)) return oneLine(pick('description', 'prompt', 'agent', 'agent_id', 'name') || '')
-      for (const value of Object.values(parsed)) {
-        if (typeof value === 'string' && value.trim() !== '') return oneLine(value.trim())
+    }
+
+    /** Backwards-compatible name: the terminal's parenthesised argument text. */
+    function logArgsOf(name, raw) {
+      return toolSummaryOf(name, raw)
+    }
+
+    /**
+     * Ordered field grid of one tool call. Values are argument text; raw JSON is
+     * never put into a `dd` (a non-object `arguments` degrades to no fields).
+     * @returns `[{ key, labelKey?, label?, value, mono? }]`.
+     */
+    function toolFieldsOf(name, raw, extra) {
+      const parsed = toolArgsOf(raw) || {}
+      const text = key => {
+        const value = parsed[key]
+        if (typeof value === 'string') return value.trim()
+        if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+        return ''
       }
-      return clip(source.replace(/\s+/g, ' '), 120)
+      const fields = []
+      const add = (key, labelKey, value, mono) => {
+        if (value === undefined || value === null) return
+        const textValue = String(value)
+        if (textValue === '') return
+        fields.push({ key, label: labelKey, value: textValue, mono: mono === true })
+      }
+      const nameValue = key => text(key)
+      switch (toolVariantOf(name)) {
+        case 'bash':
+          add('command', 'tool.field.command', nameValue('command'), true)
+          add('workdir', 'tool.field.workdir', nameValue('workdir'))
+          add('description', 'tool.field.description', nameValue('description'))
+          break
+        case 'read':
+        case 'readImage':
+          add('file_path', 'tool.field.file', nameValue('file_path') || nameValue('path'))
+          add('offset', 'tool.field.offset', nameValue('offset'))
+          add('limit', 'tool.field.limit', nameValue('limit'))
+          break
+        case 'write':
+          add('file_path', 'tool.field.file', nameValue('file_path') || nameValue('path'))
+          add('lines', 'tool.field.lines', nameValue('content') === '' ? '' : String(countLines(nameValue('content'))))
+          break
+        case 'edit': {
+          const edit = extra && extra.edit ? extra.edit : null
+          add('file_path', 'tool.field.file', nameValue('file_path') || nameValue('path') || (edit && edit.file))
+          add('added', 'tool.field.added', edit ? `+${edit.added}` : '')
+          add('removed', 'tool.field.removed', edit ? `\u2212${edit.removed}` : '')
+          break
+        }
+        case 'grep':
+          add('pattern', 'tool.field.pattern', nameValue('pattern') || nameValue('query'))
+          add('path', 'tool.field.path', nameValue('path'))
+          add('include', 'tool.field.include', nameValue('include'))
+          break
+        case 'glob':
+          add('pattern', 'tool.field.pattern', nameValue('pattern'))
+          add('path', 'tool.field.path', nameValue('path'))
+          break
+        case 'webFetch':
+          add('url', 'tool.field.url', nameValue('url'))
+          break
+        case 'webSearch':
+          add('query', 'tool.field.query', nameValue('query')
+            || (Array.isArray(parsed.queries) ? parsed.queries.filter(value => typeof value === 'string').join(', ') : ''))
+          break
+        case 'subagent':
+        case 'subagentFork':
+          add('description', 'tool.field.description', nameValue('description'))
+          add('name', 'tool.field.name', nameValue('name') || (extra && extra.name))
+          add('id', 'tool.field.id', extra && extra.id)
+          break
+        case 'todo': {
+          const list = Array.isArray(parsed.todos) ? parsed.todos : []
+          const done = list.filter(item => item && /^(completed|done)$/i.test(String(item.status || ''))).length
+          add('progress', 'tool.field.progress', list.length === 0 ? '' : `${done}/${list.length}`)
+          break
+        }
+        case 'sendMessage':
+          add('agent', 'tool.field.agent', nameValue('agent') || nameValue('agent_id'))
+          add('message', 'tool.field.message', nameValue('message'))
+          break
+        case 'jobOutput':
+          add('job_id', 'tool.field.jobId', nameValue('job_id'))
+          break
+        default: {
+          for (const [key, value] of Object.entries(parsed)) {
+            if (fields.length >= 4) break
+            if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+              add(key, '', value)
+            }
+          }
+        }
+      }
+      return fields
+    }
+
+    /**
+     * Foldable sub-blocks of a call (`任务内容` for a subagent). Only real
+     * argument text, never JSON.
+     * @returns `[{ key, labelKey, text }]`.
+     */
+    function toolBlocksOf(name, raw) {
+      const parsed = toolArgsOf(raw) || {}
+      const variant = toolVariantOf(name)
+      const blocks = []
+      const prompt = typeof parsed.prompt === 'string' ? parsed.prompt : ''
+      if ((variant === 'subagent' || variant === 'subagentFork') && prompt.trim() !== '') {
+        blocks.push({ key: 'prompt', labelKey: 'tool.field.task', text: prompt })
+      }
+      const todos = Array.isArray(parsed.todos) ? parsed.todos : []
+      if (variant === 'todo' && todos.length > 0) {
+        blocks.push({
+          key: 'todos',
+          labelKey: 'tool.field.todos',
+          items: todos.map(item => ({
+            status: String(item && item.status || 'pending'),
+            content: String(item && item.content || ''),
+          })),
+        })
+      }
+      return blocks
+    }
+
+    /**
+     * The result summary of one tool, shared by the terminal block and the card:
+     * Read → line count, Write → `Wrote N lines to <path>`, Update → `Updated …`,
+     * Grep → `N matches in M files`. A failure keeps five lines visible.
+     * @returns `{ head, more, raw, failed }`.
+     */
+    function toolResultSummaryOf(name, input) {
+      const result = input || {}
+      const raw = String(result.text === undefined || result.text === null ? '' : result.text)
+      const lines = raw.replace(/\r/g, '').split('\n')
+      const total = countLines(raw)
+      const edit = result.edit && typeof result.edit === 'object' ? result.edit : null
+      const variant = toolVariantOf(name)
+      if (result.failed === true) {
+        const shown = 5
+        return { head: lines.slice(0, shown), more: Math.max(0, total - shown), raw: lines.slice(shown).join('\n'), failed: true }
+      }
+      if (variant === 'read' || variant === 'readImage') {
+        return { head: [`Read ${total} lines`], more: 0, raw: '', failed: false }
+      }
+      if (edit !== null && edit.name === 'Write') {
+        return { head: [`Wrote ${countLines(edit.content)} lines to ${edit.file}`], more: 0, raw: '', failed: false }
+      }
+      if (edit !== null) {
+        return {
+          head: [`Updated ${edit.file} with ${plural(edit.added, 'addition', 'additions')} and ${plural(edit.removed, 'removal', 'removals')}`],
+          more: 0,
+          raw: '',
+          failed: false,
+        }
+      }
+      if (variant === 'grep') {
+        const hitLines = lines.filter(line => /^[^:\n]+:\d+:/.test(line))
+        if (hitLines.length > 0) {
+          const files = new Set(hitLines.map(line => line.slice(0, line.indexOf(':')))).size
+          return {
+            head: [`${hitLines.length} matches in ${files} files`],
+            more: Math.max(0, total - hitLines.length),
+            raw: lines.slice(hitLines.length).join('\n'),
+            failed: false,
+          }
+        }
+      }
+      if (variant === 'glob') {
+        const paths = lines.filter(line => line.trim() !== '').length
+        return { head: [`${paths} paths`], more: Math.max(0, total - 3), raw: lines.slice(3).join('\n'), failed: false }
+      }
+      return { head: lines.slice(0, 3), more: Math.max(0, total - 3), raw: lines.slice(3).join('\n'), failed: false }
     }
 
     /** @returns the whole tool line: `⏺ Bash(ls -la)` (prefix is 2 columns). */
@@ -339,39 +588,18 @@ const CORE = (() => {
     }
 
     /**
-     * The result block of one tool, cut for the terminal: 3 lines (5 for a
-     * failure), plus the count the fold control shows. Read gets a line count
-     * instead of its content; Write/Update get the summary Claude prints.
-     * @returns `{ head, more, raw, label }`.
+     * The terminal's view of a result: the same `toolResultSummaryOf` the card
+     * uses, so the two modes can never drift.
+     * @returns `{ head, more, raw, label, failed }`.
      */
     function logResultOf(row) {
-      const raw = String(row && row.raw !== undefined ? row.raw : (row && row.text !== undefined ? row.text : ''))
-      const lines = raw.replace(/\r/g, '').split('\n')
-      const total = countLines(raw)
-      const label = toolLabelOf(row && row.toolName)
-      const edit = row && row.edit ? row.edit : null
-      if (label === 'Read') return { head: [`Read ${total} lines`], more: 0, raw: '', label }
-      if (edit !== null && edit.name === 'Write') {
-        return { head: [`Wrote ${countLines(edit.content)} lines to ${edit.file}`], more: 0, raw: '', label }
-      }
-      if (edit !== null && edit.name === 'Update') {
-        return {
-          head: [`Updated ${edit.file} with ${plural(edit.added, 'addition', 'additions')} and ${plural(edit.removed, 'removal', 'removals')}`],
-          more: 0,
-          raw: '',
-          label,
-        }
-      }
-      if (label === 'Grep') {
-        const hits = lines.filter(line => /^[^:\n]+:\d+:/.test(line)).length
-        if (hits > 0) {
-          const files = new Set(lines.filter(line => /^[^:\n]+:\d+:/.test(line)).map(line => line.slice(0, line.indexOf(':')))).size
-          return { head: [`${hits} matches in ${files} files`], more: Math.max(0, total - hits), raw: lines.slice(hits).join('\n'), label }
-        }
-      }
-      const shown = row && row.tone === 'error' ? 5 : 3
-      const head = lines.slice(0, shown)
-      return { head, more: Math.max(0, total - shown), raw: lines.slice(shown).join('\n'), label }
+      const text = row && row.raw !== undefined ? row.raw : (row && row.text !== undefined ? row.text : '')
+      const summary = toolResultSummaryOf(row && row.toolName, {
+        text,
+        failed: Boolean(row && row.tone === 'error'),
+        edit: row && row.edit ? row.edit : null,
+      })
+      return { ...summary, label: toolLabelOf(row && row.toolName) }
     }
 
     /**
@@ -498,6 +726,8 @@ const CORE = (() => {
         }
         case 'tool/call': {
           const edit = editSummaryOf(data)
+          const callId = data.callId !== undefined ? data.callId : data.id
+          const startedAt = typeof event.time === 'number' ? event.time : undefined
           if (edit !== null) {
             return [{
               tone: 'edit',
@@ -511,6 +741,9 @@ const CORE = (() => {
               toolArgsRaw: String(data.arguments === undefined ? '' : data.arguments),
               toolLabel: edit.name,
               edit,
+              callId: callId === undefined ? undefined : String(callId),
+              startedAt,
+              state: 'running',
             }]
           }
           const name = String(data.name || 'tool')
@@ -526,12 +759,25 @@ const CORE = (() => {
             toolArgs: args,
             toolArgsRaw: String(data.arguments === undefined ? '' : data.arguments),
             toolLineArgs: logArgsOf(name, data.arguments),
+            callId: callId === undefined ? undefined : String(callId),
+            startedAt,
+            state: 'running',
           }]
         }
         case 'tool/result': {
           const raw = asText(data.message ?? data).trim()
-          const failed = data.isError === true || (data.message && data.message.isError === true) || data.reason !== undefined
-          if (raw === '') return []
+          // §INFO-14: three shapes mark a failure. `data.error = {code, name}`
+          // is the one the Host writes 1247 times; missing it painted a failed
+          // result as a grey output row.
+          const failed = data.isError === true
+            || (data.message && data.message.isError === true)
+            || (data.error !== undefined && data.error !== null)
+            || data.reason !== undefined
+          const errorCode = data.error && typeof data.error === 'object'
+            ? [data.error.code, data.error.name].filter(part => typeof part === 'string' && part !== '').join(': ')
+            : ''
+          if (raw === '' && errorCode === '') return []
+          if (raw === '') return [{ tone: 'error', text: errorCode, raw: errorCode, toolId: data.id || data.toolId || data.name }]
           const lines = raw.split('\n')
           const total = countLines(raw)
           // §3.0.3: 3 lines in every mode, 5 for a failure (an error must be
@@ -545,7 +791,9 @@ const CORE = (() => {
             text: clipped + more,
             raw: raw.slice(0, TOOL_OUTPUT_MAX * 4),
             toolId: data.id || data.toolId || data.name,
+            failed,
           }
+          if (errorCode !== '') row.errorCode = errorCode
           if (total > shown) row.full = raw.slice(0, TOOL_OUTPUT_MAX * 4)
           return [row]
         }
@@ -619,39 +867,73 @@ const CORE = (() => {
         }
         if (event && event.type === 'tool/call') {
           if (typeof event.time === 'number') pendingCallTime = event.time
+          const callId = event.data && (event.data.callId !== undefined ? event.data.callId : event.data.id)
           lastCall = {
             name: String((event.data && event.data.name) || ''),
             args: String((event.data && event.data.arguments) || ''),
             edit: editSummaryOf(event.data),
+            callId: callId === undefined ? undefined : String(callId),
+            // Per-call start: a second call used to overwrite the single
+            // pending timestamp, so parallel calls reported the wrong duration.
+            startedAt: typeof event.time === 'number' ? event.time : undefined,
+            row: null,
           }
-          const callId = event.data && (event.data.callId !== undefined ? event.data.callId : event.data.id)
           if (callId !== undefined) calls.set(String(callId), lastCall)
           lastCallRow = null
         }
-        if (event && event.type === 'tool/result' && typeof event.time === 'number' && pendingCallTime !== null) {
-          const seconds = Math.max(0, Math.round((event.time - pendingCallTime) / 100) / 10)
+        if (event && event.type === 'tool/result') {
+          const data = event.data || {}
+          const failed = data.isError === true
+            || (data.message && data.message.isError === true)
+            || (data.error !== undefined && data.error !== null)
+            || data.reason !== undefined
+          // The result event has no tool name: `message.source.callId` is the
+          // only link back to the call (and therefore to its card).
+          const resultId = (data.message && (data.message.toolCallId
+            || (data.message.source && data.message.source.callId)))
+            || data.toolCallId || data.callId || data.id
+          const call = (resultId !== undefined && calls.get(String(resultId))) || lastCall
+          let seconds
+          const started = call !== null && call.startedAt !== undefined ? call.startedAt : pendingCallTime
+          if (typeof event.time === 'number' && started !== null && started !== undefined) {
+            seconds = Math.max(0, Math.round((event.time - started) / 100) / 10)
+          }
           pendingCallTime = null
           const produced = rowsOfEntry(entry, tr)
-          const failed = Boolean(event.data && event.data.isError)
-          if (lastCallRow !== null) lastCallRow.dot = failed ? 'fail' : 'ok'
-          if (failed) produced.push({ tone: 'dim', text: `· ${tr('row.failHint')}` })
-          const resultId = event.data && (
-            (event.data.message && (event.data.message.toolCallId
-              || (event.data.message.source && event.data.message.source.callId)))
-            || event.data.toolCallId || event.data.callId || event.data.id)
-          const call = (resultId !== undefined && calls.get(String(resultId))) || lastCall
-          if (produced.length > 0) {
-            produced[0].text = `${produced[0].text}\n  ${tr('row.toolTook')} ${seconds}s`
-            produced[0].seconds = seconds
+          const first = produced[0]
+          const resultText = first === undefined ? '' : String(first.raw !== undefined ? first.raw : first.text || '')
+          const failedRow = produced.some(row => row.tone === 'error')
+          const bad = failed || failedRow
+          if (lastCallRow !== null) lastCallRow.dot = bad ? 'fail' : 'ok'
+          if (bad) produced.push({ tone: 'dim', text: `· ${tr('row.failHint')}` })
+          if (call !== null && call.row !== null && call.row !== undefined) {
+            call.row.state = bad ? 'error' : 'ok'
+            call.row.dot = bad ? 'fail' : 'ok'
+            if (seconds !== undefined) call.row.seconds = seconds
+            if (typeof event.time === 'number') call.row.endedAt = event.time
+            call.row.result = { text: resultText, failed: bad }
+            if (data.meta && typeof data.meta === 'object') call.row.meta = data.meta
+          }
+          if (first !== undefined && seconds !== undefined) {
+            first.text = `${first.text}\n  ${tr('row.toolTook')} ${seconds}s`
+            first.seconds = seconds
           }
           for (const row of produced) {
             if (call !== null) {
               row.toolName = call.name
               row.toolArgsRaw = call.args
+              row.callId = call.callId
               if (call.edit !== null && call.edit !== undefined) row.edit = call.edit
             }
+            if ((row.tone === 'output' || row.tone === 'error') && call !== null && call.row !== null && call.row !== undefined) {
+              // The card renders its own 调用结果 area; the terminal keeps the
+              // independent ⎿ rows. Marking them keeps native from painting the
+              // same text twice. A result whose call fell out of the window has
+              // no card, so it stays a standalone row everywhere.
+              row.absorbed = true
+            }
             if (currentTurn !== null) row.turn = currentTurn
-            if (row.step === undefined) row.step = event.data && event.data.step !== undefined ? event.data.step : currentStep
+            if (row.step === undefined) row.step = data.step !== undefined ? data.step : currentStep
             row.transient = false
             rows.push(row)
           }
@@ -662,7 +944,10 @@ const CORE = (() => {
           if (currentTurn !== null) row.turn = currentTurn
           if (row.step === undefined) row.step = event && event.data && event.data.step !== undefined ? event.data.step : currentStep
           row.transient = entry && entry.type === 'transient'
-          if (row.tone === 'tool') lastCallRow = row
+          if (row.tone === 'tool' || row.tone === 'edit') {
+            lastCallRow = row
+            if (lastCall !== null) lastCall.row = row
+          }
           rows.push(row)
         }
       }
@@ -1078,6 +1363,13 @@ const CORE = (() => {
     previewArguments,
     editSummaryOf,
     toolLabelOf,
+    toolVariantOf,
+    toolTitleKeyOf,
+    toolArgsOf,
+    toolSummaryOf,
+    toolFieldsOf,
+    toolBlocksOf,
+    toolResultSummaryOf,
     logArgsOf,
     logToolLine,
     logResultOf,
@@ -3397,7 +3689,9 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
       asText, describeEnd, clip, previewArguments, editSummaryOf, rowsOfEntry,
       isUserAuthored, trimPromptHistory, readPromptHistory, writePromptHistory,
       buildRows, focusRows, groupRows, shortNumber, ansiSegments, stripAnsi,
-      linkify, markdownBlocks, toolLabelOf, logArgsOf, logToolLine, logResultOf, tokenShort,
+      linkify, markdownBlocks, toolLabelOf, toolVariantOf, toolTitleKeyOf, toolArgsOf,
+      toolSummaryOf, toolFieldsOf, toolBlocksOf, toolResultSummaryOf,
+      logArgsOf, logToolLine, logResultOf, tokenShort,
     } = CORE
 
     /** Set by `apply`: the right-panel entry points and the Session in view. */
@@ -3406,7 +3700,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.13'
+    const VERSION = '1.0.14'
 
     // ---------------------------------------------------------------------- css
 
@@ -3698,13 +3992,13 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 .dsh-cli-note-inject { margin: 8px 0; padding: 5px 10px 5px 9px; border-left: 3px solid var(--dsw-alias-border-l2);
   background: rgba(16, 24, 40, 0.04); border-radius: 0 6px 6px 0; color: var(--dsw-alias-label-secondary);
   font-size: 12.5px; line-height: 18px; font-family: var(--dcli-ui-font); }
-.dsh-cli-note-inject-head { display: flex; gap: 6px; align-items: flex-start; }
-.dsh-cli-note-inject-icon { flex: none; opacity: 0.7; }
-.dsh-cli-note-inject-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; word-break: break-word; }
-.dsh-cli-note-inject-text.is-clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.dsh-cli-note-inject-more { margin: 4px 0 0 16px; border: 0; background: none; color: var(--dsw-alias-label-secondary);
+.dsh-cli-notice-head { display: flex; gap: 6px; align-items: flex-start; }
+.dsh-cli-notice-icon { flex: none; order: -1; opacity: 0.7; }
+.dsh-cli-notice-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.dsh-cli-notice-text.is-clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.dsh-cli-notice-more { margin: 4px 0 0 16px; border: 0; background: none; color: var(--dsw-alias-label-secondary);
   font: inherit; font-size: 11.5px; line-height: 16px; cursor: pointer; padding: 0; text-decoration: underline; }
-.dsh-cli-note-inject-more:hover { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-notice-more:hover { color: var(--dsw-alias-brand-primary); }
 .dsh-cli-cta { margin-top: 8px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer;
   border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: none; color: inherit; }
 .dsh-cli-cta:hover { border-color: var(--dsw-alias-brand-primary); }
@@ -4061,6 +4355,57 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
   white-space: pre-wrap; font-size: 13px; line-height: 22px; }
 /* one 24px line: 16px icon, 13/24 title, 2px dot, 13/24 summary */
 .dsh-cli-native-tool { margin: 0; border: 0; border-radius: 0; background: transparent; overflow: visible; }
+/* Native tool cards, shaped by tool family (INFO-05…INFO-12). Head stays the
+   24px row; everything below it is the card body. */
+.dsh-cli-native-tool { margin: 2px 0 6px; }
+.dsh-cli-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.dsh-cli-native-tool-dot.is-error { background: var(--dsw-alias-state-error-primary); opacity: 1; }
+.dsh-cli-tool-status { flex: 0 0 auto; margin-left: auto; font-size: 11.5px; line-height: 16px;
+  color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.dsh-cli-tool-status.is-running { color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-tool-status.is-error { color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-tool-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline; gap: 2px 12px; margin: 2px 0 6px; padding: 0 0 0 22px;
+  font-size: 12px; line-height: 18px; }
+.dsh-cli-tool-field { display: contents; }
+.dsh-cli-tool-dt { color: var(--dsw-alias-label-secondary); font-size: 11.5px; line-height: 18px; }
+.dsh-cli-tool-dd { margin: 0; min-width: 0; color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap; word-break: break-word; }
+.dsh-cli-tool-dd.is-mono { font-family: var(--dcli-mono); font-size: 11.5px; }
+.dsh-cli-tool-block { margin: 2px 0 6px; padding-left: 22px; }
+.dsh-cli-tool-block > summary { cursor: pointer; list-style: none; font-size: 11.5px;
+  line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-tool-block > summary::-webkit-details-marker { display: none; }
+.dsh-cli-tool-block > summary::before { content: '\\203A  '; opacity: .8; }
+.dsh-cli-tool-block[open] > summary::before { content: '\\25BE  '; opacity: .8; }
+.dsh-cli-tool-block-body { margin: 4px 0 0; padding: 6px 10px; max-height: 240px; overflow: auto;
+  border-radius: 8px; background: var(--dcli-code-bg); font-family: var(--dcli-mono);
+  font-size: 11.5px; line-height: 18px; white-space: pre-wrap; word-break: break-word; }
+.dsh-cli-tool-todos { list-style: none; margin: 4px 0 0; padding: 0; }
+.dsh-cli-tool-todo { display: flex; gap: 6px; font-size: 12px; line-height: 18px; }
+.dsh-cli-tool-todo.is-done { color: var(--dsw-alias-label-secondary); text-decoration: line-through; }
+.dsh-cli-tool-todo.is-active { color: var(--dsw-alias-label-primary); }
+.dsh-cli-tool-todo-mark { flex: 0 0 auto; opacity: .8; }
+.dsh-cli-tool-result { margin: 4px 0; padding: 4px 8px 6px; border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px; background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-tool-result[data-failed="true"] { border-color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-tool-result-bar { display: flex; align-items: center; gap: 8px; }
+.dsh-cli-tool-result-label { font-size: 11.5px; line-height: 18px;
+  color: var(--dsw-alias-label-secondary); }
+.dsh-cli-tool-result[data-failed="true"] .dsh-cli-tool-result-label,
+.dsh-cli-tool-result[data-failed="true"] .dsh-cli-tool-result-body,
+.dsh-cli-tool-result[data-failed="true"] .dsh-cli-tool-result-line {
+  color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-tool-result-body { font-size: 12px; line-height: 18px; white-space: pre-wrap;
+  word-break: break-word; color: var(--dsw-alias-label-primary); }
+.dsh-cli-tool-view { margin-left: auto; border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px;
+  background: none; color: inherit; font: inherit; font-size: 11px; line-height: 16px;
+  padding: 0 6px; cursor: pointer; }
+.dsh-cli-tool-view:hover { border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-primary); }
+.dsh-cli-tool-diff { margin: 2px 0 6px 22px; }
+
 .dsh-cli-native-tool-head { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0;
   font-size: 13px; line-height: 24px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
 .dsh-cli-native-tool-icon { flex: 0 0 16px; width: 16px; height: 16px; font-size: 13px;
@@ -4778,6 +5123,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         flowRef, pinned, setNotice, markdownCache, keys, openImage,
       } = props
       const keyAt = index => (keys && keys[index] !== undefined ? keys[index] : String(index))
+      // A running tool card ticks its own `用时 Ns`: the clock lives here, one
+      // second per frame, and only while at least one call is still open.
+      const toolRunning = displayRows.some(row => (row.tone === 'tool' || row.tone === 'edit') && row.state === 'running')
+      const [, setClock] = React.useState(0)
+      React.useEffect(() => {
+        if (!toolRunning) return undefined
+        const timer = setInterval(() => setClock(value => value + 1), 1000)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+        return () => clearInterval(timer)
+      }, [toolRunning])
+      const now = toolRunning ? Date.now() : undefined
       /** Attachment strip shared by the native bubble and the cards/log rows. */
       const renderThumbs = images => {
         if (!Array.isArray(images) || images.length === 0) return null
@@ -4828,14 +5184,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             className: 'dsh-cli-note-inject',
             'data-turn': row.turn === undefined ? undefined : String(row.turn),
           }, [
-            h('div', { key: 'h', className: 'dsh-cli-note-inject-head' }, [
-              h('span', { key: 'i', className: 'dsh-cli-note-inject-icon' }, '\u2726'),
-              h('span', { key: 't', className: `dsh-cli-note-inject-text${long && !open ? ' is-clamped' : ''}` }, head.join('\n')),
+            // Text first, glyph second: the row's textContent must begin with
+            // the Host's notice prefix (`Background job …`), not with the
+            // decoration, or a reader that classifies by leading text misses it.
+            h('div', { key: 'h', className: 'dsh-cli-notice-head' }, [
+              h('span', { key: 't', className: `dsh-cli-notice-text${long && !open ? ' is-clamped' : ''}` }, head.join('\n')),
+              h('span', { key: 'i', className: 'dsh-cli-notice-icon' }, '\u2726'),
             ]),
             long ? h('button', {
               key: 'm',
               type: 'button',
-              className: 'dsh-cli-note-inject-more',
+              className: 'dsh-cli-notice-more',
               'aria-expanded': open ? 'true' : 'false',
               onClick: () => setExpanded(value => ({ ...value, [rowKey]: !open })),
             }, open ? t('row.less') : (more > 0 ? `${t('row.expand')} \u00b7 \u2026 +${more}` : t('row.expand'))) : null,
@@ -5145,79 +5504,140 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return '\u2699'
         }
 
+        /** One `dt`+`dd` pair of the card's field grid (values are arg text). */
+        function renderToolField(field) {
+          const label = field.label === '' || field.label === undefined ? field.key : t(field.label)
+          return h('div', {
+            key: field.key,
+            className: 'dsh-cli-tool-field',
+            'data-field': field.key,
+          }, [
+            h('dt', { key: 't', className: 'dsh-cli-tool-dt' }, label),
+            h('dd', { key: 'd', className: `dsh-cli-tool-dd${field.mono === true ? ' is-mono' : ''}` }, field.value),
+          ])
+        }
+
+        /** A foldable sub-block: `任务内容` (subagent) or the to-do items. */
+        function renderToolBlock(block) {
+          const body = Array.isArray(block.items)
+            ? h('ul', { key: 'b', className: 'dsh-cli-tool-todos' }, block.items.map((item, order) => h('li', {
+              key: `i${order}`,
+              className: `dsh-cli-tool-todo ${/^(completed|done)$/i.test(item.status) ? 'is-done' : /^(in_progress|running|active)$/i.test(item.status) ? 'is-active' : 'is-pending'}`,
+            }, [
+              h('span', { key: 'g', className: 'dsh-cli-tool-todo-mark' }, /^(completed|done)$/i.test(item.status) ? '\u2713' : /^(in_progress|running|active)$/i.test(item.status) ? '\u25B6' : '\u25CB'),
+              h('span', { key: 't' }, item.content),
+            ])))
+            : h('pre', { key: 'b', className: 'dsh-cli-tool-block-body' }, block.text)
+          return h('details', { key: block.key, className: 'dsh-cli-tool-block' }, [
+            h('summary', { key: 's' }, t(block.labelKey)),
+            body,
+          ])
+        }
+
         /**
-         * One compact tool card: icon + name + argument summary on a line, the
-         * output folded into a native `<details>`. Reads only shared row fields.
+         * One tool card, shaped by the call's tool family: title + typed summary
+         * on the 24px head row, a `dl` field grid, foldable argument blocks, and
+         * a `调用结果` area with the `查看` control. Reads `row.result`, which
+         * `buildRows` attached by connecting `message.source.callId` back to the
+         * `tool/call`.
          */
-        function renderNativeToolCard(row, index, outputs, expanded, setExpanded) {
+        function renderNativeToolCard(row, index, outputs, expanded, setExpanded, now) {
           const rowKey = keyAt(index)
-          const edit = row.tone === 'edit'
-          const head = edit
-            ? [
-              h('span', { key: 'i', className: 'dsh-cli-native-tool-icon' }, '\u270E'),
-              h('span', { key: 'n', className: 'dsh-cli-native-tool-name' }, t('native.edit')),
-              h('span', { key: 'dot', className: 'dsh-cli-native-tool-dot' }),
-              h('span', {
-                key: 'a',
-                className: 'dsh-cli-native-tool-args',
-                title: row.file || row.path,
-              }, `${row.file || row.path || ''}${row.added > 0 ? `  +${row.added}` : ''}${row.removed > 0 ? ` \u2212${row.removed}` : ''}`),
-            ]
-            : [
-              h('span', { key: 'i', className: 'dsh-cli-native-tool-icon' }, nativeToolIcon(row.toolName)),
-              h('span', { key: 'n', className: 'dsh-cli-native-tool-name' }, `${String(row.toolName || 'tool')}${row.streaming === true ? '…' : ''}`),
-              h('span', { key: 'dot', className: 'dsh-cli-native-tool-dot' }),
-              h('span', {
-                key: 'a',
-                className: 'dsh-cli-native-tool-args',
-                title: row.toolArgs,
-              }, String(row.toolArgs || '')),
-            ]
-          const children = [h('div', { key: 'h', className: 'dsh-cli-native-tool-head' }, head)]
-          const body = []
-          if (Array.isArray(row.diff)) {
-            body.push(h('pre', { key: 'diff', className: 'dsh-cli-native-tool-pre' },
+          const name = String(row.toolName || 'tool')
+          const variant = toolVariantOf(name)
+          const title = variant === 'generic'
+            ? `${t('tool.title.generic')} \u00B7 ${name.replace(/^mcp__[^_]+_+/, '')}`
+            : t(toolTitleKeyOf(name))
+          const summary = toolSummaryOf(name, row.toolArgsRaw)
+          const running = row.state === 'running'
+          const failed = row.state === 'error' || (row.result !== undefined && row.result.failed === true)
+          let seconds = row.seconds
+          if (seconds === undefined && row.startedAt !== undefined) {
+            const clock = typeof now === 'number' ? now : Date.now()
+            seconds = Math.max(0, Math.floor((clock - row.startedAt) / 1000))
+          }
+          const statusText = failed ? t('tool.status.failed') : running ? t('tool.status.started') : t('tool.status.done')
+          const status = `${statusText}${seconds === undefined ? '' : ` \u00B7 ${t('tool.elapsed')} ${seconds}s`}`
+          const head = h('div', { key: 'h', className: 'dsh-cli-native-tool-head' }, [
+            h('span', { key: 'i', className: 'dsh-cli-native-tool-icon' }, nativeToolIcon(name)),
+            h('span', { key: 'n', className: 'dsh-cli-native-tool-name' }, title),
+            // The wire name stays in the accessibility tree: the visual title is
+            // localized, the audit and a screen reader still get `subagent`.
+            h('span', { key: 'sr', className: 'dsh-cli-sr' }, name),
+            h('span', { key: 'dot', className: failed ? 'dsh-cli-native-tool-dot is-error' : 'dsh-cli-native-tool-dot' }),
+            h('span', { key: 'a', className: 'dsh-cli-native-tool-args', title: summary }, summary),
+            h('span', {
+              key: 's',
+              className: `dsh-cli-tool-status${running ? ' is-running' : ''}${failed ? ' is-error' : ''}`,
+            }, status),
+          ])
+          const fields = toolFieldsOf(name, row.toolArgsRaw, {
+            edit: row.edit,
+            id: row.callId,
+            name: row.meta && typeof row.meta === 'object' ? row.meta.name : '',
+          })
+          const children = [head]
+          if (fields.length > 0) {
+            children.push(h('dl', { key: 'f', className: 'dsh-cli-tool-fields' },
+              fields.map(field => renderToolField(field))))
+          }
+          for (const block of toolBlocksOf(name, row.toolArgsRaw)) children.push(renderToolBlock(block))
+          if (Array.isArray(row.diff) && row.diff.length > 0) {
+            children.push(h('pre', { key: 'diff', className: 'dsh-cli-native-tool-pre dsh-cli-tool-diff' },
               row.diff.map((line, order) => h('div', {
                 key: order,
                 className: line.startsWith('+') ? 'dsh-cli-add' : line.startsWith('-') ? 'dsh-cli-del' : undefined,
               }, line))))
           }
-          for (const output of outputs) {
-            const cls = output.row.tone === 'error'
-              ? 'dsh-cli-native-tool-pre dsh-cli-del'
-              : 'dsh-cli-native-tool-pre'
-            body.push(h('pre', { key: `o${output.key}`, className: cls },
-              linkify(h, stripAnsi(String(output.row.text || '')), OPEN)))
-          }
-          if (body.length > 0) {
-            const streaming = outputs.some(output => output.row.streaming === true)
-            const lines = outputs.reduce((count, output) => count + CORE.countLines(String(output.row.text || '')), 0)
-            const label = outputs.length > 0
-              ? `${streaming ? t('native.outputNow') : t('native.output')}${lines === 0 ? '' : ` \u00B7 ${lines} ${t('native.lines')}`}`
-              : t('native.diff')
-            const seconds = outputs.length > 0 && outputs[0].row.seconds !== undefined
-              ? outputs[0].row.seconds
-              : undefined
-            const detailKey = `${rowKey}:out`
-            children.push(h('details', {
-              key: 'b',
-              className: 'dsh-cli-native-tool-result',
-              open: expanded[detailKey] === true,
-              // `event.currentTarget` is null once React starts the deferred
-              // render that runs this updater: read the value while the event
-              // is still being dispatched, never inside the updater.
-              onToggle: event => {
-                const open = event.currentTarget.open
-                setExpanded(previous => ({ ...previous, [detailKey]: open }))
-              },
+          const resultText = row.result !== undefined && row.result.text !== undefined
+            ? String(row.result.text)
+            : outputs.map(output => String(output.row.text || '')).join('\n')
+          const detailKey = `${rowKey}:out`
+          const open = expanded[detailKey] === true
+          if (resultText !== '') {
+            const result = toolResultSummaryOf(name, { text: resultText, failed, edit: row.edit })
+            children.push(h('div', {
+              key: 'r',
+              className: 'dsh-cli-tool-result',
+              'data-failed': failed ? 'true' : 'false',
             }, [
-              h('summary', { key: 's' }, `${label}${seconds === undefined ? '' : ` \u00B7 ${seconds}s`}`),
-              ...body,
+              h('div', { key: 'bar', className: 'dsh-cli-tool-result-bar' }, [
+                h('span', { key: 'l', className: 'dsh-cli-tool-result-label' }, t('tool.result')),
+                h('button', {
+                  key: 'v',
+                  type: 'button',
+                  className: 'dsh-cli-tool-view',
+                  'aria-expanded': open ? 'true' : 'false',
+                  title: t('tool.viewHint'),
+                  onClick: () => setExpanded(value => ({ ...value, [detailKey]: !open })),
+                }, t('tool.view')),
+              ]),
+              h('div', { key: 'b', className: 'dsh-cli-tool-result-body' },
+                result.head.map((line, order) => h('div', {
+                  key: `l${order}`,
+                  className: 'dsh-cli-tool-result-line',
+                }, order === 0 && failed && !/^Error:/.test(String(line)) ? `Error: ${line}` : String(line)))),
+              h('details', {
+                key: 'full',
+                className: 'dsh-cli-native-tool-result',
+                open,
+                onToggle: event => {
+                  const next = event.currentTarget.open
+                  setExpanded(previous => ({ ...previous, [detailKey]: next }))
+                },
+              }, [
+                h('summary', { key: 's' }, `${t('native.output')} \u00B7 ${CORE.countLines(resultText)} ${t('native.lines')}`),
+                h('pre', { key: 'p', className: 'dsh-cli-native-tool-pre' }, resultText.slice(0, 24000)),
+              ]),
             ]))
           }
           return h('div', {
             key: `nt${rowKey}`,
             className: 'dsh-cli-native-tool',
+            'data-tool': name,
+            'data-call-id': row.callId,
+            'data-state': running ? 'running' : failed ? 'error' : 'ok',
+            'data-variant': variant,
             'data-turn': row.turn === undefined ? undefined : String(row.turn),
           }, children)
         }
@@ -5226,7 +5646,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
          * Native transcript: the DSH chat surface. It consumes the same `buildRows`
          * model as log/cards — only the presentation differs.
          */
-        function renderNative(rows, expanded, setExpanded) {
+        function renderNative(rows, expanded, setExpanded, now) {
           const nodes = []
           let index = 0
           let block = 0
@@ -5234,6 +5654,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const turnOf = row => (row.turn === undefined ? undefined : String(row.turn))
           while (index < rows.length) {
             const row = rows[index]
+            // A result whose call row owns a card is painted inside that card;
+            // the row itself stays in the model for log/cards.
+            if (row.absorbed === true) { index += 1; continue }
             if (row.injected === true) {
               nodes.push(renderNotice(row, keyAt(index)))
               index += 1
@@ -5298,10 +5721,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               const outputs = []
               let cursor = index + 1
               while (cursor < rows.length && (rows[cursor].tone === 'output' || rows[cursor].tone === 'error')) {
-                outputs.push({ row: rows[cursor], key: cursor })
+                if (rows[cursor].absorbed !== true) outputs.push({ row: rows[cursor], key: cursor })
                 cursor += 1
               }
-              nodes.push(renderNativeToolCard(row, index, outputs, expanded, setExpanded))
+              nodes.push(renderNativeToolCard(row, index, outputs, expanded, setExpanded, now))
               index = cursor
               continue
             }
@@ -5380,7 +5803,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             ])
             : MODES[mode].project({
               rows: displayRows,
-              native: () => h('div', { key: 'native', className: 'dsh-cli-native' }, renderNative(displayRows, expanded, setExpanded)),
+              native: () => h('div', { key: 'native', className: 'dsh-cli-native' }, renderNative(displayRows, expanded, setExpanded, now)),
               cards: () => groupRows(displayRows).map((group, index) => h(
                 'div',
                 { key: index, className: `dsh-cli-card ${group.tone}`, 'data-turn': (group.rows.find(r => r.turn !== undefined) || {}).turn },
@@ -8727,6 +9150,51 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'native.thinkingNow': 'thinking…',
         'native.diff': 'diff',
         'native.edit': 'edit',
+        'tool.title.bash': 'Run command',
+        'tool.title.read': 'Read',
+        'tool.title.readImage': 'Read image',
+        'tool.title.write': 'Write',
+        'tool.title.edit': 'Edit',
+        'tool.title.grep': 'Search file contents',
+        'tool.title.glob': 'Find files',
+        'tool.title.webFetch': 'Web fetch',
+        'tool.title.webSearch': 'Web search',
+        'tool.title.subagent': 'Create subagent',
+        'tool.title.subagentFork': 'Fork subagent',
+        'tool.title.todo': 'Update to-do list',
+        'tool.title.sendMessage': 'Send message',
+        'tool.title.jobOutput': 'Read job output',
+        'tool.title.generic': 'Tool call',
+        'tool.status.started': 'started',
+        'tool.status.done': 'done',
+        'tool.status.failed': 'failed',
+        'tool.elapsed': 'elapsed',
+        'tool.result': 'Result',
+        'tool.view': 'View',
+        'tool.viewHint': 'show the full tool result',
+        'tool.field.command': 'command',
+        'tool.field.workdir': 'directory',
+        'tool.field.description': 'description',
+        'tool.field.file': 'file',
+        'tool.field.offset': 'offset',
+        'tool.field.limit': 'limit',
+        'tool.field.lines': 'lines',
+        'tool.field.added': 'added',
+        'tool.field.removed': 'removed',
+        'tool.field.pattern': 'pattern',
+        'tool.field.path': 'path',
+        'tool.field.include': 'include',
+        'tool.field.url': 'url',
+        'tool.field.query': 'query',
+        'tool.field.name': 'name',
+        'tool.field.id': 'id',
+        'tool.field.task': 'Task content',
+        'tool.field.progress': 'progress',
+        'tool.field.todos': 'Items',
+        'tool.field.agent': 'agent',
+        'tool.field.message': 'message',
+        'tool.field.jobId': 'job id',
+
         'overlay.status': 'status · /status',
         'overlay.keys': 'shortcuts · ?',
         'overlay.keysFoot': 'Esc or ? closes this sheet',
@@ -8993,6 +9461,51 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'native.thinkingNow': '思考中…',
         'native.diff': '改动',
         'native.edit': '编辑',
+        'tool.title.bash': '运行命令',
+        'tool.title.read': '读取',
+        'tool.title.readImage': '读取图片',
+        'tool.title.write': '写入',
+        'tool.title.edit': '编辑',
+        'tool.title.grep': '搜索文件内容',
+        'tool.title.glob': '查找文件',
+        'tool.title.webFetch': '网页获取',
+        'tool.title.webSearch': '网页搜索',
+        'tool.title.subagent': '创建子智能体',
+        'tool.title.subagentFork': '派生子智能体',
+        'tool.title.todo': '更新待办列表',
+        'tool.title.sendMessage': '发送消息',
+        'tool.title.jobOutput': '读取任务输出',
+        'tool.title.generic': '工具调用',
+        'tool.status.started': '已启动',
+        'tool.status.done': '已完成',
+        'tool.status.failed': '失败',
+        'tool.elapsed': '用时',
+        'tool.result': '调用结果',
+        'tool.view': '查看',
+        'tool.viewHint': '查看完整工具结果',
+        'tool.field.command': '命令',
+        'tool.field.workdir': '目录',
+        'tool.field.description': '描述',
+        'tool.field.file': '文件',
+        'tool.field.offset': '起行',
+        'tool.field.limit': '行数',
+        'tool.field.lines': '行数',
+        'tool.field.added': '新增',
+        'tool.field.removed': '删除',
+        'tool.field.pattern': '模式',
+        'tool.field.path': '路径',
+        'tool.field.include': '范围',
+        'tool.field.url': '地址',
+        'tool.field.query': '查询',
+        'tool.field.name': '名称',
+        'tool.field.id': 'ID',
+        'tool.field.task': '任务内容',
+        'tool.field.progress': '进度',
+        'tool.field.todos': '条目',
+        'tool.field.agent': '智能体',
+        'tool.field.message': '消息',
+        'tool.field.jobId': '任务 ID',
+
         'overlay.status': '状态 · /status',
         'overlay.keys': '快捷键 · ?',
         'overlay.keysFoot': 'Esc 或 ? 关闭本表',
