@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.10" src="https://img.shields.io/badge/release-v1.0.10-blue?style=flat-square">
+  <img alt="release v1.0.11" src="https://img.shields.io/badge/release-v1.0.11-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="950 条测试断言" src="https://img.shields.io/badge/tests-950%20assertions-brightgreen?style=flat-square">
+  <img alt="972 条测试断言" src="https://img.shields.io/badge/tests-972%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel 演示：发提示词、markdown 表格与代码复制、Ctrl+R 历史搜索、/ 命令面板、? 快捷键表、卡片／日志／原生三种模式" width="900">
 </p>
 
-一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.10`。
+一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.11`。
 
 | 卡片模式 | 日志模式 |
 | --- | --- |
@@ -69,7 +69,7 @@
 
 ### 键盘优先
 
-`KEY_SPECS` 里有 **18** 条键位。最常用的几条：
+`KEY_SPECS` 里有 **19** 条键位。最常用的几条：
 
 | 键位 | 作用 |
 | --- | --- |
@@ -127,13 +127,13 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **刷新页面没有用。** 客户端插件只在应用启动时读一次，所以改完 `client.js` 必须完全退出应用再开才会生效。如果改代码看起来毫无反应，原因就是这个。
 
-**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.10`。
+**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.11`。
 
 ## 用法
 
 ### 快捷键
 
-`KEY_SPECS` 共 18 行；其中三行是分发规则（选择器的 `Esc`、焦点在输入框外时的浮层 `Esc`、以及每个浮层自己的按键）而不是独立快捷键，为了和注册表数目一致也列在表里。
+`KEY_SPECS` 共 19 行；其中四行是分发规则（选择器的 `Esc`、焦点在输入框外时的浮层 `Esc`、每个浮层自己的按键、以及图片预览层按键）而不是独立快捷键，为了和注册表数目一致也列在表里。
 
 | # | 键位 | 生效面 | 作用 |
 | --- | --- | --- | --- |
@@ -155,6 +155,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | 16 | `Ctrl+Enter`／`Cmd+Enter` | 输入框、window | 立即发送队列里的第一条 |
 | 17 | `Enter` | 输入框 | 发送；`\`+`Enter` 与 `Shift+Enter` 是换行 |
 | 18 | `Esc` `Esc` | 输入框 | 500 ms 窗口；第二按取消正在跑的回合，空闲时清空草稿 |
+| 19 | `Esc`／`←`／`→` | 预览层 | 关闭大图，或在同一条消息的多张图之间切换 |
 
 ### 斜杠命令
 
@@ -239,7 +240,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 ```
 
 - **`CORE`**——文件顶层的 IIFE，不碰 React、DOM 或宿主服务：文本／裁剪助手、`buildRows`、`ansiSegments`、markdown 渲染。Node 可以直接 `import('./client.js')` 后读 `globalThis.__DSH_CLI_CORE__`，所以测试跑的就是面板真正执行的同一份函数。
-- **四张注册表**——`MODES`（3）、`COMMAND_SPECS`（24）、`OVERLAY_SPECS`（10）、`KEY_SPECS`（18）。它们不持有任何面板状态；每个 runner 收到的是每次渲染现组装的显式 context。
+- **四张注册表**——`MODES`（3）、`COMMAND_SPECS`（24）、`OVERLAY_SPECS`（10）、`KEY_SPECS`（19）。它们不持有任何面板状态；每个 runner 收到的是每次渲染现组装的显式 context。
 - **`useAlive`**——一个生命周期门；异步路径（`openResource`、模型目录、会话创建／分叉、`/commands`、`/catalog`）在 `setState` 前先过这道门，卸载后的窗格写不进状态。
 - **`buildRows`**——三种 transcript 模式共用的唯一行模型。
 - **单文件、无依赖、无构建步骤**——这是 manifest 的契约；React 由宿主注入。模块有两个出口，同一个文件既服务浏览器也服务 Node 测试。
@@ -248,8 +249,8 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 
 | 指标 | 数值 | 出处 |
 | --- | --- | --- |
-| 版本 | 1.0.10 | 本次发布 |
-| 测试断言 | **950** —— core 241、registry 456、render 253 | `npm run check`；render 条数见 `test/render.mjs` |
+| 版本 | 1.0.11 | 本次发布 |
+| 测试断言 | **972** —— core 241、registry 460、render 271 | `npm run check`；render 条数见 `test/render.mjs` |
 | Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | transcript 模式 | 3 —— native、cards、log | `MODES` |
@@ -257,8 +258,8 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 | Host 路由 | 5 | `index.js` |
 | 内置斜杠命令 | 24 | `COMMAND_SPECS` |
 | 浮层 | 10 | `OVERLAY_SPECS` |
-| 键盘绑定 | 18 | `KEY_SPECS` |
-| `client.js` | 8,578 行 | `wc -l` |
+| 键盘绑定 | 19 | `KEY_SPECS` |
+| `client.js` | 8,923 行 | `wc -l` |
 | 翻译键 | 210 | `test/smoke.mjs` |
 
 上表数字随每次发版手工更新，并由 CI 校验；当前 checkout 的实际读数请跑 `npm run check`。
@@ -271,7 +272,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 npm run check
 ```
 
-它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 950 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
+它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 972 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
 
 ## 社区
 

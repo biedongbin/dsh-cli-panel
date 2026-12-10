@@ -246,6 +246,33 @@ const CORE = (() => {
     }
 
     /**
+     * Image attachments carried by one user message. DSH nests them under
+     * `attachment`; older shapes kept `source` or the block itself. Every one
+     * carries an `attachmentId` of the form `sha256:<64 hex>` plus mediaType
+     * and the intrinsic width/height the thumbnail uses to keep its ratio.
+     */
+    function imageAttachmentsOf(blocks) {
+      const out = []
+      for (const block of Array.isArray(blocks) ? blocks : []) {
+        if (!block || block.type !== 'image') continue
+        const meta = block.attachment && typeof block.attachment === 'object'
+          ? block.attachment
+          : (block.source && typeof block.source === 'object' ? block.source : block)
+        const rawId = String(meta.attachmentId || meta.id || meta.sha || '')
+        const sha = (/sha256:([0-9a-f]{64})/i.exec(rawId) || /^([0-9a-f]{64})$/i.exec(rawId) || [])[1]
+        out.push({
+          sha: sha === undefined ? '' : sha.toLowerCase(),
+          mediaType: String(meta.mediaType || meta.mimeType || block.mediaType || 'image'),
+          width: Number(meta.width) || 0,
+          height: Number(meta.height) || 0,
+          bytes: Number(meta.bytes) || 0,
+          name: String(meta.name || meta.filename || 'image'),
+        })
+      }
+      return out
+    }
+
+    /**
      * One durable (or transient) log entry as terminal rows.
      * @param entry - `SessionEventLikeEntry`.
      * @returns zero or more `{ tone, text }` rows.
@@ -288,10 +315,7 @@ const CORE = (() => {
           const authored = isUserAuthored(event)
           const blocks = Array.isArray(data.content) ? data.content : null
           const rows = []
-          if (blocks !== null) {
-            const images = blocks.filter(block => block && block.type === 'image').length
-            if (images > 0) rows.push({ tone: 'dim', text: `🖼 ${images} ${tr(images === 1 ? 'row.image' : 'row.images')}` })
-          }
+          const images = imageAttachmentsOf(blocks)
           const raw = blocks !== null ? asText(blocks.filter(block => !block || block.type !== 'image')) : asText(data.content ?? data.message ?? data)
           if (/^\s*\[SCHEDULE REMINDER BATCH\]/.test(String(raw)) || String(raw).includes('This is a scheduled message from the user')) return []
           const text = stripSystemReminders(String(raw))
@@ -300,16 +324,16 @@ const CORE = (() => {
             .replace(/Elapsed since the preceding[^\n]*/g, ' ')
             .replace(/\n{3,}/g, '\n\n')
             .trim()
-          if (text !== '') {
-            rows.push({
+          if (text !== '' || images.length > 0) {
+            const row = {
               tone: 'user',
-              text: `❯ ${text}`,
+              text: text === '' ? '' : `❯ ${text}`,
               at: typeof entry.event.time === 'number' ? entry.event.time : undefined,
               authored,
-            })
+            }
+            if (images.length > 0) row.images = images
+            rows.push(row)
           }
-          const shaMatch = /sha256:([0-9a-fA-F]{64})/.exec(String(raw))
-          if (shaMatch !== null) rows.push({ tone: 'image', sha: shaMatch[1].toLowerCase() })
           return rows
         }
         case 'assistant/message': {
@@ -1235,7 +1259,7 @@ function formatHelp(commands, groups, t, skills) {
     async function runModel(cmd, arg) {
       const { setCursor, setOverlay } = cmd
       const rest = arg.rest
-      setCursor(0)
+      setCursor(typeof cmd.modelCursor === 'function' ? cmd.modelCursor() : 0)
       setOverlay('model')
     }
 
@@ -1703,6 +1727,41 @@ function permissionLabelOf(t, value) {
   return value.replace(/-/g, ' ').replace(/^./, first => first.toUpperCase())
 }
 
+/**
+ * The ONE body renderer behind the access-mode menu and the model menu.
+ *
+ * Both used to draw their own list: permission rendered `.dsh-cli-matches`
+ * while model rendered a full-panel dialog, so row height, padding, font and
+ * selection all drifted. This function owns the list, the active row and the
+ * footer; a spec only says `align` ('left' hugs the permission chip, 'right'
+ * hugs the model chip) and passes its items. CSS carries the shared metrics
+ * (32px rows, 13/20 UI font, 8px selected radius, no outline).
+ */
+function renderOverlayMenu(view, options) {
+  const h = view.h
+  const items = Array.isArray(options.items) ? options.items : []
+  const active = Number.isInteger(options.active) ? options.active : -1
+  return h('div', {
+    className: `dsh-cli-menu-body dsh-cli-menu-body-${options.align === 'right' ? 'right' : 'left'}`,
+  }, [
+    items.length === 0
+      ? h('div', { key: 'empty', className: 'dsh-cli-menu-empty' }, options.empty || '')
+      : h('div', { key: 'list', className: 'dsh-cli-menu-list', role: 'listbox' },
+        items.map((item, index) => h('button', {
+          key: `${options.id || 'item'}-${index}`,
+          type: 'button',
+          role: 'option',
+          'aria-selected': index === active ? 'true' : 'false',
+          className: `dsh-cli-menu-row${index === active ? ' is-active' : ''}`,
+          onClick: item.onClick,
+        }, [
+          h('span', { key: 'label', className: 'dsh-cli-menu-row-label' }, item.label),
+          index === active ? h('span', { key: 'check', className: 'dsh-cli-menu-check' }, '\u2713') : null,
+        ]))),
+    options.footer ? h('div', { key: 'foot', className: 'dsh-cli-menu-foot' }, options.footer) : null,
+  ])
+}
+
 const OVERLAY_SPECS = {
   preview: {
     id: 'preview',
@@ -2076,19 +2135,22 @@ const OVERLAY_SPECS = {
   permission: {
     id: 'permission',
     titleKey: 'overlay.permission',
-    title: view => `${view.t('overlay.permission')} · ${permissionLabelOf(view.t, view.permissionValue || '') || '—'}`,
+    hintKey: 'overlay.permissionHint',
+    align: 'left',
+    title: view => view.t('overlay.permission'),
     body: view => {
-      const { h, t, permissionValue, choosePermission } = view
-      return h('div', { className: 'dsh-cli-matches' }, [
-        h('div', { key: 'now', className: 'dsh-cli-empty' }, `${t('composer.current')}: ${permissionLabelOf(t, permissionValue || '') || '—'}`),
-        ...PERMISSION_PRESETS.map(item => h('button', {
-          key: item.value,
-          type: 'button',
-          className: item.value === permissionValue ? 'dsh-cli-match-active' : undefined,
+      const { t, permissionValue, choosePermission } = view
+      const current = PERMISSION_PRESETS.findIndex(item => item.value === permissionValue)
+      return renderOverlayMenu(view, {
+        id: 'permission',
+        align: 'left',
+        active: current,
+        items: PERMISSION_PRESETS.map(item => ({
+          label: t(item.labelKey),
           onClick: () => choosePermission(item.value),
-        }, `${t(item.labelKey)}${item.value === permissionValue ? ' ✓' : ''}`)),
-        h('div', { key: 'note', className: 'dsh-cli-empty' }, t('perm.hint')),
-      ])
+        })),
+        footer: t('perm.hint'),
+      })
     },
     keys: {
       Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
@@ -2098,18 +2160,23 @@ const OVERLAY_SPECS = {
   model: {
     id: 'model',
     titleKey: 'overlay.model',
+    hintKey: 'overlay.modelHint',
+    align: 'right',
     title: view => view.t('overlay.model'),
     body: view => {
-      const { h, t, models, modelNote, cursor, describeModel, faceRef, chooseModel } = view
-      return h('div', { className: 'dsh-cli-matches' }, [
-        h('div', { key: 'n', className: 'dsh-cli-empty' }, `${t('overlay.modelNow')} ${describeModel(faceRef.current)}`),
-        modelNote === '' ? null : h('div', { key: 'e', className: 'dsh-cli-empty' }, modelNote),
-        ...models.map((entry, index) => h('button', {
-          key: index, type: 'button',
-          className: index === cursor ? 'dsh-cli-match-active' : undefined,
+      const { t, models, modelNote, cursor, chooseModel } = view
+      const active = models.length === 0 ? -1 : Math.max(0, Math.min(cursor, models.length - 1))
+      return renderOverlayMenu(view, {
+        id: 'model',
+        align: 'right',
+        active,
+        items: models.map(entry => ({
+          label: `${entry.provider} / ${entry.name}`,
           onClick: () => { chooseModel(entry) },
-        }, `${entry.provider} / ${entry.name}`)),
-      ])
+        })),
+        empty: t('overlay.modelPick'),
+        footer: modelNote === '' ? t('overlay.modelFoot') : modelNote,
+      })
     },
     keys: {
       Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
@@ -2470,6 +2537,21 @@ const KEY_SPECS = [
     },
   },
   {
+    id: 'lightbox',
+    surface: ['textarea', 'window'],
+    when: (ctx, event) => ctx.lightbox !== null
+      && (event.key === 'Escape' || event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+      && ownsWindow(ctx, event),
+    run: (ctx, event, surface) => {
+      event.preventDefault()
+      // The window listener captures before the textarea sees the key; one
+      // stop here keeps a single ArrowRight from stepping twice.
+      if (surface === 'window' && typeof event.stopPropagation === 'function') event.stopPropagation()
+      if (event.key === 'Escape') ctx.closeImage()
+      else ctx.stepImage(event.key === 'ArrowLeft' ? -1 : 1)
+    },
+  },
+  {
     id: 'history',
     surface: ['textarea', 'window'],
     beforeComposition: true,
@@ -2504,7 +2586,7 @@ const KEY_SPECS = [
       if (surface === 'window') event.stopPropagation()
       // Open locally in every panel; the shortcut service still routes through
       // the intent channel when it owns the key outside the textarea.
-      ctx.setCursor(0)
+      ctx.setCursor(typeof ctx.modelCursor === 'function' ? ctx.modelCursor() : 0)
       ctx.setOverlay('model')
     },
   },
@@ -3047,7 +3129,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.10'
+    const VERSION = '1.0.11'
 
     // ---------------------------------------------------------------------- css
 
@@ -3066,6 +3148,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
    measured value. This block is the single place a theme overrides. */
 .dsh-cli-root, .dsh-cli-panes, .dsh-cli-view-host {
   --dcli-fs: 12.5px;
+  --dcli-ui-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --dcli-lh: 1.6;
   --dcli-row-gap: 0px;
   --dcli-pad-x: 10px;
@@ -3344,6 +3427,40 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-menu { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 21;
   max-height: min(42vh, 360px); border: 1px solid var(--dcli-border); border-radius: 8px 8px 0 0;
   background: var(--dcli-surface); box-shadow: 0 -6px 20px var(--dcli-shadow-1); }
+/* The access-mode and model menus are ONE component (renderOverlayMenu). They
+   differ only in the anchor: permission hugs the left edge, model the right.
+   Every metric below is shared so the two cannot drift again. */
+.dsh-cli-menu.dsh-cli-menu-preset { width: 300px; max-width: calc(100% - 16px);
+  padding: 0; bottom: calc(100% + 6px); border-radius: 12px; overflow: hidden;
+  font-family: var(--dcli-ui-font); box-shadow: 0 8px 28px var(--dcli-shadow-2), 0 0 0 0.5px var(--dcli-rule); }
+.dsh-cli-menu-preset.dsh-cli-menu-anchor-left { left: 8px; right: auto; }
+.dsh-cli-menu-preset.dsh-cli-menu-anchor-right { right: 8px; left: auto; }
+.dsh-cli-menu-preset .dsh-cli-overlay-head { flex: none; display: flex; align-items: center;
+  gap: 8px; margin: 0; padding: 10px 12px 4px; font-size: 13px; line-height: 20px;
+  color: var(--dsw-alias-label-primary); letter-spacing: 0; }
+.dsh-cli-menu-preset .dsh-cli-overlay-head-title { flex: 1 1 auto; min-width: 0; font-size: 13px;
+  line-height: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-menu-head-hint { flex: 0 0 auto; font-size: 12px; line-height: 20px; font-weight: 400;
+  color: var(--dsw-alias-label-tertiary, #81858c); }
+.dsh-cli-menu-list { display: flex; flex-direction: column; box-sizing: border-box;
+  padding: 6px; max-height: min(42vh, 360px); overflow-y: auto; }
+.dsh-cli-menu-row { display: flex; align-items: center; box-sizing: border-box; width: 100%;
+  height: 32px; margin: 0; padding: 0 12px; border: 0; border-radius: 8px; background: none;
+  color: var(--dsw-alias-label-primary); font-family: inherit; font-size: 13px; line-height: 20px;
+  font-weight: 400; text-align: left; cursor: pointer; outline: none; }
+.dsh-cli-menu-row:focus, .dsh-cli-menu-row:focus-visible { outline: none; }
+.dsh-cli-menu-row:hover { background: #f5f6f8; }
+.dsh-cli-menu-row.is-active { background: #eceef1; }
+.dsh-cli-menu-row.is-active:hover { background: #eceef1; }
+.dsh-cli-menu-row-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-family: inherit; font-size: 13px; line-height: 20px; }
+.dsh-cli-menu-row-label, .dsh-cli-menu-check { font-family: inherit; }
+.dsh-cli-menu-check { flex: 0 0 auto; width: 16px; text-align: right; font-size: 13px;
+  line-height: 20px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-menu-foot { box-sizing: border-box; padding: 4px 12px 8px; font-size: 12px; line-height: 20px;
+  color: var(--dsw-alias-label-tertiary, #81858c); }
+.dsh-cli-menu-empty { padding: 10px 12px; font-size: 13px; line-height: 20px;
+  color: var(--dsw-alias-label-secondary); }
 .dsh-cli-overlay-head { flex: none; display: flex; align-items: baseline; gap: 10px; font-size: 11px;
   color: var(--dsw-alias-label-secondary); margin-bottom: 4px; letter-spacing: .04em; }
 .dsh-cli-overlay-head-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -3451,6 +3568,59 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-native-bubble { max-width: min(100%, 82%); padding: 10px 16px;
   border: 0; border-radius: 20px; background: var(--dcli-bubble);
   white-space: pre-wrap; font-size: 14px; line-height: 22px; word-break: break-word; }
+/* Attachments keep their intrinsic ratio: no width/height are forced, CSS only
+   caps the height at 120px and lets object-fit contain a clamped panorama.
+   Several images wrap; the badge appears only when there is more than one. */
+.dsh-cli-thumbs { position: relative; display: flex; flex-wrap: wrap; gap: 8px;
+  margin: 8px 0 0; max-width: 100%; }
+.dsh-cli-native-bubble .dsh-cli-thumbs:first-child { margin-top: 0; }
+.dsh-cli-thumb { display: block; flex: 0 0 auto; max-width: 100%; padding: 0; border: 0;
+  border-radius: 8px; background: none; cursor: zoom-in; line-height: 0; font: inherit; }
+.dsh-cli-thumb:focus, .dsh-cli-thumb:focus-visible { outline: none; }
+.dsh-cli-thumb-img { display: block; box-sizing: border-box; width: auto; height: auto; max-width: 100%; max-height: 120px;
+  object-fit: contain; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dcli-surface-2); }
+.dsh-cli-thumb-fallback { display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 6px; box-sizing: border-box; width: 168px; max-width: 100%;
+  height: 120px; padding: 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary);
+  font-size: 11px; line-height: 1.4; }
+.dsh-cli-thumb-icon { font-size: 24px; line-height: 1; }
+.dsh-cli-thumb-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-thumbs-count { position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px;
+  padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: var(--dsw-alias-label-primary);
+  color: var(--dcli-surface); font-family: var(--dcli-ui-font); font-size: 11px; line-height: 18px;
+  text-align: center; }
+/* The large preview is painted in .dsh-cli-layer: absolute, so it never
+   pushes the transcript, the composer or the scroller. */
+.dsh-cli-lightbox { position: absolute; inset: 0; z-index: 30; pointer-events: auto;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(12, 14, 18, 0.72); font-family: var(--dcli-ui-font); }
+.dsh-cli-lightbox-img { display: block; width: auto; height: auto;
+  max-width: calc(100% - 96px); max-height: calc(100% - 96px); object-fit: contain;
+  border-radius: 8px; background: #fff; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35); }
+.dsh-cli-lightbox-top { position: absolute; top: 12px; left: 16px; right: 16px;
+  display: flex; align-items: center; gap: 12px; color: #fff;
+  font-size: 13px; line-height: 20px; }
+.dsh-cli-lightbox-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; opacity: 0.9; }
+.dsh-cli-lightbox-count { flex: none; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.dsh-cli-lightbox-close { flex: none; width: 28px; height: 28px; border: 0; border-radius: 8px;
+  background: rgba(255, 255, 255, 0.14); color: #fff; font: inherit; font-size: 18px;
+  line-height: 1; cursor: pointer; }
+.dsh-cli-lightbox-close:hover { background: rgba(255, 255, 255, 0.24); }
+.dsh-cli-lightbox-nav { position: absolute; top: 50%; transform: translateY(-50%); width: 36px;
+  height: 36px; border: 0; border-radius: 50%; background: rgba(255, 255, 255, 0.14);
+  color: #fff; font: inherit; font-size: 22px; line-height: 1; cursor: pointer; }
+.dsh-cli-lightbox-nav:hover { background: rgba(255, 255, 255, 0.24); }
+.dsh-cli-lightbox-prev { left: 16px; }
+.dsh-cli-lightbox-next { right: 16px; }
+.dsh-cli-lightbox-fallback { display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 8px; box-sizing: border-box; width: min(420px, 80%);
+  padding: 28px; border-radius: 12px; background: #fff; color: #444;
+  font-size: 13px; line-height: 20px; text-align: center; }
+.dsh-cli-lightbox-icon { font-size: 40px; line-height: 1; }
+.dsh-cli-lightbox-note { font-size: 12px; color: #888; }
 /* Assistant content is a full-width block. It is never fit-content or
    inline-block: a shrinking box wraps a short streaming delta at its minimum
    content width (2-4 characters per line). */
@@ -4139,12 +4309,123 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     }
 
     /** The transcript: log / cards / native all project the same rows. */
+    /**
+     * One attachment thumbnail. DSH already records the intrinsic width and
+     * height, but the image is left to its natural ratio: CSS caps the height
+     * at 120px and `object-fit: contain` protects a clamped panorama. A failed
+     * load swaps the empty `<img>` for a file-type icon plus the file name.
+     */
+    function ImageThumb(props) {
+      const [broken, setBroken] = React.useState(false)
+      const image = props.image || {}
+      const label = image.name || 'image'
+      const fallback = broken || image.sha === ''
+      const icon = /pdf/i.test(String(image.mediaType || '')) ? '\u{1F4C4}'
+        : /zip|archive/i.test(String(image.mediaType || '')) ? '\u{1F5DC}'
+          : '\u{1F5BC}'
+      return h('button', {
+        key: props.index,
+        type: 'button',
+        className: 'dsh-cli-thumb',
+        title: label,
+        'aria-label': label,
+        onClick: () => { if (typeof props.onOpen === 'function') props.onOpen(props.images, props.index) },
+      }, fallback
+        ? h('span', { className: 'dsh-cli-thumb-fallback' }, [
+          h('span', { key: 'i', className: 'dsh-cli-thumb-icon' }, icon),
+          h('span', { key: 'n', className: 'dsh-cli-thumb-name' }, label),
+        ])
+        : h('img', {
+          className: 'dsh-cli-thumb-img',
+          src: `/api/dsh-cli/attachment?sha=${image.sha}`,
+          alt: label,
+          loading: 'lazy',
+          onError: () => setBroken(true),
+        }))
+    }
+
+    /**
+     * Large-image preview painted in `.dsh-cli-layer`: absolute, so opening it
+     * never reflows the transcript. Esc and a backdrop click close; the two
+     * arrows step when the message carried more than one image.
+     */
+    function LightboxView(props) {
+      const [broken, setBroken] = React.useState(false)
+      const images = Array.isArray(props.images) ? props.images : []
+      const index = Math.max(0, Math.min(Number(props.index) || 0, images.length - 1))
+      const image = images[index] || {}
+      const label = image.name || 'image'
+      const multiple = images.length > 1
+      const close = () => { if (typeof props.onClose === 'function') props.onClose() }
+      return h('div', {
+        className: 'dsh-cli-lightbox',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': label,
+        onClick: close,
+      }, [
+        h('div', { key: 'top', className: 'dsh-cli-lightbox-top', onClick: event => event.stopPropagation() }, [
+          h('span', { key: 'n', className: 'dsh-cli-lightbox-name' }, label),
+          h('span', { key: 'c', className: 'dsh-cli-lightbox-count' }, `${index + 1} / ${images.length}`),
+          h('button', {
+            key: 'x',
+            type: 'button',
+            className: 'dsh-cli-lightbox-close',
+            title: props.closeLabel || 'close',
+            onClick: close,
+          }, '\u00D7'),
+        ]),
+        broken || image.sha === ''
+          ? h('div', { key: 'broken', className: 'dsh-cli-lightbox-fallback' }, [
+            h('span', { key: 'i', className: 'dsh-cli-lightbox-icon' }, '\u{1F5BC}'),
+            h('span', { key: 'n' }, label),
+            h('span', { key: 'h', className: 'dsh-cli-lightbox-note' }, props.brokenLabel || ''),
+          ])
+          : h('img', {
+            key: 'img',
+            className: 'dsh-cli-lightbox-img',
+            src: `/api/dsh-cli/attachment?sha=${image.sha}`,
+            alt: label,
+            onClick: event => event.stopPropagation(),
+            onError: () => setBroken(true),
+          }),
+        multiple ? h('button', {
+          key: 'prev',
+          type: 'button',
+          className: 'dsh-cli-lightbox-nav dsh-cli-lightbox-prev',
+          onClick: event => { event.stopPropagation(); if (typeof props.onStep === 'function') props.onStep(-1) },
+        }, '\u2039') : null,
+        multiple ? h('button', {
+          key: 'next',
+          type: 'button',
+          className: 'dsh-cli-lightbox-nav dsh-cli-lightbox-next',
+          onClick: event => { event.stopPropagation(); if (typeof props.onStep === 'function') props.onStep(1) },
+        }, '\u203A') : null,
+      ])
+    }
+
     function TranscriptView(props) {
       const {
         t, mode, displayRows, segments, expanded, setExpanded, groups, setGroups,
-        flowRef, pinned, setNotice, markdownCache, keys,
+        flowRef, pinned, setNotice, markdownCache, keys, openImage,
       } = props
       const keyAt = index => (keys && keys[index] !== undefined ? keys[index] : String(index))
+      /** Attachment strip shared by the native bubble and the cards/log rows. */
+      const renderThumbs = images => {
+        if (!Array.isArray(images) || images.length === 0) return null
+        return h('div', { className: 'dsh-cli-thumbs' }, [
+          ...images.map((image, index) => h(ImageThumb, {
+            key: `t${index}`,
+            image,
+            index,
+            images,
+            onOpen: openImage,
+          })),
+          images.length > 1
+            ? h('span', { key: 'count', className: 'dsh-cli-thumbs-count' }, String(images.length))
+            : null,
+        ])
+      }
       const renderMarkdown = (key, text, prefix, options) => {
         if (markdownCache === undefined || markdownCache === null) return markdownBlocks(h, text, prefix, options)
         return markdownCache.render(key, () => markdownBlocks(h, text, prefix, options))
@@ -4246,6 +4527,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               className: 'dsh-cli-more',
               onClick: () => setExpanded(value => ({ ...value, [rowKey]: !value[rowKey] })),
             }, expanded[rowKey] ? t('row.less') : t('row.expand')) : null,
+            row.images === undefined ? null : renderThumbs(row.images),
             row.tone === 'assistant' || row.tone === 'user' ? h('button', {
               key: 'copy',
               type: 'button',
@@ -4378,7 +4660,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (row.tone === 'user') {
               const text = String(row.text || '').replace(/^\u276F /, '').trim()
               nodes.push(h('div', { key: nextKey(), className: 'dsh-cli-native-user', 'data-turn': turnOf(row) },
-                h('div', { className: 'dsh-cli-native-bubble' }, text)))
+                h('div', { className: 'dsh-cli-native-bubble' }, [
+                  text === '' ? null : h('div', { key: 'text', className: 'dsh-cli-native-user-text' }, text),
+                  renderThumbs(row.images),
+                ])))
               index += 1
               continue
             }
@@ -4524,6 +4809,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                   })
                   : [
                     ...renderAssistantBlocks(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n').replace(/^❯ /, ''), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }, group.rows.some(row => row.streaming === true)),
+                    group.tone === 'user'
+                      ? renderThumbs(group.rows.reduce((all, item) => all.concat(item.images || []), []))
+                      : null,
                     h('button', {
                       key: 'copy',
                       type: 'button',
@@ -5168,6 +5456,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const [skills, setSkills] = React.useState([])
       const [models, setModels] = React.useState([])
       const [modelNote, setModelNote] = React.useState('')
+      /** Large-image preview: `{ images, index }` or null. Lives in the layer. */
+      const [lightbox, setLightbox] = React.useState(null)
       /** Last permission value written by this panel; the projection wins on read. */
       const [permissionValue, setPermissionValue] = React.useState('')
       React.useEffect(() => {
@@ -5181,7 +5471,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         setViewCleared, vim, setVim, vimNormal, setVimNormal, preview, setPreview,
         targets, setTargets, histScope, setHistScope, remoteHits, setRemoteHits, remoteLoading, setRemoteLoading,
         modelLabel, setModelLabel, skills, setSkills, models, setModels,
-        modelNote, setModelNote, permissionValue, setPermissionValue,
+        modelNote, setModelNote, lightbox, setLightbox, permissionValue, setPermissionValue,
       }
     }
 
@@ -6231,6 +6521,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         assistantTexts, todosNow, statusSections,
         projectionOf, serviceOf, editSummaryOf, copyToClipboard, shortNumber,
         submit, commands: COMMAND_SPECS, helpGroups: HELP_GROUPS,
+        modelCursor: () => api.modelCursor(),
         isAlive: () => life.isAlive(),
       }
       return {
@@ -6258,7 +6549,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           setViewCleared, vim, setVim, vimNormal, setVimNormal, preview, setPreview,
           targets, setTargets, histScope, setHistScope, remoteHits, setRemoteHits, remoteLoading, setRemoteLoading,
           modelLabel, setModelLabel, skills, setSkills, models, setModels,
-          modelNote, setModelNote, permissionValue, setPermissionValue,
+          modelNote, setModelNote, lightbox, setLightbox, permissionValue, setPermissionValue,
         } = overlayHost
         // Read the catalog from the service directly instead of relying on the
         // slot's standard props: the panel must survive a runtime that does not
@@ -6421,6 +6712,30 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           onPending: text => { const run = submitRef.current; if (run) run(text) },
         })
         const { listState, ids, byId, entries, setEntries, faceRef, readyIdRef, running, pendingItems, pendingSessionId } = binding
+        /** Index of the model in force, used as the menu's initial selected row. */
+        const modelCursor = () => {
+          if (models.length === 0) return 0
+          const now = describeModel(faceRef.current)
+          const at = models.findIndex(entry => now === `${entry.provider} / ${entry.name}` || now === `${entry.provider} / ${entry.model}`)
+          return at < 0 ? 0 : at
+        }
+        /** Open the large preview for one message's image list. */
+        const openImage = React.useCallback((images, index) => {
+          if (!Array.isArray(images) || images.length === 0) return
+          setOverlay(null)
+          setLightbox({
+            images,
+            index: Math.max(0, Math.min(Number(index) || 0, images.length - 1)),
+          })
+        }, [setOverlay, setLightbox])
+        const closeImage = React.useCallback(() => setLightbox(null), [setLightbox])
+        const stepImage = React.useCallback(delta => {
+          setLightbox(current => {
+            if (current === null || !Array.isArray(current.images) || current.images.length === 0) return current
+            const count = current.images.length
+            return { images: current.images, index: ((current.index + delta) % count + count) % count }
+          })
+        }, [setLightbox])
 
         React.useEffect(() => {
           if (overlay !== 'model' || models.length > 0) return
@@ -6442,6 +6757,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               }
             }
             setModels(flat)
+            const now = describeModel(faceRef.current)
+            const at = flat.findIndex(entry => now === `${entry.provider} / ${entry.name}` || now === `${entry.provider} / ${entry.model}`)
+            if (at >= 0) setCursor(at)
           }).catch(error => { if (life.isAlive()) setModelNote(String(error && error.message || error)) })
         }, [overlay, models.length])
 
@@ -6512,7 +6830,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               }
             }
           } else if (intent.kind === 'model') {
-            setCursor(0)
+            setCursor(modelCursor())
             setOverlay('model')
           }
           INTENT.kind = null
@@ -7021,6 +7339,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           setTargets, setModels, setModelNote, setPreview, setAtEntries, setAtDir,
           setAtNote, setHostCommands, setQuery, setGroups, setModelLabel, setPermissionValue, setModelTitle,
           setHistScope, setRemoteHits, setSkills, addTab, dropTab, emitIntent,
+          modelCursor,
           serviceOf, projectionOf, describeModel, editSummaryOf, copyToClipboard,
           shortNumber, groupRows, markdownBlocks, linkify, stripAnsi, ansiSegments,
           focusRows, relativeAgo, formatAge, normalizeMode, nextMode, MODES,
@@ -7218,15 +7537,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           active: () => activePanelId === panelIdRef.current,
           sole: () => panelMounted <= 1,
           runningNow, commands: COMMANDS, hostCommands, skills, query, cursor,
-          paletteMoved, overlayView,
+          modelCursor, lightbox, closeImage, stepImage, paletteMoved, overlayView,
           dispatchOverlayKey: (id, event) => dispatchOverlayKey(id, event, overlayView),
         }
         keyCtxRef.current = keyCtx
         const overlayTitle = overlay === null ? '' : overlayTitleFor(overlay, overlayView)
         const overlayBody = overlay === null ? null : overlayBodyFor(overlay, overlayView)
 
+        // The two preset menus are one component; only the anchor differs.
+        const isPresetMenu = overlay === 'permission' || overlay === 'model'
+        const presetSpec = isPresetMenu ? OVERLAY_SPECS[overlay] : null
+        const overlayHint = presetSpec && presetSpec.hintKey ? t(presetSpec.hintKey) : ''
         const overlayHead = h('div', { key: 'head', className: 'dsh-cli-overlay-head' }, [
           h('span', { key: 't', className: 'dsh-cli-overlay-head-title' }, overlayTitle),
+          overlayHint === ''
+            ? null
+            : h('span', { key: 'h', className: 'dsh-cli-menu-head-hint' }, overlayHint),
           overlay === 'history'
             ? h('span', { key: 's', className: 'dsh-cli-overlay-head-scope' }, `${scopeLabel} · Ctrl+S`)
             : null,
@@ -7234,12 +7560,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // `/` and `@` are anchored to the input box and hang above it; every
         // other overlay is a full-panel dialog. Both are absolute, so opening
         // one never resizes the transcript viewport.
-        const isMenuOverlay = overlay === 'commands' || overlay === 'files' || overlay === 'permission'
+        const isMenuOverlay = overlay === 'commands' || overlay === 'files' || isPresetMenu
+        const presetAnchor = isPresetMenu ? ` dsh-cli-menu-preset dsh-cli-menu-anchor-${presetSpec.align === 'right' ? 'right' : 'left'}` : ''
         const overlayBodyNode = overlay === null || overlayBody === null ? null : h('div', {
-          className: `dsh-cli-overlay${isMenuOverlay ? ' dsh-cli-menu' : ' dsh-cli-dialog'}`,
+          className: `dsh-cli-overlay${isMenuOverlay ? ` dsh-cli-menu${presetAnchor}` : ' dsh-cli-dialog'}`,
         }, [overlayHead, overlayBody])
         const menuNode = isMenuOverlay ? overlayBodyNode : null
         const layerNode = isMenuOverlay ? null : overlayBodyNode
+        const lightboxNode = lightbox === null ? null : h(LightboxView, {
+          key: `lightbox-${lightbox.index}`,
+          images: lightbox.images,
+          index: lightbox.index,
+          closeLabel: t('preview.close'),
+          brokenLabel: t('image.broken'),
+          onClose: closeImage,
+          onStep: stepImage,
+        })
 
         // The composer's height is a CSS variable (--dcli-composer-h) that the
         // transcript reserves at its own bottom, so the input can grow without
@@ -7363,6 +7699,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 flowRef,
                 pinned,
                 setNotice,
+                openImage,
                 markdownCache: markdownCacheRef.current,
               }),
               scrollBottom.show ? h('button', {
@@ -7376,7 +7713,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 : t('flow.toBottom')) : null,
             ]),
           ]),
-          h('div', { key: 'layer', className: 'dsh-cli-layer' }, layerNode),
+          h('div', { key: 'layer', className: 'dsh-cli-layer' }, [layerNode, lightboxNode]),
           h('div', {
             key: 'composer',
             ref: composerRef,
@@ -7422,7 +7759,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               face: faceRef.current,
               modelLabel: modelTitle || modelLabel,
               permissionValue: permissionNow,
-              onOpenModel: () => { setCursor(0); setOverlay('model') },
+              onOpenModel: () => { setCursor(modelCursor()); setOverlay('model') },
               onOpenPermission: () => { setOverlay(overlay === 'permission' ? null : 'permission') },
               onPickFiles: files => handleDroppedFiles(files),
               fileRef: fileInputRef,
@@ -7477,6 +7814,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.modelCatalogUnavailable': 'model catalog is not reachable',
         'row.image': 'image',
         'row.images': 'images',
+        'image.broken': 'image unavailable',
         'row.interrupted': 'interrupted',
         'row.turnEnded': 'turn {turn} ended: {reason}',
         'row.retrying': 'retrying model request',
@@ -7536,9 +7874,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'overlay.history': 'reverse search · Ctrl+R',
         'overlay.search': 'type to filter history',
         'overlay.searching': 'searching other sessions…',
-        'overlay.model': 'model · Opt+P',
+        'overlay.model': 'model',
+        'overlay.modelHint': 'Opt+P',
+        'overlay.permissionHint': 'Shift+Tab',
+        'overlay.modelFoot': '\u2191\u2193 select \u00B7 Enter confirm \u00B7 Esc close',
         'overlay.modelNow': 'current:',
-        'overlay.modelPick': 'pick a model',
+        'overlay.modelPick': 'no model in the catalogue',
         'shortcut.history': 'CLI: search prompt history',
         'shortcut.model': 'CLI: show the current model',
         'mode.toCards': 'cards',
@@ -7736,6 +8077,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.modelCatalogUnavailable': '模型目录不可用',
         'row.image': '张图片',
         'row.images': '张图片',
+        'image.broken': '图片无法加载',
         'row.interrupted': '已中断',
         'row.turnEnded': '第 {turn} 回合结束：{reason}',
         'row.retrying': '正在重试模型请求',
@@ -7795,9 +8137,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'overlay.history': '反向搜索历史 · Ctrl+R',
         'overlay.search': '输入以过滤历史',
         'overlay.searching': '正在搜索其他会话…',
-        'overlay.model': '模型 · ⌥P',
+        'overlay.model': '模型',
+        'overlay.modelHint': '⌥P',
+        'overlay.permissionHint': '⇧Tab',
+        'overlay.modelFoot': '↑↓ 选择 · Enter 确认 · Esc 关闭',
         'overlay.modelNow': '当前：',
-        'overlay.modelPick': '选择一个模型',
+        'overlay.modelPick': '目录里没有可用模型',
         'shortcut.history': 'CLI：搜索历史输入',
         'shortcut.model': 'CLI：查看当前模型',
         'mode.toCards': '卡片',

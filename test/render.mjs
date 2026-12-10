@@ -1439,7 +1439,7 @@ expect('the permission chip is labelled with the projected value', permissionChi
   && nodeText(permissionChip).includes('perm.workspaceWrite'))
 if (permissionChip !== undefined) permissionChip.props.onClick()
 const permissionMenu = permissionRun.rerender()
-expect('the permission chip opens the access menu', permissionMenu.includes('class="dsh-cli-matches"'))
+expect('the permission chip opens the access menu', permissionMenu.includes('class="dsh-cli-menu-body') && permissionMenu.includes('dsh-cli-menu-row'))
 const permissionButton = prefix => permissionRun.getElements().find(node => node.type === 'button'
   && nodeText(node).includes(prefix) && !String(node.props.className || '').includes('dsh-cli-cchip'))
 const readOnlyButton = permissionButton('perm.readOnly')
@@ -1450,7 +1450,7 @@ await tick(20)
 const permissionAfter = permissionRun.rerender()
 expect('choosing a preset sends /permission <value> to the Host',
   permissionRun.hostCommands.includes('/permission read-only'))
-expect('choosing a preset closes the menu', !permissionAfter.includes('class="dsh-cli-matches"'))
+expect('choosing a preset closes the menu', !permissionAfter.includes('class="dsh-cli-menu-body'))
 expect('the chip follows the chosen preset', permissionAfter.includes('dsh-cli-cperm')
   && nodeText(chipOf(permissionRun, 'dsh-cli-cperm')).includes('perm.readOnly'))
 
@@ -1469,6 +1469,19 @@ const modelChoice = modelRun.getElements().find(node => node.type === 'button'
   && nodeText(node).includes('magpie / Flash'))
 expect('the model menu lists the catalogue', modelChoice !== undefined
   && modelRun.getElements().some(node => node.type === 'button' && nodeText(node).includes('magpie / Pro')))
+// One renderer and one class for both menus; only the anchor differs.
+const permissionRows = permissionMenu.match(/class="dsh-cli-menu-row[ "]/g) || []
+const modelRows = modelMenu.match(/class="dsh-cli-menu-row[ "]/g) || []
+expect('both menu specs call the one renderer', (SRC.match(/return renderOverlayMenu\(view, \{/g) || []).length === 2)
+expect('both menus share the menu body renderer', permissionMenu.includes('dsh-cli-menu-body-left')
+  && modelMenu.includes('dsh-cli-menu-body-right'))
+expect('only the anchors differ', permissionMenu.includes('dsh-cli-menu-anchor-left')
+  && modelMenu.includes('dsh-cli-menu-anchor-right'))
+expect('the menus no longer use the generic matches list', !permissionMenu.includes('class="dsh-cli-matches"')
+  && !modelMenu.includes('class="dsh-cli-matches"'))
+expect('the selected menu row carries a check mark',
+  (permissionMenu.match(/class="dsh-cli-menu-check"/g) || []).length === 1
+  && (modelMenu.match(/class="dsh-cli-menu-check"/g) || []).length === 1)
 if (modelChoice !== undefined) modelChoice.props.onClick()
 await tick(20)
 const modelAfter = modelRun.rerender()
@@ -1577,6 +1590,94 @@ expect('ArrowUp moves the overlay selection again', previewOf() !== afterDown)
 expect('ArrowUp never writes the recalled prompt into the composer', textareaValue() === '')
 overlayKey('Escape')
 expect('Escape closes the history overlay', !overlayOwns.getHtml().includes('class="dsh-cli-hist"'))
+
+// --- 1.0.11: image thumbnails and the layer preview -----------------------
+const imageEntry = count => [{
+  type: 'event',
+  event: {
+    type: 'user/message', seq: 1,
+    data: {
+      content: [
+        ...Array.from({ length: count }, (_, index) => ({
+          type: 'image',
+          attachment: {
+            attachmentId: `sha256:${String(index + 10).repeat(64).slice(0, 64)}`,
+            mediaType: 'image/png',
+            width: 480,
+            height: 320,
+            bytes: 1024,
+            name: `shot-${index + 1}.png`,
+          },
+        })),
+        { type: 'text', text: 'look at this' },
+      ],
+      source: { kind: 'user' },
+      role: 'user',
+    },
+  },
+}]
+const imageRun = build('native', { entries: imageEntry(1) })
+const imageHtml = imageRun.rerender()
+const thumbOf = built => built.getElements().find(node => node.type === 'button'
+  && String(node.props.className || '') === 'dsh-cli-thumb')
+expect('a user image block renders a thumbnail button', thumbOf(imageRun) !== undefined)
+expect('the thumbnail points at the attachment route', imageHtml.includes('/api/dsh-cli/attachment?sha=')
+  && imageHtml.includes('class="dsh-cli-thumb-img"'))
+expect('the thumbnail caps at 120px and keeps its ratio', SRC.includes('.dsh-cli-thumb-img {')
+  && SRC.includes('max-height: 120px;') && SRC.includes('object-fit: contain;')
+  && SRC.includes('width: auto; height: auto;'))
+expect('a single image has no count badge', !imageHtml.includes('class="dsh-cli-thumbs-count"'))
+const singleThumb = thumbOf(imageRun)
+if (singleThumb !== undefined) singleThumb.props.onClick()
+const lightboxHtml = imageRun.rerender()
+expect('clicking a thumbnail renders the preview layer', lightboxHtml.includes('class="dsh-cli-lightbox"'))
+expect('the preview is painted inside the absolute layer',
+  lightboxHtml.indexOf('class="dsh-cli-layer"') >= 0
+  && lightboxHtml.indexOf('class="dsh-cli-layer"') < lightboxHtml.indexOf('class="dsh-cli-lightbox"'))
+const imageKeyDown = imageRun.getKeyHandlers()[0].props.onKeyDown
+const imageKey = key => {
+  imageKeyDown({
+    key, nativeEvent: {}, target: textareaOf(imageRun), preventDefault() {},
+    currentTarget: textareaOf(imageRun),
+  })
+  imageRun.rerender()
+}
+imageKey('Escape')
+expect('Escape closes the image preview', !imageRun.rerender().includes('class="dsh-cli-lightbox"'))
+
+const multiRun = build('native', { entries: imageEntry(2) })
+const multiHtml = multiRun.rerender()
+expect('several images show the count badge', multiHtml.includes('class="dsh-cli-thumbs-count"')
+  && multiHtml.includes('>2</span>'))
+const multiThumbs = multiRun.getElements().filter(node => node.type === 'button'
+  && String(node.props.className || '') === 'dsh-cli-thumb')
+if (multiThumbs.length > 0) multiThumbs[0].props.onClick()
+multiRun.rerender()
+const multiKeyDown = multiRun.getKeyHandlers()[0].props.onKeyDown
+const multiKey = key => {
+  multiKeyDown({
+    key, nativeEvent: {}, target: textareaOf(multiRun), preventDefault() {},
+    currentTarget: textareaOf(multiRun),
+  })
+  multiRun.rerender()
+}
+expect('the preview starts on the first of several images', multiRun.rerender().includes('1 / 2'))
+multiKey('ArrowRight')
+expect('ArrowRight steps to the next image', multiRun.rerender().includes('2 / 2'))
+multiKey('ArrowLeft')
+expect('ArrowLeft steps back', multiRun.rerender().includes('1 / 2'))
+const backdrop = multiRun.getElements().find(node => String(node.props.className || '') === 'dsh-cli-lightbox')
+if (backdrop !== undefined) backdrop.props.onClick({ stopPropagation() {} })
+expect('a backdrop click closes the preview', !multiRun.rerender().includes('class="dsh-cli-lightbox"'))
+
+const brokenRun = build('native', { entries: imageEntry(1) })
+brokenRun.rerender()
+const brokenImg = brokenRun.getElements().find(node => node.type === 'img'
+  && String(node.props.className || '') === 'dsh-cli-thumb-img')
+if (brokenImg !== undefined) brokenImg.props.onError()
+const brokenHtml = brokenRun.rerender()
+expect('a failed thumbnail shows an icon and the file name', brokenHtml.includes('class="dsh-cli-thumb-fallback"')
+  && brokenHtml.includes('shot-1.png') && !brokenHtml.includes('class="dsh-cli-thumb-img"'))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

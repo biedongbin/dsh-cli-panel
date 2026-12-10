@@ -1,3 +1,73 @@
+## 1.0.11 · 权限与模型菜单共用一套样式；图片缩略图与预览层（2026-12-10）
+
+### 需求 A：访问模式菜单与模型菜单样式不统一
+
+改前权限菜单走 composer 锚定的 `.dsh-cli-menu` + `.dsh-cli-matches`，模型菜单走整面板 `.dsh-cli-dialog`；行高、内边距、字体（根节点等宽字体被模型菜单继承）、选中态和 focus 方括号全都不一致。
+
+改法：
+
+- 新增唯一渲染函数 `renderOverlayMenu(view, { id, align, items, active, empty, footer })`（`client.js`，`permissionLabelOf` 之后）。`OVERLAY_SPECS.permission` 与 `OVERLAY_SPECS.model` 都只调用它，`align: 'left'` / `'right'` 是两者唯一的样式差别。
+- 两个菜单共用 `.dsh-cli-menu-preset`、`.dsh-cli-menu-row`、`.dsh-cli-menu-check`、`.dsh-cli-menu-list`、`.dsh-cli-menu-foot`。行高 32、列表上下 6、行左右 12、13px/20、界面字体（不再等宽）、选中 `#eceef1` + 圆角 8 + 右侧 `✓`、悬停 `#f5f6f8`、`outline: none`（含 `:focus-visible`）。
+- 头部：`访问模式` + 右侧灰色 `⇧Tab`；`模型` + 右侧灰色 `⌥P`（13px/500 标题，12px 次级色副标题）。权限菜单没有专属快捷键，这里用的是真实的 `Shift+Tab` 轮换提示，不是截图里的 `⌥?`。
+- 模型菜单打开时把光标定位到当前模型（`modelCursor()`），因此 ✓ 和选中背景落在正在使用的模型上。
+
+真机读数（隔离实例 52050，1440×900，`getComputedStyle`）：
+
+| 项 | 权限菜单 | 模型菜单 | 差异 |
+| --- | --- | --- | --- |
+| 面板宽度 / 圆角 | 302 px / 12 px | 302 px / 12 px | 0 |
+| 锚点 x | 309（贴左） | 1109（贴右） | 仅位置 |
+| 行高 | 32 px | 32 px | 0 |
+| 列表上下 padding | 6 px / 6 px | 6 px / 6 px | 0 |
+| 行左右 padding | 12 px / 12 px | 12 px / 12 px | 0 |
+| 字号 / 行高 | 13 px / 20 px | 13 px / 20 px | 0 |
+| font-family | `-apple-system, "system-ui", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif` | 同左 | 0 |
+| 选中背景 / 圆角 | `rgb(236, 238, 241)` / 8 px | 同左 | 0 |
+| outline | none | none | 0 |
+| 头部 / 底部 | 13/20 500 + 12 px 灰；12/20 灰 | 同左 | 0 |
+
+截图：`/tmp/menu-perm.png`、`/tmp/menu-model.png`。
+
+### 需求 B：composer 里图片只剩占位，没有缩略图也不能放大
+
+改前 `rowsOfEntry` 对 `image` block 只数个数并画 `🖼 N 张图片`；随后用 `/sha256:.../` 去匹配**已剔除 image block 的文本**，永远匹配不到，所以 `<img>` 行也不会生成。
+
+改法：
+
+- `imageAttachmentsOf(blocks)` 直接读取 `block.attachment`（`attachmentId` / `mediaType` / `width` / `height` / `name`），挂到 user row 的 `images` 数组；user row 允许只有图片、没有文字。
+- `ImageThumb`：`<img>` 走 `/api/dsh-cli/attachment?sha=`，`box-sizing: border-box; width/height: auto; max-height: 120px; object-fit: contain; border-radius: 8px`，原始宽高比由 `width/height: auto` 保持；多张 `flex-wrap`，角标只在 `images.length > 1` 时出现。`onError` 换成 168×120 的文件类型图标 + 文件名，不留空盒子。
+- `LightboxView` 画在 `.dsh-cli-layer` 内（absolute、inset 0、z-index 30），不挤压正文；Esc / 点击背景关闭，多张时 `←/→` 切换，带 `n / total` 计数和左右按钮。新增 `KEY_SPECS.lightbox`（textarea + window），窗口捕获阶段 `stopPropagation`，避免一次方向键切两张。
+- native 气泡、cards 卡片、log 行三处共用 `renderThumbs`。
+
+真机读数（隔离实例 52050，1440×900，320×200 PNG）：
+
+| 项 | 读数 |
+| --- | --- |
+| 缩略图原始尺寸 | 320×200（比例 1.6） |
+| 缩略图渲染尺寸 | 190.77×119.98 px（内容比例 1.6，含 1 px 边框的外框 1.59） |
+| max-height / object-fit / 圆角 | 120 px / contain / 8 px |
+| 单张角标 | 0 个 |
+| 多张角标 | 1 个，文本 `2` |
+| 预览层 | x=291 y=44 w=1138 h=845，`position: absolute`，z-index 30 |
+| 预览图 | 320×200，居中 (700, 367) |
+| Esc 关闭 | 是（关闭后 `.dsh-cli-lightbox` 计数 0） |
+| 背景点击关闭 | 是 |
+| 多张切换 | 打开 `2 / 2`；← `1 / 2`；→ `2 / 2` |
+| 失败兜底 | 168×120，图标 + 文件名 `image`，`<img>` 已移除 |
+
+截图：`/tmp/img-thumb.png`、`/tmp/img-lightbox.png`（失败态 `/tmp/img-broken.png`）。真机第一次用 `DeepSeek-V4-Pro` / `deepseek-account` 发图，宿主回 `Model ... does not support image input`，换 `magpie / DeepSeek V4.1 Flash 1017` 后成功；这是模型能力，不是渲染路径。
+
+### 断言
+
+`test/render.mjs` 净增 18 条（253 → 271）：两个菜单调用同一 `renderOverlayMenu`、共用 `.dsh-cli-menu-row` / `.dsh-cli-menu-body`、仅锚点不同、选中行有 `✓`；缩略图 `max-height: 120px` + `object-fit: contain`、单张无角标、点击渲染 `.dsh-cli-lightbox`、预览在 `.dsh-cli-layer` 内、Esc 关闭、多张角标 `2`、`←/→` 从 `1 / 2` 到 `2 / 2`、背景点击关闭、加载失败显示 `.dsh-cli-thumb-fallback`。
+
+### 读数
+
+- `npm run check`：core **241** / registry **460** / render **271**，合计 **972**。
+- `node scripts/check-docs.mjs` → `docs numbers: ok (30 checks)`。
+- `client.js` **8,923** 行；版本 **1.0.11**（`package.json` 与 `client.js` 的 `VERSION` 同步）。
+- 真机只动隔离实例 52050，未触碰桌面实例。
+
 ## 1.0.10 · 流式正文合成一块铺满宽度；浮层先消费方向键（2026-12-10）
 
 ### 现象 A：流式输出时正文被拆成几十个窄块，`turn/end` 后才正常
