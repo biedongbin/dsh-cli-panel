@@ -65,6 +65,12 @@ const translate = (key, params) => {
   return text.replace(/\{(\w+)\}/g, (match, name) => (params[name] === undefined ? match : String(params[name])))
 }
 
+// The shared cells carry data only; glyphs belong to the view models.
+const logOf = rows => CORE.buildLogRows(rows, translate)
+const nativeOf = rows => CORE.buildNativeRows(rows, translate)
+const cardsOf = rows => CORE.buildCardRows(rows, translate)
+const metaOf = groups => groups.filter(group => group.tone === 'meta').reduce((all, group) => all.concat(group.rows), [])
+
 // ------------------------------------------------------------ export surface
 equal('core export surface', Object.keys(CORE).sort(), [
   'asText', 'describeEnd', 'clip', 'previewArguments', 'editSummaryOf',
@@ -72,11 +78,12 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'toolFieldsOf', 'toolBlocksOf', 'toolResultSummaryOf',
   'logArgsOf', 'logToolLine', 'logResultOf', 'tokenShort', 'rowsOfEntry',
   'isUserAuthored', 'trimPromptHistory', 'readPromptHistory', 'writePromptHistory', 'userSearchHits',
-  'buildRows', 'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
+  'buildRows', 'buildNativeRows', 'buildCardRows', 'buildLogRows', 'rowIds', 'noticeLine',
+  'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
   'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
   'scrollSnapshot', 'resolveInitialScroll',
 ].sort())
-check('countLines stays a normal function beside the 35 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 35)
+check('countLines stays a normal function beside the 40 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 40)
 check('the new pure helpers live on the registry beside createPasteStash',
   typeof REGISTRY.stripSystemReminders === 'function'
   && typeof REGISTRY.followBottom === 'function'
@@ -183,7 +190,8 @@ const turnEntries = [
 ]
 const turnRows = CORE.buildRows(turnEntries, 600, translate)
 const userRow = find(turnRows, row => row.tone === 'user')
-equal('buildRows renders the human prompt', userRow && userRow.text, '❯ hello')
+equal('the shared cell keeps the raw prompt', userRow && userRow.text, 'hello')
+equal('the log view model adds the prompt glyph', logOf(turnRows).find(row => row.tone === 'user').text, '❯ hello')
 equal('buildRows stamps the turn number', userRow && userRow.turn, 3)
 equal('buildRows keeps the prompt timestamp', userRow && userRow.at, 950)
 check('buildRows drops system injections', !turnRows.some(row => String(row.text).includes('SYSTEM INJECTION')))
@@ -191,17 +199,18 @@ const answers = turnRows.filter(row => row.text === 'answer')
 equal('buildRows dedupes a transient frame against its settled message', answers.length, 1)
 equal('buildRows keeps the durable assistant text', answers[0] && answers[0].tone, 'assistant')
 const toolRow = find(turnRows, row => row.tone === 'tool')
-equal('buildRows merges the tool dot', toolRow && toolRow.dot, 'fail')
+equal('the log view model derives the tool dot', logOf(turnRows).find(row => row.tone === 'tool').dot, 'fail')
 equal('buildRows names the tool', toolRow && toolRow.toolName, 'bash')
 const failedRow = find(turnRows, row => row.tone === 'error')
 check('a failed tool result becomes an error row (red class)', failedRow !== undefined)
-equal('buildRows appends the tool duration', failedRow && failedRow.text, 'boom output\n  took 1.5s')
+equal('the cards view model appends the tool duration',
+  metaOf(cardsOf(turnRows)).find(row => row.tone === 'error').text, 'boom output\n  took 1.5s')
 equal('buildRows exposes the numeric duration', failedRow && failedRow.seconds, 1.5)
 equal('buildRows stamps tool output with the turn', failedRow && failedRow.turn, 3)
-check('buildRows adds the failure hint', turnRows.some(row => row.text === '· failed'))
-check('buildRows pairs turn/start with turn/end and reports elapsed', turnRows.some(row => row.text === '· elapsed 2.1s'))
+check('buildRows adds the failure hint', nativeOf(turnRows).some(row => row.text === '· failed'))
+check('buildRows pairs turn/start with turn/end and reports elapsed', nativeOf(turnRows).some(row => row.text === '· elapsed 2.1s'))
 const orphanEnd = CORE.rowsOfEntry({ type: 'event', event: { type: 'turn/end', data: { turn: 9, reason: 'crash' } } }, translate)
-equal('a non-OK turn end carries its reason', orphanEnd[0] && orphanEnd[0].text, '· turn 9 ended: crash')
+equal('a non-OK turn end carries its reason', nativeOf(orphanEnd)[0].text, '· turn 9 ended: crash')
 const transientRows = CORE.buildRows([
   { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: 'unsettled' } } },
   { type: 'event', event: { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'different' }] } } } },
@@ -247,8 +256,8 @@ const manyEntries = Array.from({ length: 700 }, (_, index) => ({
 }))
 const tailRows = CORE.buildRows(manyEntries, 600, translate)
 equal('buildRows caps the transcript at 600 rows', tailRows.length, 600)
-equal('buildRows keeps the tail, not the head', tailRows[0].text, '❯ p100')
-equal('buildRows last row is the newest', tailRows[tailRows.length - 1].text, '❯ p699')
+equal('buildRows keeps the tail, not the head', tailRows[0].text, 'p100')
+equal('buildRows last row is the newest', tailRows[tailRows.length - 1].text, 'p699')
 
 // ------------------------------------------------------- user authorship
 // Raw entries copied from a real session log (bodies clipped). The marker is
@@ -351,8 +360,8 @@ equal('buildRows keeps the notice visible', CORE.buildRows([{ type: 'event', eve
 // 1.0.13: the injection leaves user-row shape for a dim notice row (INFO-18).
 equal('an injected message is not a user row', CORE.rowsOfEntry({ type: 'event', event: hostJobNotice }, translate)[0].tone, 'dim')
 equal('an injected message is flagged for the notice renderer', CORE.rowsOfEntry({ type: 'event', event: hostSubagent }, translate)[0].injected, true)
-check('an injected row carries no prompt prefix', !CORE.rowsOfEntry({ type: 'event', event: hostSubagent }, translate)[0].text.startsWith('❯ '))
-check('a real prompt keeps the prompt prefix', promptRows[0].text.startsWith('❯ '))
+check('an injected row carries no prompt prefix', logOf(CORE.rowsOfEntry({ type: 'event', event: hostSubagent }, translate))[0].text.startsWith('❯ ') === false)
+check('a real prompt keeps the prompt prefix', logOf(promptRows)[0].text.startsWith('❯ '))
 
 // 1.0.13: the terminal tool line is a typed summary, never a JSON preview.
 equal('bash line is the command', CORE.logToolLine({ toolName: 'bash', toolArgsRaw: JSON.stringify({ command: 'ls -la /etc | head -5', description: 'list' }) }), '⏺ Bash(ls -la /etc | head -5)')
@@ -414,13 +423,13 @@ const errorResult = CORE.rowsOfEntry({
 }, translate)
 equal('the {code,name} error shape renders one error row', errorResult.length, 1)
 equal('the {code,name} error row is red', errorResult[0].tone, 'error')
-equal('the {code,name} error row spells the code', errorResult[0].text, 'ENOENT: FileNotFound')
+equal('the {code,name} error row spells the code', logOf(errorResult)[0].text, 'ENOENT: FileNotFound')
 const failedLines = CORE.rowsOfEntry({
   type: 'event',
   event: { type: 'tool/result', time: 6, data: { isError: true, message: { content: [{ type: 'text', text: 'l1\nl2\nl3\nl4\nl5\nl6\nl7' }] } } },
 }, translate)
-equal('a failure keeps five lines visible', failedLines[0].text.split('\n').length >= 5, true)
-check('the sixth failure line is folded into a count', failedLines[0].text.includes('+2 lines'))
+equal('a failure keeps five lines visible', logOf(failedLines)[0].text.split('\n').length >= 5, true)
+check('the sixth failure line is folded into a count', logOf(failedLines)[0].text.includes('+2 lines'))
 
 // The result is connected to its call through `message.source.callId`, even
 // when a second call arrives in between.
@@ -436,7 +445,7 @@ equal('the first call owns its result', firstCall && firstCall.result && firstCa
 equal('the first call is settled', firstCall && firstCall.state, 'ok')
 equal('the second call is still running', secondCall && secondCall.state, 'running')
 check('the settled call records its duration', firstCall && firstCall.seconds === 3)
-check('the result row is absorbed by the card', connected.some(row => row.absorbed === true && row.text.includes('c1 out')))
+check('the result row is absorbed by the card', connected.some(row => row.absorbed === true && String(row.body || '').includes('c1 out')))
 check('the running call has no result attached', secondCall && secondCall.result === undefined)
 
 // Durable history: a polluted list saved by an older build is pruned on read,
@@ -724,7 +733,8 @@ console.log(`system-reminder strip: ${(reminderPayload.length / 1024).toFixed(0)
 const reminderRows = CORE.buildRows([
   { type: 'event', event: { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: 'before<system-reminder>leak</system-reminder>after' }] } } },
 ], 600, translate)
-equal('a user row has no reminder span', reminderRows[0].text, '❯ before after')
+equal('a user row has no reminder span', reminderRows[0].text, 'before after')
+equal('the log model still prints the prompt glyph', logOf(reminderRows)[0].text, '❯ before after')
 
 // ------------------------------------------------------- scroll follow
 // The first frame of the CLI view had no height: the content fitted the
@@ -767,47 +777,52 @@ check('the CLI view observes its host column', /function CliView[\s\S]{0,2200}?n
 // ------------------------------------------------- stable row keys (1.0.5)
 // `expanded` used absolute indices while the renderer painted a slice of the
 // row list, so a 80 -> 200 batch moved every open <details> to another row.
-// Keys are derived from the row model and sliced with the rows; Ctrl+O writes
-// those same keys, which is why native mode can finally expand.
+// 1.0.15 assigns a stable rowId over the whole list (callId or turn:step) and
+// keeps three independent expansion sets, one per mode.
 const keyRows = [
   { tone: 'user', turn: 1, text: 'a' },
-  { tone: 'reason', turn: 1, step: 1, full: 'why' },
+  { tone: 'reason', turn: 1, step: 1, body: 'why' },
   { tone: 'tool', turn: 1, step: 1, toolName: 'bash' },
   { tone: 'output', turn: 1, step: 1, toolId: 't1' },
   { tone: 'output', turn: 1, step: 1, toolId: 't2' },
   { tone: 'output', turn: 1, step: 1, toolId: 't2' },
 ]
-const keyList = REGISTRY.rowKeys(keyRows)
-equal('rowKeys returns one key per row', keyList.length, keyRows.length)
-check('rowKeys is stable for the same input', REGISTRY.rowKeys(keyRows).join('|') === keyList.join('|'))
+const keyList = CORE.rowIds(keyRows)
+equal('rowIds returns one key per row', keyList.length, keyRows.length)
+check('rowIds is stable for the same input', CORE.rowIds(keyRows).join('|') === keyList.join('|'))
 check('two rows of the same signature get different keys', keyList[4] !== keyList[5])
-check('a key carries tone, turn and step', /^output:1:1:t2#1$/.test(keyList[4]))
-const slicedKeys = REGISTRY.rowKeys(keyRows).slice(-3)
+check('a key carries tone, turn and step', /^output:1:1#1$/.test(keyList[4]))
+check('a tool row is keyed by its callId', CORE.rowIds([{ tone: 'tool', callId: 'c1' }, { tone: 'tool', callId: 'c1' }]).join('|') === 'call:c1|call:c1#1')
+const slicedKeys = keyList.slice(-3)
 equal('slicing keys keeps the tail keys of the full list', slicedKeys.join('|'), keyList.slice(-3).join('|'))
+keyRows.forEach((row, index) => { row.rowId = keyList[index] })
 const expandable = REGISTRY.expandableKeys(keyRows, keyList)
 equal('only folded bodies and tool calls expand', expandable, [keyList[1], keyList[2]])
-check('Ctrl+O writes the stable keys, not indices', (() => {
-  // Call the real key spec instead of grepping its body: the table is exported,
-  // the state updater is observable, and a name change must not look "fixed".
+check('Ctrl+O writes the stable keys into the live mode only', (() => {
   const spec = REGISTRY.keys.find(key => key.id === 'expand')
   if (spec === undefined || typeof spec.run !== 'function') return false
-  let expandedNow = {}
+  let expandedNow = { native: new Set(), cards: new Set(), log: new Set() }
   const ctx = {
+    mode: 'native',
     allRows: keyRows,
     rowsRef: { current: keyRows },
     setExpanded: next => { expandedNow = typeof next === 'function' ? next(expandedNow) : next },
   }
   const event = { ctrlKey: true, metaKey: false, code: 'KeyO', key: 'o', preventDefault() {} }
   spec.run(ctx, event, 'textarea')
-  const written = Object.keys(expandedNow).sort().join('|')
+  const written = Array.from(expandedNow.native).sort().join('|')
   const expected = [keyList[1], `${keyList[1]}:out`, keyList[2], `${keyList[2]}:out`].sort().join('|')
   // Every key must come from the row model, not from a paint index.
-  const fromModel = Object.keys(expandedNow).every(key => keyList.includes(key.replace(/:out$/, '')))
+  const fromModel = Array.from(expandedNow.native).every(key => keyList.includes(key.replace(/:out$/, '')))
+  // The other two modes keep their own (empty) sets.
+  const isolated = expandedNow.cards.size === 0 && expandedNow.log.size === 0
   spec.run(ctx, event, 'textarea')
-  return written === expected && fromModel && Object.keys(expandedNow).length === 0
+  return written === expected && fromModel && isolated && expandedNow.native.size === 0
 })())
-check('the native details read the same key namespace', SRC.includes('const thinkKey = keyAt(index)') && SRC.includes('const detailKey = `${rowKey}:out`') && SRC.includes('const outKey = keyAt(index)'))
-check('renderLimit slices keys in parallel with rows', SRC.includes('const renderKeys = allKeys.length > renderLimit ? allKeys.slice(allKeys.length - renderLimit) : allKeys'))
+check('the native details read the stable rowId',
+  SRC.includes('const thinkKey = row.rowId') && SRC.includes('const detailKey = `${rowKey}:out`') && SRC.includes('const outKey = row.rowId'))
+check('the shared layer assigns rowId before the paint slice',
+  SRC.includes('const ids = rowIds(tail)') && SRC.includes('const renderRows = displayRows.length > renderLimit'))
 
 // ------------------------------------------------- single scroll writer (1.0.5)
 check('the mode/expand restore no longer writes the position', !SRC.includes('scrollViewKey') && !SRC.includes('node.scrollTop = restoredScrollTop('))

@@ -646,14 +646,16 @@ const CORE = (() => {
         if (text === '') return []
         const kind = String(chunk && chunk.type || '')
         if (/reason|thinking/i.test(kind)) {
-          return [{ tone: 'reason', text: `\u273B ${tr('row.thinking')}`, full: text, chars: text.length, streaming: true }]
+          // Neutral cell: the body carries no marker. Each view model prints
+          // its own glyph (native preview, cards `⋯ 思考 · N`, log `✻ 思考`).
+          return [{ tone: 'reason', body: text, chars: text.length, streaming: true }]
         }
         if (/tool.*(result|output)/i.test(kind)) {
           return [{ tone: 'output', text, streaming: true }]
         }
         if (/tool.*call/i.test(kind)) {
           const name = String(chunk && chunk.name || 'tool')
-          return [{ tone: 'tool', text: `⏺ ${name}…`, toolName: name, toolArgs: '', streaming: true }]
+          return [{ tone: 'tool', toolName: name, toolArgs: '', toolArgsRaw: '', state: 'running', streaming: true }]
         }
         return [{ tone: 'assistant', text, streaming: true }]
       }
@@ -687,7 +689,8 @@ const CORE = (() => {
             const injected = authored !== true
             const row = {
               tone: injected ? 'dim' : 'user',
-              text: injected ? text : (text === '' ? '' : `❯ ${text}`),
+              // No prompt glyph here: `❯` belongs to the log/cards view models.
+              text,
               at: typeof entry.event.time === 'number' ? entry.event.time : undefined,
               authored,
             }
@@ -708,11 +711,9 @@ const CORE = (() => {
             if (reasoning !== '') {
               rows.push({
                 tone: 'reason',
-                // One marker, no character count: the terminal prints
-                // `✻ 思考` (§3.0.5). Duration is not in entries, so it is
-                // omitted rather than invented.
-                text: `✻ ${tr('row.thinking')}`,
-                full: reasoning.slice(0, 4000),
+                // The whole reasoning body; every view model owns its own
+                // summary line (`✻ 思考`, `Think`, `⋯ 思考 · N`).
+                body: reasoning.slice(0, 4000),
                 chars: reasoning.length,
               })
             }
@@ -721,7 +722,7 @@ const CORE = (() => {
             ? blocks.filter(block => !block || (block.type !== 'reasoning' && block.type !== 'thinking')).map(block => asText(block)).join('\n')
             : asText(message)
           if (text !== '') rows.push({ tone: 'assistant', text })
-          if (data.interrupted === true) rows.push({ tone: 'dim', text: `· ${tr('row.interrupted')}` })
+          if (data.interrupted === true) rows.push({ tone: 'dim', notice: 'interrupted' })
           return rows
         }
         case 'tool/call': {
@@ -731,7 +732,6 @@ const CORE = (() => {
           if (edit !== null) {
             return [{
               tone: 'edit',
-              text: `✎ ${edit.file}${edit.added > 0 ? `  +${edit.added}` : ''}${edit.removed > 0 ? ` −${edit.removed}` : ''}`,
               path: edit.file,
               file: edit.file,
               added: edit.added,
@@ -748,13 +748,8 @@ const CORE = (() => {
           }
           const name = String(data.name || 'tool')
           const args = previewArguments(data.arguments)
-          const fullLine = `⏺ ${name}(${args})`
-          const shortLine = fullLine.length > 140 ? `${fullLine.slice(0, 140)}…` : fullLine
           return [{
             tone: 'tool',
-            text: shortLine,
-            full: fullLine.length > 140 ? fullLine : undefined,
-            dot: 'run',
             toolName: name,
             toolArgs: args,
             toolArgsRaw: String(data.arguments === undefined ? '' : data.arguments),
@@ -777,34 +772,29 @@ const CORE = (() => {
             ? [data.error.code, data.error.name].filter(part => typeof part === 'string' && part !== '').join(': ')
             : ''
           if (raw === '' && errorCode === '') return []
-          if (raw === '') return [{ tone: 'error', text: errorCode, raw: errorCode, toolId: data.id || data.toolId || data.name }]
-          const lines = raw.split('\n')
-          const total = countLines(raw)
-          // §3.0.3: 3 lines in every mode, 5 for a failure (an error must be
-          // visible). `raw` keeps the whole text for the terminal's fold.
-          const shown = failed ? 5 : 3
-          const head = lines.slice(0, shown)
-          const clipped = head.join('\n').slice(0, TOOL_OUTPUT_MAX)
-          const more = total > shown ? `\n… +${total - shown} lines (${tr('row.more')})` : ''
+          if (raw === '') return [{ tone: 'error', body: errorCode, raw: errorCode, lines: 1, toolId: data.id || data.toolId || data.name }]
+          // §3.0.3: 3 lines in every mode, 5 for a failure. The shared cell
+          // keeps the whole body; clipping and the `… +N lines` fold control
+          // are decided by each view model.
           const row = {
             tone: failed ? 'error' : 'output',
-            text: clipped + more,
+            body: raw.slice(0, TOOL_OUTPUT_MAX * 4),
             raw: raw.slice(0, TOOL_OUTPUT_MAX * 4),
+            lines: countLines(raw),
             toolId: data.id || data.toolId || data.name,
             failed,
           }
           if (errorCode !== '') row.errorCode = errorCode
-          if (total > shown) row.full = raw.slice(0, TOOL_OUTPUT_MAX * 4)
           return [row]
         }
         case 'turn/end': {
           const reason = describeEnd(data.reason)
-          return reason === '' ? [] : [{ tone: 'dim', text: `· ${tr('row.turnEnded', { turn: String(data.turn ?? ''), reason })}` }]
+          return reason === '' ? [] : [{ tone: 'dim', notice: 'turnEnded', reason, endTurn: data.turn }]
         }
         case 'llm/retry':
-          return [{ tone: 'dim', text: `· ${tr('row.retrying')}` }]
+          return [{ tone: 'dim', notice: 'retrying' }]
         case 'compaction/summary':
-          return [{ tone: 'dim', text: `· ${tr('row.compacted')}` }]
+          return [{ tone: 'dim', notice: 'compacted' }]
         default:
           return []
       }
@@ -857,9 +847,10 @@ const CORE = (() => {
           if (typeof started === 'number' && typeof event.time === 'number') {
             const seconds = Math.max(0, Math.round((event.time - started) / 100) / 10)
             rows.push({
-              tone: 'dim',
-              text: `· ${tr('row.elapsed')} ${seconds}s`,
+              tone: 'status',
               turn: event.data && event.data.turn,
+              seconds,
+              tokens: turnTokens.get(event.data && event.data.turn) || 0,
               turnStats: { seconds, tokens: turnTokens.get(event.data && event.data.turn) || 0 },
             })
             continue
@@ -901,23 +892,18 @@ const CORE = (() => {
           pendingCallTime = null
           const produced = rowsOfEntry(entry, tr)
           const first = produced[0]
-          const resultText = first === undefined ? '' : String(first.raw !== undefined ? first.raw : first.text || '')
+          const resultText = first === undefined ? '' : String(first.raw !== undefined ? first.raw : first.body || '')
           const failedRow = produced.some(row => row.tone === 'error')
           const bad = failed || failedRow
-          if (lastCallRow !== null) lastCallRow.dot = bad ? 'fail' : 'ok'
-          if (bad) produced.push({ tone: 'dim', text: `· ${tr('row.failHint')}` })
+          if (bad) produced.push({ tone: 'dim', notice: 'failHint' })
           if (call !== null && call.row !== null && call.row !== undefined) {
             call.row.state = bad ? 'error' : 'ok'
-            call.row.dot = bad ? 'fail' : 'ok'
             if (seconds !== undefined) call.row.seconds = seconds
             if (typeof event.time === 'number') call.row.endedAt = event.time
             call.row.result = { text: resultText, failed: bad }
             if (data.meta && typeof data.meta === 'object') call.row.meta = data.meta
           }
-          if (first !== undefined && seconds !== undefined) {
-            first.text = `${first.text}\n  ${tr('row.toolTook')} ${seconds}s`
-            first.seconds = seconds
-          }
+          if (first !== undefined && seconds !== undefined) first.seconds = seconds
           for (const row of produced) {
             if (call !== null) {
               row.toolName = call.name
@@ -940,7 +926,7 @@ const CORE = (() => {
           continue
         }
         for (const row of rowsOfEntry(entry, tr)) {
-          if (entry && entry.type === 'transient' && settled.some(text => text.includes(String(row.text).trim()))) continue
+          if (entry && entry.type === 'transient' && settled.some(text => text.includes(String(row.text !== undefined ? row.text : row.body || '').trim()))) continue
           if (currentTurn !== null) row.turn = currentTurn
           if (row.step === undefined) row.step = event && event.data && event.data.step !== undefined ? event.data.step : currentStep
           row.transient = entry && entry.type === 'transient'
@@ -970,13 +956,12 @@ const CORE = (() => {
           continue
         }
         if (previous.transient !== true && row.transient === true) continue
-        if (row.tone !== 'assistant' || previous.full !== undefined || row.full !== undefined) {
-          previous.full = [previous.full, row.full].filter(value => typeof value === 'string' && value !== '').join('\n')
+        if (row.tone !== 'assistant' || previous.body !== undefined || row.body !== undefined) {
+          previous.body = [previous.body, row.body].filter(value => typeof value === 'string' && value !== '').join('\n')
         }
         const chars = (previous.chars || 0) + (row.chars || 0)
         if (row.tone === 'reason') {
           previous.chars = chars
-          previous.text = `⋯ ${tr('row.thinking')} · ${chars}`
         } else if (row.tone === 'assistant') {
           // A live delta is a raw fragment (`Hel` + `lo`), so streaming rows
           // concatenate exactly. Two settled messages in one step stay
@@ -984,12 +969,208 @@ const CORE = (() => {
           const delta = previous.streaming === true && row.streaming === true
           previous.text = `${previous.text || ''}${previous.text !== '' && !delta ? '\n' : ''}${row.text || ''}`
         } else {
-          previous.text = `${previous.text || ''}${previous.text ? '\n' : ''}${row.text || ''}`
+          previous.body = `${previous.body || ''}${previous.body ? '\n' : ''}${row.body || ''}`
         }
         previous.streaming = previous.streaming === true || row.streaming === true
         if (previous.at === undefined && row.at !== undefined) previous.at = row.at
       }
-      return merged.length > max ? merged.slice(merged.length - max) : merged
+      const tail = merged.length > max ? merged.slice(merged.length - max) : merged
+      // Stable identity belongs to the shared layer: all three view models
+      // copy it, so an expansion key never depends on the painted window.
+      const ids = rowIds(tail)
+      return tail.map((row, index) => ({ ...row, rowId: row.rowId !== undefined ? row.rowId : ids[index] }))
+    }
+
+    /**
+     * Stable identity for one cell.
+     *
+     * `renderLimit` only chooses how many rows are painted, so an index in the
+     * painted list is not an identity: 80 -> 200 renumbers every row and an
+     * expansion would land on the wrong line. A tool family is named by its
+     * `callId`; everything else by `tone:turn:step` plus the occurrence of that
+     * signature in the full list.
+     * @returns one string per row, in the same order.
+     */
+    function rowIds(rows) {
+      const seen = new Map()
+      const out = []
+      for (const row of rows || []) {
+        const tone = row && typeof row.tone === 'string' ? row.tone : 'row'
+        const call = row && row.callId !== undefined && row.callId !== null ? String(row.callId) : ''
+        const callish = tone === 'tool' || tone === 'edit' || tone === 'output' || tone === 'error'
+        const base = callish && call !== ''
+          ? `call:${call}`
+          : `${tone}:${row && row.turn !== undefined ? row.turn : 'x'}:${row && row.step !== undefined ? row.step : 'x'}`
+        const count = (seen.get(base) || 0) + 1
+        seen.set(base, count)
+        out.push(count === 1 ? base : `${base}#${count - 1}`)
+      }
+      return out
+    }
+
+    /** The localized one-liner of a neutral notice cell. */
+    function noticeLine(row, translate) {
+      const tr = typeof translate === 'function' ? translate : key => key
+      switch (row && row.notice) {
+        case 'interrupted': return `\u00b7 ${tr('row.interrupted')}`
+        case 'retrying': return `\u00b7 ${tr('row.retrying')}`
+        case 'compacted': return `\u00b7 ${tr('row.compacted')}`
+        case 'failHint': return `\u00b7 ${tr('row.failHint')}`
+        case 'turnEnded': return `\u00b7 ${tr('row.turnEnded', { turn: String(row.endTurn ?? ''), reason: row.reason })}`
+        default: return ''
+      }
+    }
+
+    /** The turn status line every non-terminal surface prints. */
+    function turnStatusText(row, translate) {
+      const tr = typeof translate === 'function' ? translate : key => key
+      return `\u00b7 ${tr('row.elapsed')} ${row.seconds}s`
+    }
+
+    /** `run` / `ok` / `fail` — the dot is view state, derived from the cell. */
+    function stateDot(row) {
+      if (row && row.state === 'running') return 'run'
+      if (row && row.state === 'error') return 'fail'
+      return 'ok'
+    }
+
+    /** Head lines + fold marker of one result cell; `more` is the hidden count. */
+    function resultHead(row, shown) {
+      const lines = String(row && row.body !== undefined ? row.body : '').replace(/\r/g, '').split('\n')
+      const total = row && row.lines !== undefined ? row.lines : lines.length
+      const visible = shown === undefined ? (row && row.tone === 'error' ? 5 : 3) : shown
+      const more = Math.max(0, total - visible)
+      return { head: lines.slice(0, visible), more, lines }
+    }
+
+    /**
+     * Native view model: the chat surface needs raw text, a body for its
+     * folds, and the result fields its tool card reads. No glyph, no prefix.
+     */
+    function buildNativeRows(rows, translate) {
+      const tr = typeof translate === 'function' ? translate : key => key
+      return (rows || []).map(row => {
+        const out = { ...row }
+        if (out.notice !== undefined) {
+          out.text = noticeLine(out, tr)
+          return out
+        }
+        if (out.tone === 'status') {
+          out.text = turnStatusText(out, tr)
+          return out
+        }
+        if (out.tone === 'reason') {
+          out.full = out.body
+          out.text = ''
+          return out
+        }
+        if (out.tone === 'output' || out.tone === 'error') {
+          // The <details> body is the whole result; the summary prints its size.
+          out.text = String(out.body === undefined ? '' : out.body)
+          out.full = out.body
+          return out
+        }
+        return out
+      })
+    }
+
+    /**
+     * Cards view model: one card per user/assistant run, one terminal-shaped
+     * meta row for everything else. The meta row owns its own glyph — the
+     * cards renderer never calls the log renderer.
+     */
+    function buildCardRows(rows, translate) {
+      const tr = typeof translate === 'function' ? translate : key => key
+      const mapped = (rows || []).map(row => {
+        const out = { ...row }
+        if (out.notice !== undefined) {
+          out.text = noticeLine(out, tr)
+          return out
+        }
+        if (out.tone === 'status') {
+          out.text = turnStatusText(out, tr)
+          return out
+        }
+        if (out.tone === 'reason') {
+          out.text = `\u22ef ${tr('row.thinking')} \u00b7 ${out.chars || 0}`
+          out.full = out.body
+          return out
+        }
+        if (out.tone === 'tool') {
+          // Cards keep the raw wire name (`bash`), not the log label (`Bash`).
+          const line = `\u23fa ${out.toolName || 'tool'}(${out.toolArgs === undefined ? '' : out.toolArgs})`
+          out.text = line.length > 140 ? `${line.slice(0, 140)}\u2026` : line
+          if (line.length > 140) out.full = line
+          out.dot = stateDot(out)
+          return out
+        }
+        if (out.tone === 'edit') {
+          out.text = `\u270e ${out.file}${out.added > 0 ? `  +${out.added}` : ''}${out.removed > 0 ? ` \u2212${out.removed}` : ''}`
+          out.dot = stateDot(out)
+          return out
+        }
+        if (out.tone === 'output' || out.tone === 'error') {
+          const info = resultHead(out)
+          const took = out.seconds === undefined ? '' : `\n  ${tr('row.toolTook')} ${out.seconds}s`
+          out.text = info.head.join('\n').slice(0, TOOL_OUTPUT_MAX)
+            + (info.more > 0 ? `\n\u2026 +${info.more} lines (${tr('row.more')})` : '')
+            + took
+          if (info.more > 0) out.full = out.body
+          return out
+        }
+        return out
+      })
+      return groupRows(mapped)
+    }
+
+    /**
+     * Log view model: the terminal's own glyphs and fold text live here, not
+     * in the shared cells. The log renderer reads only this shape.
+     */
+    function buildLogRows(rows, translate) {
+      const tr = typeof translate === 'function' ? translate : key => key
+      return (rows || []).map(row => {
+        const out = { ...row }
+        if (out.notice !== undefined) {
+          out.text = noticeLine(out, tr)
+          return out
+        }
+        if (out.tone === 'status') {
+          out.text = ''
+          return out
+        }
+        if (out.tone === 'user') {
+          // The blue prompt glyph is the log model's, never the shared cell's.
+          out.text = `\u276f ${out.text === undefined ? '' : out.text}`
+          return out
+        }
+        if (out.tone === 'reason') {
+          out.text = `\u273b ${tr('row.thinking')}`
+          out.full = out.body
+          return out
+        }
+        if (out.tone === 'tool') {
+          const line = logToolLine(out)
+          out.text = line.length > 140 ? `${line.slice(0, 140)}\u2026` : line
+          out.full = line.length > 140 ? line : undefined
+          out.dot = stateDot(out)
+          return out
+        }
+        if (out.tone === 'edit') {
+          out.text = `\u270e ${out.file}${out.added > 0 ? `  +${out.added}` : ''}${out.removed > 0 ? ` \u2212${out.removed}` : ''}`
+          out.dot = stateDot(out)
+          return out
+        }
+        if (out.tone === 'output' || out.tone === 'error') {
+          const info = resultHead(out)
+          out.raw = out.body
+          out.text = info.head.join('\n').slice(0, TOOL_OUTPUT_MAX)
+            + (info.more > 0 ? `\n\u2026 +${info.more} lines` : '')
+          out.full = info.more > 0 ? out.body : undefined
+          return out
+        }
+        return out
+      })
     }
 
     /**
@@ -1290,7 +1471,7 @@ const CORE = (() => {
         const tone = row.tone === 'user' || row.tone === 'assistant' ? row.tone : 'meta'
         const last = groups.length > 0 ? groups[groups.length - 1] : null
         if (tone !== 'meta' && last !== null && last.tone === tone) last.rows.push(row)
-        else groups.push({ tone, rows: [row] })
+        else groups.push({ tone, key: row.rowId === undefined ? String(groups.length) : row.rowId, rows: [row] })
       }
       return groups
     }
@@ -1381,6 +1562,11 @@ const CORE = (() => {
     writePromptHistory,
     userSearchHits,
     buildRows,
+    rowIds,
+    noticeLine,
+    buildNativeRows,
+    buildCardRows,
+    buildLogRows,
     focusRows,
     ansiSegments,
     stripAnsi,
@@ -2008,7 +2194,9 @@ function formatHelp(commands, groups, t, skills) {
     async function runExport(cmd, arg) {
       const { displayRows, setNotice, t, copyToClipboard } = cmd
       const rest = arg.rest
-      const body = displayRows.map(row => row.text).join('\n')
+      // Export keeps the terminal transcript: marker glyphs are the log view
+      // model's, so it is built here rather than read off the neutral cells.
+      const body = CORE.buildLogRows(displayRows, t).map(row => row.text).join('\n')
       if (body.trim() === '') {
         setNotice(t('cmd.nothingToExport'))
         return
@@ -2047,7 +2235,7 @@ function formatHelp(commands, groups, t, skills) {
         handled = false
       }
       setLocal([])
-      setExpanded({})
+      setExpanded({ native: new Set(), cards: new Set(), log: new Set() })
       setViewCleared(true)
       setNotice(handled ? t('cmd.clearedHost') : t('cmd.cleared'))
     }
@@ -2975,12 +3163,25 @@ function rowKeys(rows) {
  * @param rows - display rows in log order.
  * @param keys - `rowKeys(rows)` for the same list.
  */
+/** Legacy key/row pair helper kept for the registry contract. */
 function expandableKeys(rows, keys) {
   const out = []
   for (let index = 0; index < (rows || []).length; index += 1) {
     const row = rows[index]
     if (!row || keys[index] === undefined) continue
-    if (row.full !== undefined || row.diff !== undefined || row.tone === 'tool') out.push(keys[index])
+    if (row.body !== undefined || row.full !== undefined || row.diff !== undefined
+      || row.tone === 'tool' || row.tone === 'edit') out.push(keys[index])
+  }
+  return out
+}
+
+/** Expandable stable ids, used by Ctrl+O on the live mode's row list. */
+function expandableIds(rows) {
+  const out = []
+  for (const row of rows || []) {
+    if (!row || row.rowId === undefined) continue
+    if (row.body !== undefined || row.full !== undefined || row.diff !== undefined
+      || row.tone === 'tool' || row.tone === 'edit' || row.tone === 'reason') out.push(row.rowId)
   }
   return out
 }
@@ -3225,22 +3426,24 @@ const KEY_SPECS = [
       event.preventDefault()
       if (surface === 'window') event.stopPropagation()
       const rows = surface === 'textarea' ? ctx.allRows : (ctx.rowsRef.current || [])
-      // Keys, not indices: the native renderer keys its <details> by row
-      // identity, so an index-based toggle expanded nothing in native mode.
-      // A tool call folds its output one level down, so both keys are written.
-      const keys = expandableKeys(rows, rowKeys(rows))
-      ctx.setExpanded(value => {
-        const anyOpen = keys.some(key => value[key] === true || value[`${key}:out`] === true)
-        const next = { ...value }
+      // Routes to the live mode: three modes hold three independent sets, and
+      // the keys are stable rowIds, never painted indices. A tool call folds
+      // its output one level down, so both keys are written.
+      const scope = ctx.mode === 'cards' ? 'cards' : ctx.mode === 'log' ? 'log' : 'native'
+      const keys = expandableIds(rows)
+      ctx.setExpanded(previous => {
+        const current = previous && previous[scope] instanceof Set ? previous[scope] : new Set()
+        const anyOpen = keys.some(key => current.has(key) || current.has(`${key}:out`))
+        const next = new Set(current)
         for (const key of keys) {
-          delete next[key]
-          delete next[`${key}:out`]
+          next.delete(key)
+          next.delete(`${key}:out`)
           if (!anyOpen) {
-            next[key] = true
-            next[`${key}:out`] = true
+            next.add(key)
+            next.add(`${key}:out`)
           }
         }
-        return next
+        return { ...previous, [scope]: next }
       })
     },
   },
@@ -3657,6 +3860,7 @@ const REGISTRY = {
   scrollerOf,
   rowKeys,
   expandableKeys,
+  expandableIds,
   writeScrollTop,
   createNodeBinder,
   stripSystemReminders,
@@ -3688,7 +3892,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
     const {
       asText, describeEnd, clip, previewArguments, editSummaryOf, rowsOfEntry,
       isUserAuthored, trimPromptHistory, readPromptHistory, writePromptHistory,
-      buildRows, focusRows, groupRows, shortNumber, ansiSegments, stripAnsi,
+      buildRows, buildNativeRows, buildCardRows, buildLogRows, focusRows, groupRows, shortNumber, ansiSegments, stripAnsi,
       linkify, markdownBlocks, toolLabelOf, toolVariantOf, toolTitleKeyOf, toolArgsOf,
       toolSummaryOf, toolFieldsOf, toolBlocksOf, toolResultSummaryOf,
       logArgsOf, logToolLine, logResultOf, tokenShort,
@@ -3700,7 +3904,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.14'
+    const VERSION = '1.0.15'
 
     // ---------------------------------------------------------------------- css
 
@@ -5119,10 +5323,21 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
     function TranscriptView(props) {
       const {
-        t, mode, displayRows, segments, expanded, setExpanded, groups, setGroups,
-        flowRef, pinned, setNotice, markdownCache, keys, openImage,
+        t, mode, displayRows, nativeRows, cardGroups, logRows, segments, expanded, setExpanded, groups, setGroups,
+        flowRef, pinned, setNotice, markdownCache, openImage,
       } = props
-      const keyAt = index => (keys && keys[index] !== undefined ? keys[index] : String(index))
+      // Expansion state is per mode: the same stable rowId can be folded in log
+      // while it stays open in cards, and Ctrl+O only touches the live mode.
+      const scope = mode === 'cards' ? 'cards' : mode === 'log' ? 'log' : 'native'
+      const opened = rowKey => Boolean(expanded && expanded[scope] instanceof Set && expanded[scope].has(String(rowKey)))
+      const writeOpen = (rowKey, value) => setExpanded(previous => {
+        const current = previous && previous[scope] instanceof Set ? previous[scope] : new Set()
+        if (current.has(String(rowKey)) === value) return previous
+        const next = new Set(current)
+        if (value) next.add(String(rowKey))
+        else next.delete(String(rowKey))
+        return { ...previous, [scope]: next }
+      })
       // A running tool card ticks its own `用时 Ns`: the clock lives here, one
       // second per frame, and only while at least one call is still open.
       const toolRunning = displayRows.some(row => (row.tone === 'tool' || row.tone === 'edit') && row.state === 'running')
@@ -5173,7 +5388,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         function renderNotice(row, rowKey) {
           const text = stripAnsi(String(row.text || ''))
           const lines = text.split('\n')
-          const open = expanded[rowKey] === true
+          const open = opened(rowKey)
           const head = open ? lines : lines.slice(0, 3)
           const more = Math.max(0, lines.length - 3)
           // A single long paragraph wraps past three rows without having four
@@ -5196,7 +5411,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               type: 'button',
               className: 'dsh-cli-notice-more',
               'aria-expanded': open ? 'true' : 'false',
-              onClick: () => setExpanded(value => ({ ...value, [rowKey]: !open })),
+              onClick: () => writeOpen(rowKey, !open),
             }, open ? t('row.less') : (more > 0 ? `${t('row.expand')} \u00b7 \u2026 +${more}` : t('row.expand'))) : null,
           ])
         }
@@ -5315,11 +5530,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return h('details', {
             key: `t${rowKey}`,
             className: 'dsh-cli-row reason dsh-cli-log-think',
-            open: expanded[rowKey] === true,
-            onToggle: event => {
-              const next = event.currentTarget.open
-              setExpanded(value => (value[rowKey] === next ? value : { ...value, [rowKey]: next }))
-            },
+            open: opened(rowKey),
+            onToggle: event => writeOpen(rowKey, event.currentTarget.open),
           }, [
             h('summary', { key: 's' }, [
               h('span', { key: 'm', className: 'dsh-cli-log-thinkmark' }, '\u273B '),
@@ -5344,9 +5556,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }, linkify(h, stripAnsi(String(row.text || '')), OPEN))
         }
 
-        /** The terminal row, one per display row, sharing the row model. */
-        function renderLogLine(row, index, key) {
-          const rowKey = key === undefined ? keyAt(index) : key
+        /** The terminal row, one per row of the log view model. */
+        function renderLogLine(row) {
+          const rowKey = row.rowId
           if (row.injected === true) return renderNotice(row, rowKey)
           if (row.turnStats !== undefined) return renderLogTurn(row, rowKey)
           if (row.tone === 'reason') return renderLogThink(row, rowKey)
@@ -5374,21 +5586,20 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return renderLogDim(row, rowKey)
         }
 
-        function renderLogRow(row, index, key) {
-          const rowKey = key === undefined ? keyAt(index) : key
+        /**
+         * One meta row inside a cards view. Cards own this shape; it never
+         * calls the log renderer and never reads a terminal-only field.
+         */
+        function renderCardMeta(row) {
+          const rowKey = row.rowId
           if (row.injected === true) return renderNotice(row, rowKey)
           if (row.full !== undefined && row.diff === undefined) {
-            // Native <details> so expansion works even if a synthetic click is
-            // swallowed by an embedding surface.
             return h('details', {
-              key: `r${rowKey}`,
+              key: `cr${rowKey}`,
               className: `dsh-cli-details ${row.tone}`,
               'data-turn': row.turn === undefined ? undefined : String(row.turn),
-              open: expanded[rowKey] === true,
-              onToggle: event => {
-                const next = event.currentTarget.open
-                setExpanded(value => (value[rowKey] === next ? value : { ...value, [rowKey]: next }))
-              },
+              open: opened(rowKey),
+              onToggle: event => writeOpen(rowKey, event.currentTarget.open),
             }, [
               h('summary', { key: 's', className: `dsh-cli-row ${row.tone}` }, [
                 row.dot === undefined ? null : h('span', { key: 'dot', className: `dsh-cli-dot dsh-cli-dot-${row.dot}` }),
@@ -5406,26 +5617,19 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                   className: 'dsh-cli-more',
                   title: t('row.openFile'),
                   onClick: event => { event.stopPropagation(); if (OPEN.file) OPEN.file(row.path) },
-                }, '↗'),
+                }, '\u2197'),
               ]),
             ])
           }
           const collapsible = row.full !== undefined || row.diff !== undefined
           return h('div', {
-            key: `r${rowKey}`,
+            key: `cr${rowKey}`,
             className: `dsh-cli-row ${row.tone}${collapsible ? ' dsh-cli-row-collapsible' : ''}`,
             'data-turn': row.turn === undefined ? undefined : String(row.turn),
-            onClick: collapsible ? () => setExpanded(value => ({ ...value, [rowKey]: !value[rowKey] })) : undefined,
+            onClick: collapsible ? () => writeOpen(rowKey, !opened(rowKey)) : undefined,
           }, [
             row.dot === undefined ? null : h('span', { key: 'dot', className: `dsh-cli-dot dsh-cli-dot-${row.dot}` }),
-            row.sha === undefined ? null : h('img', {
-              key: 'img',
-              className: 'dsh-cli-img',
-              loading: 'lazy',
-              src: `/api/dsh-cli/attachment?sha=${row.sha}`,
-              alt: row.sha.slice(0, 8),
-            }),
-            row.diff !== undefined && expanded[rowKey]
+            row.diff !== undefined && opened(rowKey)
               ? h('pre', { key: 'diff', className: 'dsh-cli-pre dsh-cli-diff' }, row.diff.map((line, i) => h('div', {
                 key: i,
                 className: line.startsWith('+') ? 'dsh-cli-add' : line.startsWith('-') ? 'dsh-cli-del' : undefined,
@@ -5434,7 +5638,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 line,
               ])))
               : h('span', { key: 'txt' }, (() => {
-                const value = row.full !== undefined && expanded[rowKey] ? row.full : row.text
+                const value = row.full !== undefined && opened(rowKey) ? row.full : row.text
                 if (typeof value !== 'string' || value === '') return []
                 const segments = ansiSegments(value)
                 if (segments.length === 1 && segments[0].className === undefined) return linkify(h, value, OPEN)
@@ -5446,49 +5650,37 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               key: 'diffToggle',
               type: 'button',
               className: 'dsh-cli-more',
-              onClick: event => { event.stopPropagation(); setExpanded(value => ({ ...value, [rowKey]: !value[rowKey] })) },
-            }, expanded[rowKey] ? t('row.less') : t('row.expand')),
+              onClick: event => { event.stopPropagation(); writeOpen(rowKey, !opened(rowKey)) },
+            }, opened(rowKey) ? t('row.less') : t('row.expand')),
             row.path === undefined ? null : h('button', {
               key: 'open',
               type: 'button',
               className: 'dsh-cli-more',
               title: t('row.openFile'),
               onClick: event => { event.stopPropagation(); if (OPEN.file) OPEN.file(row.path) },
-            }, '↗'),
+            }, '\u2197'),
             row.full !== undefined && row.diff === undefined ? h('button', {
               key: 'more',
               type: 'button',
               className: 'dsh-cli-more',
-              onClick: () => setExpanded(value => ({ ...value, [rowKey]: !value[rowKey] })),
-            }, expanded[rowKey] ? t('row.less') : t('row.expand')) : null,
+              onClick: () => writeOpen(rowKey, !opened(rowKey)),
+            }, opened(rowKey) ? t('row.less') : t('row.expand')) : null,
             row.images === undefined ? null : renderThumbs(row.images),
-            row.tone === 'assistant' || row.tone === 'user' ? h('button', {
-              key: 'copy',
-              type: 'button',
-              className: 'dsh-cli-more',
-              title: t('row.copy'),
-              onClick: event => {
-                event.stopPropagation();
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                  navigator.clipboard.writeText(String(row.text || '').replace(/^❯ /, '')).then(() => setNotice(t('row.copied'))).catch(() => {})
-                }
-              },
-            }, '⧉') : null,
           ])
         }
 
         function renderGroup(segment) {
           // Tool blocks are visible by default (Claude's output is the tool line
           // plus its first three result lines); the toggle folds them away.
-          const open = groups[segment.start] !== false
-          return h('div', { key: `g${segment.start}`, className: 'dsh-cli-group' }, [
+          const open = groups[segment.id] !== false
+          return h('div', { key: `g${segment.id}`, className: 'dsh-cli-group' }, [
             h('button', {
               key: 'toggle',
               type: 'button',
               className: 'dsh-cli-group-toggle',
-              onClick: () => setGroups(value => ({ ...value, [segment.start]: !open })),
+              onClick: () => setGroups(value => ({ ...value, [segment.id]: !open })),
             }, `${open ? '▾' : '▸'} ${segment.items.length} ${open ? t('row.rows') : t('row.rowsFolded')}`),
-            ...(open ? segment.items.map(item => renderLogLine(item.row, item.index, item.key)) : []),
+            ...(open ? segment.items.map(item => renderLogLine(item.row)) : []),
           ])
         }
 
@@ -5541,8 +5733,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
          * `buildRows` attached by connecting `message.source.callId` back to the
          * `tool/call`.
          */
-        function renderNativeToolCard(row, index, outputs, expanded, setExpanded, now) {
-          const rowKey = keyAt(index)
+        function renderNativeToolCard(row, outputs, now) {
+          const rowKey = row.rowId
           const name = String(row.toolName || 'tool')
           const variant = toolVariantOf(name)
           const title = variant === 'generic'
@@ -5593,7 +5785,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             ? String(row.result.text)
             : outputs.map(output => String(output.row.text || '')).join('\n')
           const detailKey = `${rowKey}:out`
-          const open = expanded[detailKey] === true
+          const open = opened(detailKey)
           if (resultText !== '') {
             const result = toolResultSummaryOf(name, { text: resultText, failed, edit: row.edit })
             children.push(h('div', {
@@ -5609,7 +5801,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                   className: 'dsh-cli-tool-view',
                   'aria-expanded': open ? 'true' : 'false',
                   title: t('tool.viewHint'),
-                  onClick: () => setExpanded(value => ({ ...value, [detailKey]: !open })),
+                  onClick: () => writeOpen(detailKey, !open),
                 }, t('tool.view')),
               ]),
               h('div', { key: 'b', className: 'dsh-cli-tool-result-body' },
@@ -5621,10 +5813,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 key: 'full',
                 className: 'dsh-cli-native-tool-result',
                 open,
-                onToggle: event => {
-                  const next = event.currentTarget.open
-                  setExpanded(previous => ({ ...previous, [detailKey]: next }))
-                },
+                onToggle: event => writeOpen(detailKey, event.currentTarget.open),
               }, [
                 h('summary', { key: 's' }, `${t('native.output')} \u00B7 ${CORE.countLines(resultText)} ${t('native.lines')}`),
                 h('pre', { key: 'p', className: 'dsh-cli-native-tool-pre' }, resultText.slice(0, 24000)),
@@ -5646,7 +5835,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
          * Native transcript: the DSH chat surface. It consumes the same `buildRows`
          * model as log/cards — only the presentation differs.
          */
-        function renderNative(rows, expanded, setExpanded, now) {
+        function renderNative(rows, now) {
           const nodes = []
           let index = 0
           let block = 0
@@ -5658,7 +5847,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             // the row itself stays in the model for log/cards.
             if (row.absorbed === true) { index += 1; continue }
             if (row.injected === true) {
-              nodes.push(renderNotice(row, keyAt(index)))
+              nodes.push(renderNotice(row, row.rowId))
               index += 1
               continue
             }
@@ -5695,18 +5884,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               // body instead of a character count.
               const previewLine = String(body).split('\n').map(line => line.trim()).find(line => line !== '') || ''
               const previewText = previewLine.length > 72 ? `${previewLine.slice(0, 72)}…` : previewLine
-              const thinkKey = keyAt(index)
+              const thinkKey = row.rowId
               nodes.push(h('details', {
                 key: nextKey(),
                 className: 'dsh-cli-native-think',
                 'data-turn': turnOf(row),
-                open: expanded[thinkKey] === true,
+                open: opened(thinkKey),
                 // Same contract as the tool detail: read `open` during the
                 // dispatch, because the updater runs after React nulls it.
-                onToggle: event => {
-                  const open = event.currentTarget.open
-                  setExpanded(previous => ({ ...previous, [thinkKey]: open }))
-                },
+                onToggle: event => writeOpen(thinkKey, event.currentTarget.open),
               }, [
                 h('summary', { key: 's' }, [
                   row.streaming === true ? h('span', { key: 'd', className: 'dsh-cli-pulse' }, '● ') : null,
@@ -5724,7 +5910,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 if (rows[cursor].absorbed !== true) outputs.push({ row: rows[cursor], key: cursor })
                 cursor += 1
               }
-              nodes.push(renderNativeToolCard(row, index, outputs, expanded, setExpanded, now))
+              nodes.push(renderNativeToolCard(row, outputs, now))
               index = cursor
               continue
             }
@@ -5732,16 +5918,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               const text = stripAnsi(String(row.text || ''))
               if (row.tone === 'output') {
                 const lines = CORE.countLines(String(row.text || ''))
-                const outKey = keyAt(index)
+                const outKey = row.rowId
                 nodes.push(h('details', {
                   key: nextKey(),
                   className: 'dsh-cli-native-output',
-                  open: expanded[outKey] === true,
+                  open: opened(outKey),
                   // Same contract again: capture `open` before returning.
-                  onToggle: event => {
-                    const open = event.currentTarget.open
-                    setExpanded(previous => ({ ...previous, [outKey]: open }))
-                  },
+                  onToggle: event => writeOpen(outKey, event.currentTarget.open),
                 }, [
                   h('summary', { key: 's' }, [
                     row.streaming === true ? h('span', { key: 'd', className: 'dsh-cli-pulse' }, '● ') : null,
@@ -5803,17 +5986,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             ])
             : MODES[mode].project({
               rows: displayRows,
-              native: () => h('div', { key: 'native', className: 'dsh-cli-native' }, renderNative(displayRows, expanded, setExpanded, now)),
-              cards: () => groupRows(displayRows).map((group, index) => h(
+              native: () => h('div', { key: 'native', className: 'dsh-cli-native' }, renderNative(nativeRows, now)),
+              cards: () => cardGroups.map((group, index) => h(
                 'div',
-                { key: index, className: `dsh-cli-card ${group.tone}`, 'data-turn': (group.rows.find(r => r.turn !== undefined) || {}).turn },
+                { key: group.key === undefined ? index : group.key, className: `dsh-cli-card ${group.tone}`, 'data-turn': (group.rows.find(r => r.turn !== undefined) || {}).turn },
                 group.tone === 'meta'
-                  ? group.rows.map((row, rowIndex) => {
-                    const at = displayRows.indexOf(row)
-                    return renderLogRow(row, at >= 0 ? at : rowIndex, at >= 0 ? keyAt(at) : undefined)
-                  })
+                  ? group.rows.map(row => renderCardMeta(row))
                   : [
-                    ...renderAssistantBlocks(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n').replace(/^❯ /, ''), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }, group.rows.some(row => row.streaming === true)),
+                    ...renderAssistantBlocks(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n'), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }, group.rows.some(row => row.streaming === true)),
                     group.tone === 'user'
                       ? renderThumbs(group.rows.reduce((all, item) => all.concat(item.images || []), []))
                       : null,
@@ -5823,7 +6003,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                       className: 'dsh-cli-more',
                       title: t('row.copy'),
                       onClick: () => {
-                        const text = group.rows.map(row => row.text).join('\n').replace(/^❯ /, '')
+                        const text = group.rows.map(row => row.text).join('\n')
                         if (navigator.clipboard && navigator.clipboard.writeText) {
                           navigator.clipboard.writeText(text).then(() => setNotice(t('row.copied'))).catch(() => {})
                         }
@@ -5831,7 +6011,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                     }, '⧉'),
                   ],
               )),
-              log: () => segments.map(segment => (segment.kind === 'row' ? renderLogLine(segment.row, segment.index, segment.key) : renderGroup(segment))),
+              log: () => segments.map(segment => (segment.kind === 'row' ? renderLogLine(segment.row) : renderGroup(segment))),
             }),
         ),
       )
@@ -6447,7 +6627,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const [atDir, setAtDir] = React.useState(null)
       const [atNote, setAtNote] = React.useState('')
       const [hostCommands, setHostCommands] = React.useState([])
-      const [expanded, setExpanded] = React.useState({})
+      // Three independent expansion sets, one per mode. Keys are stable rowIds.
+      const emptyExpanded = () => ({ native: new Set(), cards: new Set(), log: new Set() })
+      const [expanded, setExpanded] = React.useState(emptyExpanded)
       const [groups, setGroups] = React.useState({})
       const [viewCleared, setViewCleared] = React.useState(false)
       const [vim, setVim] = React.useState(false)
@@ -6816,7 +6998,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           branchEchoRef.current = []
         }
         setModelLabel('')
-        setExpanded({})
+        setExpanded({ native: new Set(), cards: new Set(), log: new Set() })
         setGroups({})
         pendingRef.current = null
         historyWalk.current = -1
@@ -8194,7 +8376,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }, [sessionId, summaryCwd])
         const title = summary ? summary.displayTitle : ''
 
-        const allRows = React.useMemo(() => (local.length === 0 ? rows : rows.concat(local)), [rows, local])
+        const localRows = React.useMemo(() => local.map((row, index) => (
+          row.rowId === undefined ? { ...row, rowId: `local:${index}` } : row
+        )), [local])
+        const allRows = React.useMemo(() => (localRows.length === 0 ? rows : rows.concat(localRows)), [rows, localRows])
         // Focus view hides tools and thinking, but never hides a command's own output.
         const displayRows = React.useMemo(() => (focus ? focusRows(rows).concat(local) : allRows), [focus, rows, local, allRows])
         const [renderLimit, setRenderLimit] = React.useState(80)
@@ -8216,11 +8401,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }
         }, [renderLimit, displayRows.length])
         const renderRows = displayRows.length > renderLimit ? displayRows.slice(displayRows.length - renderLimit) : displayRows
-        // Keys are derived from the whole row list and sliced in parallel with
-        // it: `renderLimit` only decides how many rows are painted, never what
-        // a row is called, so `expanded` survives a 80 -> 200 batch.
-        const allKeys = React.useMemo(() => rowKeys(displayRows), [displayRows])
-        const renderKeys = allKeys.length > renderLimit ? allKeys.slice(allKeys.length - renderLimit) : allKeys
+        // Each mode gets its own row model; the shared cells in `displayRows`
+        // stay free of glyphs, prefixes and fold copy. `rowId` is assigned once
+        // over the whole list, so a 80 -> 200 paint batch never renumbers it.
+        const nativeRows = React.useMemo(() => buildNativeRows(renderRows, t), [renderRows, t])
+        const cardGroups = React.useMemo(() => buildCardRows(renderRows, t), [renderRows, t])
+        const logRows = React.useMemo(() => buildLogRows(renderRows, t), [renderRows, t])
         const lastRow = renderRows.length > 0 ? renderRows[renderRows.length - 1] : null
         const rowSignal = `${renderRows.length}:${lastRow && typeof lastRow.text === 'string' ? lastRow.text.length : 0}`
         const scrollBottom = useScrollToBottom(flowRef, rowSignal, pinned)
@@ -8582,23 +8768,21 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const segments = React.useMemo(() => {
           const out = []
           let openGroup = null
-          for (let index = 0; index < renderRows.length; index += 1) {
-            const row = renderRows[index]
-            const key = renderKeys[index]
+          for (const row of logRows) {
             const inGroup = row.tone === 'tool' || row.tone === 'output' || row.tone === 'edit'
             if (inGroup) {
               if (openGroup === null) {
-                openGroup = { kind: 'group', start: index, items: [] }
+                openGroup = { kind: 'group', id: row.rowId, items: [] }
                 out.push(openGroup)
               }
-              openGroup.items.push({ row, index, key })
+              openGroup.items.push({ row })
             } else {
               openGroup = null
-              out.push({ kind: 'row', row, index, key })
+              out.push({ kind: 'row', row })
             }
           }
           return out
-        }, [renderRows, renderKeys])
+        }, [logRows])
 
         const scopeLabel = t(`scope.${histScope}`)
         /** Same list the overlay body renders; title and cursor read this too. */
@@ -8700,7 +8884,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         // Keyboard context: the table stays pure; the panel supplies live state.
         const keyCtx = {
-          t, overlay, picking, vim, vimNormal, sessionId, paneKey,
+          t, overlay, picking, vim, vimNormal, sessionId, paneKey, mode,
           get draft() { return draft.get() },
           inputRef, faceRef, rowsRef, lastEscapeRef, historyWalk, historyDraft,
           historyFor, stashFor, allRows, expanded, setExpanded, setDraft: draft.set,
@@ -8863,7 +9047,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 t,
                 mode,
                 displayRows: renderRows,
-                keys: renderKeys,
+                nativeRows,
+                cardGroups,
+                logRows,
                 segments,
                 expanded,
                 setExpanded,

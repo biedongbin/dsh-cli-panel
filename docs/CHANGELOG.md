@@ -1,3 +1,41 @@
+## 1.0.15 · 三模式视图层完全拆分：共享只留数据，展开状态按模式隔离（2026-12-11）
+
+按用户要求「把 3 种模式的实现完全区分开」：共享层只产出中性 cell，原生/卡片/日志各自建行、各自渲染、各自持有展开状态。
+
+### 1. 共享层只出数据（`CORE`）
+
+- `rowsOfEntry`（`client.js:637`）不再拼任何字形：user 不带 `❯ `、reason 不带 `✻`/`⋯ 思考`、tool 不带 `⏺ name(args)` 与 140 字符截断、edit 不带 `✎ file +a −r`、result 不带 `… +N lines`，也不再产出 `· 耗时 Ns`、`· 失败提示`。cell 只剩 `tone` + 原始数据：`body`/`raw`/`lines`/`chars`/`toolName`/`toolArgs`/`toolArgsRaw`/`callId`/`state`/`seconds`/`result`/`edit`/`images`/`streaming`/`turn`/`step` 等。
+- `buildRows`（`client.js:808`）保留配对、去重、合并、600 行窗口，删掉 6 处展示分支：耗时字符串、失败提示、reason 计数文案、`dot` 状态点、result 的 `full` 折叠文案、合并时的文本改写。
+- 新增 `rowIds`（`client.js:994`）：工具/编辑/结果用 `call:${callId}`，其余 `tone:turn:step` + 同签名序号；在 `buildRows` 末尾一次性赋 `rowId`。`renderLimit` 只切绘制窗口，不重编号。
+
+### 2. 三种模式各自建行
+
+- `buildNativeRows`（`client.js:1050`）：原生模型，无前缀；notice/status 翻成自己的文案。
+- `buildCardRows`（`client.js:1082`）：卡片模型，按 user/assistant/meta 分组；meta 行自带 `⏺`/`✎`/`⋯ 思考 · N`。
+- `buildLogRows`（`client.js:1130`）：日志模型，`❯ `、`✻ 思考`、`… +N lines`、`dot` 全在这里。
+
+### 3. 三种模式各自渲染，互不调用
+
+- 删除 `renderLogRow`；卡片 meta 行改由独立的 `renderCardMeta`（`client.js:5593`）渲染（`grep -c renderLogRow client.js` = 0）。
+- 日志：`renderLogLine`（`client.js:5560`）/ `renderLogThink`（`client.js:5528`）；原生：`renderNative`（`client.js:5838`）/ `renderNativeToolCard`（`client.js:5736`）。
+
+### 4. 展开状态按模式隔离
+
+- `expanded` 从一张 map 改为 `{ native: Set, cards: Set, log: Set }`（`client.js:6631`），key 是稳定 `rowId`。
+- `Ctrl+O` 按 `ctx.mode` 路由（`client.js:3432`），只改当前模式那一张 Set；清空走 `emptyExpanded()`。
+
+### 5. 行为不变量
+
+- `/focus`、`renderLimit`、滚动恢复、历史过滤仍跑在共享 cell 上；`/export` 显式转成日志模型再导出，输出仍带 `❯`/`⏺`。
+
+### 6. 断言与验收
+
+- `core` 285 → 288（导出面 35 → 40；新增 `rowIds`/`buildNativeRows`/`buildCardRows`/`buildLogRows`/`noticeLine`；Ctrl+O 三模式隔离）。
+- `registry` 463（源码锚点随拆分改名）。
+- `render` 336 不变。
+- `node scripts/verify-render.mjs`（隔离实例 53061，最新脚本）：改后 **23/23**；改前 1.0.14 基线 **22/23**（当时脚本 B3 自身报 `fields is not defined`，另一 agent 随后修好判据）。A1–A10、B1–B4、C1–C3、D1–D3、E1–E3 全绿，E2 读数 `原生:0->38->0 卡片:0->27->0 日志:0->23->0`。
+- 600 行窗口实测（17275 条 entry）：共享 cell 600 / native 600 / cards 600 组（600 行）/ log 600；600 个 rowId 无碰撞；同一行在 `renderLimit` 80 与 200 两窗口下 rowId 不变（同一 `call:…`，绘制下标 6 → 126），展开项不丢。
+
 ## 1.0.14 · 原生模式按工具类型出卡片，错误形状补全，注入消息可展开（2026-12-11）
 
 按 `docs/RENDER-SPEC.md` 的 INFO-05…INFO-16、INFO-14、D-80 做三件事：原生模式不再是「⚙ 工具名 + 原始参数预览」，`tool/result` 按 `source.callId` 回连到调用，失败与注入两条路径补齐交互。

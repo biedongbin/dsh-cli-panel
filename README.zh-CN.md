@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.14" src="https://img.shields.io/badge/release-v1.0.14-blue?style=flat-square">
+  <img alt="release v1.0.14" src="https://img.shields.io/badge/release-v1.0.15-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="1,084 条测试断言" src="https://img.shields.io/badge/tests-1084%20assertions-brightgreen?style=flat-square">
+  <img alt="1,087 条测试断言" src="https://img.shields.io/badge/tests-1087%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel 演示：发提示词、markdown 表格与代码复制、Ctrl+R 历史搜索、/ 命令面板、? 快捷键表、卡片／日志／原生三种模式" width="900">
 </p>
 
-一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.14`。
+一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.15`。
 
 | 卡片模式 | 日志模式 |
 | --- | --- |
@@ -58,7 +58,7 @@
 - **`cards`**——每条消息或工具调用是一张卡片；ANSI 颜色、diff 行号与锚点都保留。
 - **`log`**——经典终端日志：`❯` 提示前缀、ANSI 颜色、连续工具调用折叠成一行。
 
-三种模式都是同一个行模型（`buildRows`）的投影，所以切换不会丢内容：同一条提示词、标题、表格单元、路径、代码 token 在三种模式里都在，用户提示词只出现一次。
+三种模式都是同一份共享数据层（`rowsOfEntry`/`buildRows` 的中性 cell）的投影，所以切换不会丢内容：同一条提示词、标题、表格单元、路径、代码 token 在三种模式里都在，用户提示词只出现一次。
 
 ### 面板与分屏：最多 3×3
 
@@ -127,7 +127,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **刷新页面没有用。** 客户端插件只在应用启动时读一次，所以改完 `client.js` 必须完全退出应用再开才会生效。如果改代码看起来毫无反应，原因就是这个。
 
-**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.14`。
+**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.15`。
 
 ## 用法
 
@@ -242,15 +242,15 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 - **`CORE`**——文件顶层的 IIFE，不碰 React、DOM 或宿主服务：文本／裁剪助手、`buildRows`、`ansiSegments`、markdown 渲染。Node 可以直接 `import('./client.js')` 后读 `globalThis.__DSH_CLI_CORE__`，所以测试跑的就是面板真正执行的同一份函数。
 - **四张注册表**——`MODES`（3）、`COMMAND_SPECS`（24）、`OVERLAY_SPECS`（10）、`KEY_SPECS`（19）。它们不持有任何面板状态；每个 runner 收到的是每次渲染现组装的显式 context。
 - **`useAlive`**——一个生命周期门；异步路径（`openResource`、模型目录、会话创建／分叉、`/commands`、`/catalog`）在 `setState` 前先过这道门，卸载后的窗格写不进状态。
-- **`buildRows`**——三种 transcript 模式共用的唯一行模型。
+- **`rowsOfEntry` / `buildRows`**——共享数据层：只产出中性 cell 与稳定 `rowId`；三种模式再各自 `buildNativeRows` / `buildCardRows` / `buildLogRows` 建行、各自渲染，展开状态每种模式一份 Set。
 - **单文件、无依赖、无构建步骤**——这是 manifest 的契约；React 由宿主注入。模块有两个出口，同一个文件既服务浏览器也服务 Node 测试。
 
 ## 项目数据
 
 | 指标 | 数值 | 出处 |
 | --- | --- | --- |
-| 版本 | 1.0.14 | 本次发布 |
-| 测试断言 | **1,084** —— core 285、registry 463、render 336 | `npm run check`；render 条数见 `test/render.mjs` |
+| 版本 | 1.0.15 | 本次发布 |
+| 测试断言 | **1,087** —— core 288、registry 463、render 336 | `npm run check`；render 条数见 `test/render.mjs` |
 | Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | transcript 模式 | 3 —— native、cards、log | `MODES` |
@@ -259,7 +259,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 | 内置斜杠命令 | 24 | `COMMAND_SPECS` |
 | 浮层 | 10 | `OVERLAY_SPECS` |
 | 键盘绑定 | 19 | `KEY_SPECS` |
-| `client.js` | 10,196 行 | `wc -l` |
+| `client.js` | 10,382 行 | `wc -l` |
 | 翻译键 | 210 | `test/smoke.mjs` |
 
 上表数字随每次发版手工更新，并由 CI 校验；当前 checkout 的实际读数请跑 `npm run check`。
@@ -272,7 +272,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 npm run check
 ```
 
-它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,084 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
+它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,087 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
 
 ## 社区
 

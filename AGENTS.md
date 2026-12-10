@@ -45,10 +45,10 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 
 ## 项目要点（派单时要给 agent 的最小上下文）
 
-- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.14**。
+- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.15**。
 - 装载方式：软链进 `~/.dsh/profiles/desktop/node_modules/dsh-cli-panel`；改完需完全退出应用再开。
 - 代码：`client.js`（面板/transcript/输入/浮层/状态行）、`index.js`（Host：5 条 exact 路由 + `/file` 白名单）、`search.js`（跨会话搜索，每会话最多 3 条 + `sourceKind`，8MB 解压上限）。
-- 架构骨架：顶层纯核心 `CORE` IIFE（无 React，可被 Node 直接 import）+ 四张注册表 `MODES`/`COMMAND_SPECS`/`OVERLAY_SPECS`/`KEY_SPECS` + `useAlive` 生命周期门 + `buildRows` 统一行模型（三种模式共用）。
+- 架构骨架：顶层纯核心 `CORE` IIFE（无 React，可被 Node 直接 import）+ 四张注册表 `MODES`/`COMMAND_SPECS`/`OVERLAY_SPECS`/`KEY_SPECS` + `useAlive` 生命周期门 + 中性 cell 层（`rowsOfEntry`/`buildRows`，只出数据与稳定 `rowId`）+ 三种模式各自的 `build*Rows` 与 `render*`，展开状态三份（`expanded.{native,cards,log}`）。
 - 安全边界：`/api/dsh-cli/file` 只允许 `$HOME`/host cwd/`/tmp` 三处 realpath 下的普通文件，越权 403、超大 413、目录 400，错误只回显 basename。
 - 已知限制（不是 bug，别去"修"）：`!` shell 模式、`/compact`、`Shift+Tab` 权限轮换、`/usage` 金额、文件级 rewind、后台任务面板、窗格拖拽重排——宿主没有对应通道，详见 [README.md](README.md) 的 Compatibility and limits 表。
 
@@ -62,7 +62,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 | `index.js` | Host 半边：命令探测、5 条路由、`/file` 白名单 |
 | `search.js` | Host 跨会话搜索（frame-aware zstd、每文件 8MB 上限） |
 | `locale/{en,zh}.json` | Plugin Manager 显示元数据（263 个翻译键，需与 `client.js` 同步） |
-| `test/` | `smoke` `host-smoke` `core`（285）`registry`（463）`render`（336 断言） |
+| `test/` | `smoke` `host-smoke` `core`（288）`registry`（463）`render`（336 断言） |
 | `scripts/audit.sh` | 起隔离实例（`scripts/audit.sh 52050`），不动用户 profile |
 
 ## Checks
