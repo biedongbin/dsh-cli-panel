@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="release v1.0.5" src="https://img.shields.io/badge/release-v1.0.5-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="856 test assertions" src="https://img.shields.io/badge/tests-856%20assertions-brightgreen?style=flat-square">
+  <img alt="888 test assertions" src="https://img.shields.io/badge/tests-888%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -241,7 +241,7 @@ search.js   host-side cross-session search (8 MB cap per file)
 | Metric | Value | Source |
 | --- | --- | --- |
 | Release | 1.0.5 (internal iteration 6.15.4) | this release |
-| Test assertions | **856** — core 198, registry 459, render 199 | `npm run check`; render count per `test/render.mjs` |
+| Test assertions | **888** — core 197, registry 456, render 235 | `npm run check`; render count per `test/render.mjs` |
 | Claude Code parity, slash commands | **65.7 %** (23 of 35 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Claude Code parity, shortcuts | **84.6 %** (11 of 13 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Transcript modes | 3 — native, cards, log | `MODES` |
@@ -250,7 +250,7 @@ search.js   host-side cross-session search (8 MB cap per file)
 | Built-in slash commands | 24 | `COMMAND_SPECS` |
 | Overlays | 10 | `OVERLAY_SPECS` |
 | Keyboard bindings | 18 | `KEY_SPECS` |
-| `client.js` | 8,339 lines | `wc -l` |
+| `client.js` | 8,354 lines | `wc -l` |
 | Translation keys | 210 | `test/smoke.mjs` |
 
 Counts live in the table above, are updated by hand with each release, and are verified in CI; run `npm run check` for what this checkout actually produces.
@@ -263,7 +263,7 @@ Reproduce the numbers:
 npm run check
 ```
 
-It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 856 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
+It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 888 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
 
 ## Community
 

@@ -44,14 +44,34 @@
 - 输入 1 → 12 行：flow **789 → 789**；textarea 20 → 168（内容 240，内部滚动）；composer 96 → 244（绘制，不占布局；见第 1 条）。
 - 首帧：`scrollTop 131 == scrollHeight − clientHeight 131`。
 - 中段展开：`scrollTop` 变化 **0 px**（内容 +90 px）。
-- `Ctrl+O`：native / cards / log 均 `0 → 1 → 0`。
+- `Ctrl+O`（首发读数，单条 details 的会话）：native / cards / log 均 `0 → 1 → 0`；多 details 的会话会崩，见第 5 节。
 - 列宽 **742.4 px**；状态条 pill 22 px / 12/20 / `rgb(129,133,140)` / r8 / `1px 8px` 与原生一致。
-- `npm run check` → core **198** / registry **459** / render **199**，合计 **856** 条断言；`client.js` **8,339** 行；`node scripts/check-docs.mjs` → `docs numbers: ok (30 checks)`。
+- `npm run check` → core **197** / registry **456** / render **235**，合计 **888** 条断言；`client.js` **8,354** 行；`node scripts/check-docs.mjs` → `docs numbers: ok (30 checks)`。
+
+
+### 5. 阻断修复：`Ctrl+O` 在 ≥2 个 details 时整个面板卸载
+
+独立复测报的崩溃：native（默认）模式下按 `Ctrl+O`，会话里只要有 **2 个以上可展开的 `<details>`**，面板立刻卸载，宿主显示「CLI 面板崩溃」，`TypeError: Cannot read properties of null (reading 'open')`。1 个 details 时正常，2 个就崩。
+
+- 根因三处同型，都在 `<details onToggle>`：`setExpanded(prev => ({ ...prev, [k]: event.currentTarget.open }))`。React 在派发结束后把 `currentTarget` 置为 `null`，而 state updater 是在**渲染期**才执行——此时读 `.open` 就是读 `null`。只有 1 个 details 时不崩，是因为 React 对队列里第一个 updater 做 eager 计算（仍在派发期内），第二个起才批量延后。
+- 改法：先把值取出来，再进 updater。三处（工具结果 `detailKey`、思考块 `thinkKey`、工具输出 `outKey`）统一成 `const open = event.currentTarget.open` + `setExpanded(prev => ({ ...prev, [k]: open }))`；`client.js` 里其余 12 处 `currentTarget` 读取（键盘、粘贴、拖拽、滚动）全部在派发期内同步取值，无同类问题，`grep` 复核。
+- 测试为什么没抓住：本提交 28 条新断言里 23 条是 `SRC.includes(...)` 源码字符串匹配，行为断言只有 5 条；唯一一条 `onToggle` 断言传的是普通对象 `{ currentTarget: { open: true } }`，它永远不为 null，正好盖住这个 bug。
+- 测试侧：`test/render.mjs` 的 fake hook runtime 新增 `deferUpdates`（updater 入队，渲染前 `flush`，复现 React 的真实时机），新增 `reactDispatch(handler, props)`：`currentTarget` 用 getter 暴露，handler 返回后置 `null`——旧的普通对象写法再也无法「通过」。三条 onToggle 各 1 条行为断言（3 个 details 同时展开、状态正确、再一起收起），另加到面板 `Ctrl+O` key handler 的端到端断言与 log 模式断言。
+- 把纯源码断言改成真调用：`Ctrl+O` 改为直接执行 `KEY_SPECS` 里的 expand spec（core）；权限/模型改为点击芯片 → 打开菜单 → 点击预设/模型 → 断言 Host 命令 `/permission read-only`、`selectModel({provider,model})`、菜单关闭、芯片文案、转写行（render）。删掉 3 条只匹配 setter 名字的注册表断言（`setPermissionValue` / `setModelTitle` / `actionApi`）——1.0.4 的 `ReferenceError` 正是在这类断言全绿时上线的。本次新增的纯源码断言里仍未改的有 34 条：`render` 23 条（CSS 取值、类名、布局常量）、`core` 8 条（键命名空间、滚动接线、`scrollerOf` 调用点）、`registry` 3 条（组件形状）；它们没有可调用的行为面，只能继续做字符串匹配，逐条列在下面「已知未做」。另新增 1 条静态守卫「updater 里不得出现 currentTarget」，作为行为断言之外的最后一道闸。
+
+#### 验收读数（隔离实例 52050，1280×900，会话 `session-4afdeeee`，40 个 details）
+
+- native：`details[open]` **0 → 40 → 0**，`.dsh-cli-root` 三次均存在（未卸载），`pageerror` **0**。
+- cards：**0 → 30 → 0**；log：**0 → 25 → 0**；两模式 root 三次均存在，`pageerror` **0**。
+- 单点：思考块 `open 0 → 1 → 0`，工具结果 `0 → 1 → 0`，`pageerror` **0**。工具输出（孤立 output 行）在该实例上无法构造：宿主只服务它自己写过的会话日志，手工写入的 `tool/result`（无对应 `tool/call`）不会进事件窗口；本条只有单测覆盖，真机未验证。
+- 回归：`Ctrl+R` 开合 `.dsh-cli-flow.clientHeight` **843 / 843 / 843**；输入框 1 → 12 行 flow **843 → 843**（textarea 20 → 168 px）；中段展开 details `scrollTop` 变化 **0 px**（59039 / 59039 / 59039）。
 
 ### 已知未做
 
 - `/resume` 会话列表在侧边栏 CLI 主视图仍为空（宿主 `sessions.list` 快照在该 slot 下没有条目）；本版未改，只保证浮层仍在 layer 内、布局不塌。
 - 原生 view 的宿主队列/通知行仍会让 composer 临时增高 24 px/行（有队列或提示时才出现）。
+- 真机未验证：native 的「工具输出」details 单点（孤立的 `tool/result` 行）。该实例上宿主的会话日志只服务它自己写过的会话，手工写入的记录不会进事件窗口（试过：新建 fixture 会话、给 fixture 造 projcache、往已服务的会话尾部追加、删除 cache 触发重建——均不渲染），因此这一条只有 `test/render.mjs` 的行为断言覆盖。
+- 仍为纯源码匹配的 34 条断言：`render` 23 条 CSS/类名/布局常量（如 `--dcli-column`、`--dcli-input-max`、表格 0.5px 边、28px 卡片半径、`dsh-cli-pill svg` 14px 等）、`core` 8 条（`thinkKey/detailKey/outKey` 命名空间、`renderLimit` 并排切片、`followBottom`/`SCROLL_WRITER` 接线）、`registry` 3 条（`ComposerBar`/`StatusRow` 组件形状、history 外层不滚动）。
 
 ## 1.0.4 · ReDoS、滚动与粘贴隔离（2026-12-08）
 

@@ -487,9 +487,27 @@ const slicedKeys = REGISTRY.rowKeys(keyRows).slice(-3)
 equal('slicing keys keeps the tail keys of the full list', slicedKeys.join('|'), keyList.slice(-3).join('|'))
 const expandable = REGISTRY.expandableKeys(keyRows, keyList)
 equal('only folded bodies and tool calls expand', expandable, [keyList[1], keyList[2]])
-check('Ctrl+O writes the stable keys, not indices', SRC.includes('const keys = expandableKeys(rows, rowKeys(rows))') && !SRC.includes('const targets = rows.map((row, index) => (row.full !== undefined || row.diff !== undefined ? index : -1))'))
+check('Ctrl+O writes the stable keys, not indices', (() => {
+  // Call the real key spec instead of grepping its body: the table is exported,
+  // the state updater is observable, and a name change must not look "fixed".
+  const spec = REGISTRY.keys.find(key => key.id === 'expand')
+  if (spec === undefined || typeof spec.run !== 'function') return false
+  let expandedNow = {}
+  const ctx = {
+    allRows: keyRows,
+    rowsRef: { current: keyRows },
+    setExpanded: next => { expandedNow = typeof next === 'function' ? next(expandedNow) : next },
+  }
+  const event = { ctrlKey: true, metaKey: false, code: 'KeyO', key: 'o', preventDefault() {} }
+  spec.run(ctx, event, 'textarea')
+  const written = Object.keys(expandedNow).sort().join('|')
+  const expected = [keyList[1], `${keyList[1]}:out`, keyList[2], `${keyList[2]}:out`].sort().join('|')
+  // Every key must come from the row model, not from a paint index.
+  const fromModel = Object.keys(expandedNow).every(key => keyList.includes(key.replace(/:out$/, '')))
+  spec.run(ctx, event, 'textarea')
+  return written === expected && fromModel && Object.keys(expandedNow).length === 0
+})())
 check('the native details read the same key namespace', SRC.includes('const thinkKey = keyAt(index)') && SRC.includes('const detailKey = `${rowKey}:out`') && SRC.includes('const outKey = keyAt(index)'))
-check('the log details read the same key namespace', SRC.includes('open: expanded[rowKey] === true'))
 check('renderLimit slices keys in parallel with rows', SRC.includes('const renderKeys = allKeys.length > renderLimit ? allKeys.slice(allKeys.length - renderLimit) : allKeys'))
 
 // ------------------------------------------------- single scroll writer (1.0.5)

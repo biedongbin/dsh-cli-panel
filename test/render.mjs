@@ -9,8 +9,18 @@ function expect(name, condition) {
   if (!condition) failures.push(name)
 }
 
-/** Minimal hook runtime: stable state slots by component + hook order, effects after each pass. */
-function makeReact() {
+/**
+ * Minimal hook runtime: stable state slots by component + hook order, effects
+ * after each pass.
+ *
+ * `deferUpdates` is the one place this runtime must not be simpler than React:
+ * React never runs a state updater inside the event handler. It queues the
+ * updater and runs it during the next render, long after
+ * `event.currentTarget` was set back to null. The default (immediate) mode is
+ * kept for the older tests; a test that exercises a DOM handler must build
+ * with `deferUpdates` and flush, or it cannot see that contract at all.
+ */
+function makeReact(options = {}) {
   const store = new Map()
   let comp = 'root'
   let index = 0
@@ -20,9 +30,36 @@ function makeReact() {
   const changeHandlers = []
   const inputKeyHandlers = []
   const elements = []
-  const setState = (k, v) => {
+  const deferUpdates = options.deferUpdates === true
+  const queued = []
+  const apply = (k, v) => {
     const prev = store.get(k)
     store.set(k, typeof v === 'function' ? v(prev) : v)
+  }
+  const setState = (k, v) => {
+    if (deferUpdates) {
+      queued.push([k, v])
+      return
+    }
+    apply(k, v)
+  }
+  /** Run every queued updater, in dispatch order, the way a render pass would. */
+  const flush = () => {
+    let applied = 0
+    try {
+      while (queued.length > 0) {
+        const [k, v] = queued.shift()
+        apply(k, v)
+        applied += 1
+      }
+    } catch (error) {
+      // A render that throws discards its work. Drop the rest of the queue so
+      // the assertion that caught the failure can still report it instead of
+      // hitting the same throw on the next pass.
+      queued.length = 0
+      throw error
+    }
+    return applied
   }
   const React = {
     createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
@@ -94,7 +131,7 @@ function makeReact() {
     for (const { fn } of queued) fn()
     return queued.length
   }
-  return { React, render, runEffects, anchors, keyHandlers, changeHandlers, inputKeyHandlers, elements }
+  return { React, render, runEffects, anchors, keyHandlers, changeHandlers, inputKeyHandlers, elements, flush }
 }
 
 const REMOTE_HITS = [
@@ -180,7 +217,8 @@ const ENTRIES = [
 ]
 
 function build(mode, options = {}) {
-  const { React, render, runEffects, anchors, keyHandlers, changeHandlers, inputKeyHandlers, elements } = makeReact()
+  const react = makeReact(options)
+  const { React, render, runEffects, anchors, keyHandlers, changeHandlers, inputKeyHandlers, elements } = react
   const removedStorage = []
   /** Seed values, plus every write this build makes, so a test can audit them. */
   const storage = { ...(options.storage || {}) }
@@ -251,9 +289,16 @@ function build(mode, options = {}) {
   let running = options.running === true
   const entryListeners = new Set()
   const notify = () => { for (const listener of [...entryListeners]) listener() }
+  /** Everything the panel wrote through the Host, so a test can audit the path. */
+  const hostCommands = []
+  const modelSelects = []
   const face = {
     cancel: async () => { cancels.push(Date.now()); return { ok: true } },
-    command: async () => ({ ok: true, value: { matched: true } }),
+    command: async line => {
+      hostCommands.push(String(line))
+      if (options.commandResult !== undefined) return options.commandResult
+      return { ok: true, value: { matched: true } }
+    },
     prompt: async (parts, promptMode) => {
       const text = (parts || []).filter(part => part && part.type === 'text').map(part => part.text).join(' ')
       const images = (parts || []).filter(part => part && part.type === 'image')
@@ -276,6 +321,11 @@ function build(mode, options = {}) {
           if (key === 'contextPressure') return { pressureTokens: 20480, projectedTokens: 22528, contextWindow: 131072 }
           if (key === 'contextBreakdown') return { systemTokens: 1200, toolsTokens: 3400, messageTokens: 15880 }
           if (key === 'plan') return { active: true, pending: false }
+          // Only opt-in: the default build must keep the permission chip absent
+          // so the older snapshots do not grow a composer chip.
+          if (key === 'permissions') {
+            return options.permission === undefined ? undefined : { currentValue: options.permission }
+          }
           return undefined
         },
       }),
@@ -302,7 +352,20 @@ function build(mode, options = {}) {
         ? { register: () => { throw new Error('shortcut service rejected registration') } }
         : options.shortcuts === 'missing' ? undefined : { register: () => () => {} },
       layout: { selectPanel: () => {} },
-      remote: { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }), create: async () => ({ ok: true, value: { sessionId: options.createSessionId || 's1' } }) } },
+      remote: {
+        session: {
+          modelCatalog: async () => ({ ok: true, value: { groups: Array.isArray(options.models) ? options.models : [] } }),
+          // The real write path `chooseModel` uses. Recording it is the only way
+          // to prove the chip and the overlay reach the Host, not just that a
+          // setter name exists in the source.
+          selectModel: async args => {
+            modelSelects.push({ provider: args.provider, model: args.model, sessionId: args.sessionId })
+            if (options.selectModelFails === true) return { ok: false, error: { code: 'model/unsupported', message: 'no such model' } }
+            return { ok: true, value: {} }
+          },
+          create: async () => ({ ok: true, value: { sessionId: options.createSessionId || 's1' } }),
+        },
+      },
       sidebarRight: {
         openResource: address => calls.push('resource:' + address),
         openTab: (kind, options2) => calls.push('tab:' + kind + ':' + (options2 && options2.params && options2.params.url)),
@@ -360,6 +423,9 @@ function build(mode, options = {}) {
   // A user interaction updates the hook store; re-rendering is how the harness
   // observes it (there is no DOM to diff).
   const rerender = () => {
+    // A queued updater belongs to the render that follows the dispatch, exactly
+    // like React's own pass.
+    react.flush()
     keyHandlers.length = 0
     anchors.length = 0
     changeHandlers.length = 0
@@ -393,6 +459,10 @@ function build(mode, options = {}) {
     getInputKeyHandlers: () => inputKeyHandlers,
     getElements: () => elements,
     getPrompts: () => prompts,
+    /** Run the updaters a deferred build queued during the last dispatch. */
+    flushUpdates: react.flush,
+    hostCommands,
+    modelSelects,
     removedStorage,
     written,
     module: captured,
@@ -414,6 +484,26 @@ function collectLinks(node, out) {
   if (Array.isArray(kids)) kids.forEach(child => collectLinks(child, out))
   else collectLinks(kids, out)
   return out
+}
+
+/**
+ * Dispatch a synthetic event the way React does.
+ *
+ * `currentTarget` is the node only while the handler runs: React sets the
+ * property back to null before it runs a queued state updater. A plain object
+ * literal (`{ currentTarget: { open: true } }`) can never fail, which is
+ * exactly how the Ctrl+O crash shipped — the old test was honest about the
+ * event and wrong about the updater's timing. This helper is honest about
+ * both: the getter serves the node during the call and null after it, so a
+ * handler that reads `currentTarget` from inside its updater throws here just
+ * like it does on the real device. Pair it with `deferUpdates` + `flushUpdates`.
+ */
+function reactDispatch(handler, props, fields) {
+  let node = { ...props }
+  const event = { ...(fields || {}), get currentTarget() { return node } }
+  handler(event)
+  node = null
+  return event
 }
 
 /** Press Escape twice with the panel-local handler; returns the cancel count. */
@@ -1193,7 +1283,7 @@ for (let i = 0; i < 60; i += 1) {
   bigEntries.push({ type: 'event', event: { type: 'tool/result', seq: i * 10 + 3, data: { message: { content: [{ type: 'text', text: `out ${i}` }] } } } })
   bigEntries.push({ type: 'event', event: { type: 'assistant/message', seq: i * 10 + 4, data: { message: { content: [{ type: 'text', text: `answer ${i}` }, { type: 'reasoning', text: `think ${i}` }] } } } })
 }
-const big = build('native', { entries: bigEntries })
+const big = build('native', { deferUpdates: true, entries: bigEntries })
 let bigHtml = big.rerender()
 const detailsChunks = html => html.split('<details').slice(1)
 const chunkWith = (html, marker) => detailsChunks(html).find(chunk => chunk.includes(marker))
@@ -1207,7 +1297,14 @@ const targetNode = big.getElements().slice().reverse().find(node => node.type ==
   && JSON.stringify(node.children).includes(MARK))
 expect('the target details element is reachable', targetNode !== undefined)
 if (targetNode !== undefined && typeof targetNode.props.onToggle === 'function') {
-  targetNode.props.onToggle({ currentTarget: { open: true } })
+  let bigToggleError = null
+  try {
+    reactDispatch(targetNode.props.onToggle, { open: true })
+    big.flushUpdates()
+  } catch (error) {
+    bigToggleError = error
+  }
+  expect('one details toggle survives the deferred updater', bigToggleError === null)
   bigHtml = big.rerender()
   expect('expanding one row opens exactly that row', chunkOpen(chunkWith(bigHtml, MARK)))
   expect('expanding one row leaves the others closed', detailsChunks(bigHtml).filter(chunk => /open="true"/.test(chunk.split('>')[0])).length === 1)
@@ -1219,6 +1316,171 @@ if (targetNode !== undefined && typeof targetNode.props.onToggle === 'function')
   expect('the same row is still the open one after batching', chunkOpen(chunkWith(bigHtml, MARK)))
   expect('batching does not move the open state to another row', detailsChunks(bigHtml).filter(chunk => /open="true"/.test(chunk.split('>')[0])).length === 1)
 }
+
+// --- 1.0.5 fix: the details toggle must never read a nulled currentTarget ---
+// Two expanded <details> unmounted the whole panel in native mode:
+//   setExpanded(prev => ({ ...prev, [key]: event.currentTarget.open }))
+// React runs that updater at render time, after `currentTarget` is null. One
+// row looked fine only because React eagerly evaluates the first queued update;
+// the second one is batched, runs later, and threw
+// `TypeError: Cannot read properties of null (reading 'open')`.
+const toggleEntries = [
+  { type: 'event', event: { type: 'user/message', seq: 1, data: { content: [{ type: 'text', text: '三条展开路径' }] } } },
+  { type: 'event', event: { type: 'assistant/message', seq: 2, data: { message: { content: [{ type: 'reasoning', text: 'THINK-A 先看代码' }, { type: 'text', text: '先跑一条命令。' }] } } } },
+  { type: 'event', event: { type: 'tool/call', seq: 3, data: { name: 'bash', arguments: '{"command":"echo A"}' } } },
+  { type: 'event', event: { type: 'tool/result', seq: 4, data: { message: { content: [{ type: 'text', text: Array.from({ length: 9 }, (_, i) => `TOOL-RESULT-A line ${i + 1}`).join('\n') }] } } } },
+  { type: 'event', event: { type: 'assistant/message', seq: 5, data: { message: { content: [{ type: 'reasoning', text: 'THINK-B 再确认一次' }] } } } },
+  { type: 'event', event: { type: 'tool/result', seq: 6, data: { message: { content: [{ type: 'text', text: 'OUTPUT-B 孤立输出' }] } } } },
+]
+const toggleRun = build('native', { deferUpdates: true, entries: toggleEntries })
+const toggleBase = toggleRun.rerender()
+const chunkOpenTag = chunk => chunk.split('>')[0]
+const openChunks = (html, cls) => html.split('<details').slice(1)
+  .filter(chunk => /open="true"/.test(chunkOpenTag(chunk)))
+  .filter(chunk => cls === undefined || /class="[^"]*"/.test(chunkOpenTag(chunk))
+    && /class="([^"]*)"/.exec(chunkOpenTag(chunk))[1].includes(cls))
+const detailCount = html => html.split('<details').length - 1
+const toggleNodes = toggleRun.getElements()
+  .filter(node => node.type === 'details' && typeof node.props.onToggle === 'function')
+const toggleNodeOf = cls => toggleNodes.find(node => String(node.props.className || '').includes(cls))
+// One node per onToggle site: the tool result, the thinking block, the output.
+const toggleSite = {
+  toolResult: toggleNodeOf('dsh-cli-native-tool-result'),
+  think: toggleNodeOf('dsh-cli-native-think'),
+  output: toggleNodeOf('dsh-cli-native-output'),
+}
+expect('the toggle fixture paints all three details sites', Object.values(toggleSite).every(node => node !== undefined))
+expect('the toggle fixture paints more than one expandable details', detailCount(toggleBase) >= 3)
+expect('the toggle fixture starts closed', openChunks(toggleBase).length === 0)
+const toggleTargets = Object.values(toggleSite).filter(node => node !== undefined)
+let toggleError = null
+try {
+  for (const node of toggleTargets) reactDispatch(node.props.onToggle, { open: true })
+  toggleRun.flushUpdates()
+} catch (error) {
+  toggleError = error
+}
+expect('three details must expand together without a nulled currentTarget', toggleError === null)
+if (toggleError !== null) console.error(`  details toggle threw: ${toggleError.message}`)
+const openedHtml = toggleRun.rerender()
+expect('the tool-result onToggle opens its own row', openChunks(openedHtml, 'dsh-cli-native-tool-result').length === 1)
+expect('the thinking onToggle opens its own row', openChunks(openedHtml, 'dsh-cli-native-think').length === 1)
+expect('the output onToggle opens its own row', openChunks(openedHtml, 'dsh-cli-native-output').length === 1)
+expect('the batched toggle opens exactly the three dispatched details', openChunks(openedHtml).length === 3)
+expect('the details that were not dispatched stay closed', detailCount(openedHtml) - openChunks(openedHtml).length === detailCount(toggleBase) - 3)
+let collapseError = null
+try {
+  for (const node of toggleTargets) reactDispatch(node.props.onToggle, { open: false })
+  toggleRun.flushUpdates()
+} catch (error) {
+  collapseError = error
+}
+expect('collapsing three details together must not throw either', collapseError === null)
+expect('the batched collapse closes all three', openChunks(toggleRun.rerender()).length === 0)
+// End to end through the panel's own Ctrl+O key handler: key spec ->
+// setExpanded -> render. This is the path the crash report describes.
+const pressCtrlO = built => {
+  const node = built.getKeyHandlers()[0]
+  if (node === undefined) return false
+  reactDispatch(node.props.onKeyDown, { value: '', selectionStart: 0, selectionEnd: 0 }, {
+    key: 'o', code: 'KeyO', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false,
+    nativeEvent: {}, preventDefault() {},
+  })
+  built.flushUpdates()
+  return true
+}
+const ctrlORun = build('native', { deferUpdates: true, entries: toggleEntries })
+ctrlORun.rerender()
+let ctrlOError = null
+try { pressCtrlO(ctrlORun) } catch (error) { ctrlOError = error }
+expect('Ctrl+O through the panel key handler must not throw', ctrlOError === null)
+const ctrlOOpened = ctrlORun.rerender()
+expect('Ctrl+O opens two or more details at once', openChunks(ctrlOOpened).length >= 2)
+// Both thinking rows fold (they carry a body); the tool card folds too. The
+// one-line output has nothing to fold and must stay closed.
+expect('Ctrl+O opens every foldable thinking row', openChunks(ctrlOOpened, 'dsh-cli-native-think').length === 2)
+expect('Ctrl+O opens the tool-result row', openChunks(ctrlOOpened, 'dsh-cli-native-tool-result').length === 1)
+expect('Ctrl+O leaves the one-line output closed', openChunks(ctrlOOpened, 'dsh-cli-native-output').length === 0)
+expect('Ctrl+O opens exactly the foldable rows', openChunks(ctrlOOpened).length === 3)
+let ctrlOCloseError = null
+try { pressCtrlO(ctrlORun) } catch (error) { ctrlOCloseError = error }
+expect('a second Ctrl+O closes every details again', ctrlOCloseError === null && openChunks(ctrlORun.rerender()).length === 0)
+// The same contract in log mode, which owns a separate <details> renderer.
+const logToggleRun = build('log', { deferUpdates: true, entries: toggleEntries })
+logToggleRun.rerender()
+const logDetails = logToggleRun.getElements()
+  .filter(node => node.type === 'details' && typeof node.props.onToggle === 'function')
+expect('the log transcript paints its own details', logDetails.length > 0)
+let logToggleError = null
+try {
+  for (const node of logDetails) reactDispatch(node.props.onToggle, { open: true })
+  logToggleRun.flushUpdates()
+} catch (error) {
+  logToggleError = error
+}
+expect('the log details toggle survives a nulled currentTarget', logToggleError === null
+  && openChunks(logToggleRun.rerender()).length === logDetails.length)
+// A source lint backstop: the updater itself must not mention currentTarget.
+expect('no state updater reads currentTarget', !/set[A-Z][A-Za-z]*\(\s*(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>[^\n)]*currentTarget/.test(SRC))
+
+// --- 1.0.5: the permission and model chips write through the Host ----------
+// The registry used to assert that the setter names appeared in
+// `const { ... } = api`. That is green even when the handler throws at runtime
+// — the 1.0.4 ReferenceError shipped with such a check in place. Drive the real
+// chip, the real overlay and the real handler instead.
+const permissionRun = build('cards', { permission: 'workspace-write' })
+const chipOf = (built, cls) => built.getElements().find(node => node.type === 'button'
+  && String(node.props.className || '').includes(cls))
+const permissionBase = permissionRun.rerender()
+expect('the permission chip renders the projected value', permissionBase.includes('dsh-cli-cperm'))
+const permissionChip = chipOf(permissionRun, 'dsh-cli-cperm')
+expect('the permission chip is a button', permissionChip !== undefined)
+expect('the permission chip is labelled with the projected value', permissionChip !== undefined
+  && nodeText(permissionChip).includes('perm.workspaceWrite'))
+if (permissionChip !== undefined) permissionChip.props.onClick()
+const permissionMenu = permissionRun.rerender()
+expect('the permission chip opens the access menu', permissionMenu.includes('class="dsh-cli-matches"'))
+const permissionButton = prefix => permissionRun.getElements().find(node => node.type === 'button'
+  && nodeText(node).includes(prefix) && !String(node.props.className || '').includes('dsh-cli-cchip'))
+const readOnlyButton = permissionButton('perm.readOnly')
+expect('the access menu lists every preset', readOnlyButton !== undefined
+  && permissionButton('perm.workspaceWrite') !== undefined && permissionButton('perm.fullAccess') !== undefined)
+if (readOnlyButton !== undefined) readOnlyButton.props.onClick()
+await tick(20)
+const permissionAfter = permissionRun.rerender()
+expect('choosing a preset sends /permission <value> to the Host',
+  permissionRun.hostCommands.includes('/permission read-only'))
+expect('choosing a preset closes the menu', !permissionAfter.includes('class="dsh-cli-matches"'))
+expect('the chip follows the chosen preset', permissionAfter.includes('dsh-cli-cperm')
+  && nodeText(chipOf(permissionRun, 'dsh-cli-cperm')).includes('perm.readOnly'))
+
+const modelRun = build('cards', {
+  models: [{ id: 'magpie', models: [{ id: 'flash', name: 'Flash' }, { id: 'pro', name: 'Pro' }] }],
+})
+const modelBase = modelRun.rerender()
+expect('the model chip renders the label', modelBase.includes('dsh-cli-cmodel'))
+const modelChip = chipOf(modelRun, 'dsh-cli-cmodel')
+expect('the model chip is a button', modelChip !== undefined)
+if (modelChip !== undefined) modelChip.props.onClick()
+modelRun.rerender()
+await tick(20)
+const modelMenu = modelRun.rerender()
+const modelChoice = modelRun.getElements().find(node => node.type === 'button'
+  && nodeText(node).includes('magpie / Flash'))
+expect('the model menu lists the catalogue', modelChoice !== undefined
+  && modelRun.getElements().some(node => node.type === 'button' && nodeText(node).includes('magpie / Pro')))
+if (modelChoice !== undefined) modelChoice.props.onClick()
+await tick(20)
+const modelAfter = modelRun.rerender()
+expect('choosing a model calls selectModel with provider and model',
+  modelRun.modelSelects.length === 1
+  && modelRun.modelSelects[0].provider === 'magpie' && modelRun.modelSelects[0].model === 'flash')
+expect('the model chip follows the chosen model', modelAfter.includes('dsh-cli-cmodel')
+  && nodeText(chipOf(modelRun, 'dsh-cli-cmodel')).includes('Flash'))
+// `setModelTitle` is written *after* the label, so the chip alone cannot tell a
+// missing setter from a good one. The transcript line is written after it, so a
+// ReferenceError in the handler leaves this line out (the 1.0.4 regression).
+expect('choosing a model writes the transcript line', modelAfter.includes('model → magpie/flash'))
 
 // --- 1.0.5: layout contract ------------------------------------------------
 expect('the root is a two-row grid', /\.dsh-cli-root \{[^}]*display: grid/.test(SRC) && SRC.includes('grid-template-rows: auto minmax(0, 1fr)'))

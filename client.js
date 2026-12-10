@@ -4142,7 +4142,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               key: 'b',
               className: 'dsh-cli-native-tool-result',
               open: expanded[detailKey] === true,
-              onToggle: event => setExpanded(previous => ({ ...previous, [detailKey]: event.currentTarget.open })),
+              // `event.currentTarget` is null once React starts the deferred
+              // render that runs this updater: read the value while the event
+              // is still being dispatched, never inside the updater.
+              onToggle: event => {
+                const open = event.currentTarget.open
+                setExpanded(previous => ({ ...previous, [detailKey]: open }))
+              },
             }, [
               h('summary', { key: 's' }, `${label}${seconds === undefined ? '' : ` \u00B7 ${seconds}s`}`),
               ...body,
@@ -4201,7 +4207,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 className: 'dsh-cli-native-think',
                 'data-turn': turnOf(row),
                 open: expanded[thinkKey] === true,
-                onToggle: event => setExpanded(previous => ({ ...previous, [thinkKey]: event.currentTarget.open })),
+                // Same contract as the tool detail: read `open` during the
+                // dispatch, because the updater runs after React nulls it.
+                onToggle: event => {
+                  const open = event.currentTarget.open
+                  setExpanded(previous => ({ ...previous, [thinkKey]: open }))
+                },
               }, [
                 h('summary', { key: 's' }, [
                   row.streaming === true ? h('span', { key: 'd', className: 'dsh-cli-pulse' }, '● ') : null,
@@ -4232,7 +4243,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                   key: nextKey(),
                   className: 'dsh-cli-native-output',
                   open: expanded[outKey] === true,
-                  onToggle: event => setExpanded(previous => ({ ...previous, [outKey]: event.currentTarget.open })),
+                  // Same contract again: capture `open` before returning.
+                  onToggle: event => {
+                    const open = event.currentTarget.open
+                    setExpanded(previous => ({ ...previous, [outKey]: open }))
+                  },
                 }, [
                   h('summary', { key: 's' }, [
                     row.streaming === true ? h('span', { key: 'd', className: 'dsh-cli-pulse' }, '● ') : null,

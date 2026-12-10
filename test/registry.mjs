@@ -260,9 +260,9 @@ check('input bar is a component', SRC.includes('function InputBar('))
 // `choosePermission` wrote its optimistic value through a setter that was
 // never destructured from the panel API: the Host command succeeded, then the
 // handler threw `setPermissionValue is not defined` and the menu stayed open.
-check('the permission write path has its setter in scope', /const \{[^}]*setPermissionValue[^}]*\} = api/.test(SRC))
-check('the model write path has its title setter in scope', /const \{[^}]*setModelTitle[^}]*\} = api/.test(SRC))
-check('the panel hands the permission setter to the actions hook', /const actionApi = \{[\s\S]{0,1600}?setPermissionValue/.test(SRC))
+// A regex for the destructuring cannot see that. The behaviour lives in
+// test/render.mjs now: it clicks the chip, the preset and the model, then checks
+// the Host call, the closed menu, the chip label and the transcript line.
 check('the composer is three components, not two status lines', SRC.includes('function ComposerBar(') && SRC.includes('function StatusRow(') && !SRC.includes('function HudBar(') && !SRC.includes('function ActivityLine('))
 check('pane bar is a component', SRC.includes('function PaneBar(') && SRC.includes('function PaneTabs('))
 
