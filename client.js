@@ -453,7 +453,10 @@ const CORE = (() => {
       const merged = []
       for (const row of rows) {
         const previous = merged[merged.length - 1]
-        const foldable = row.tone === 'reason' || row.tone === 'output'
+        // Assistant text streams in token-sized deltas. Folding the same
+        // turn + step into one row keeps the markdown parser on the growing
+        // paragraph; one row per delta used to become one paragraph per token.
+        const foldable = row.tone === 'reason' || row.tone === 'output' || row.tone === 'assistant'
         const sameGroup = previous !== undefined && foldable && previous.tone === row.tone
           && previous.turn === row.turn
           && (previous.step === row.step || (previous.step === undefined && row.step === undefined))
@@ -466,11 +469,19 @@ const CORE = (() => {
           continue
         }
         if (previous.transient !== true && row.transient === true) continue
-        previous.full = [previous.full, row.full].filter(value => typeof value === 'string' && value !== '').join('\n')
+        if (row.tone !== 'assistant' || previous.full !== undefined || row.full !== undefined) {
+          previous.full = [previous.full, row.full].filter(value => typeof value === 'string' && value !== '').join('\n')
+        }
         const chars = (previous.chars || 0) + (row.chars || 0)
         if (row.tone === 'reason') {
           previous.chars = chars
           previous.text = `⋯ ${tr('row.thinking')} · ${chars}`
+        } else if (row.tone === 'assistant') {
+          // A live delta is a raw fragment (`Hel` + `lo`), so streaming rows
+          // concatenate exactly. Two settled messages in one step stay
+          // separate paragraphs.
+          const delta = previous.streaming === true && row.streaming === true
+          previous.text = `${previous.text || ''}${previous.text !== '' && !delta ? '\n' : ''}${row.text || ''}`
         } else {
           previous.text = `${previous.text || ''}${previous.text ? '\n' : ''}${row.text || ''}`
         }
@@ -2139,7 +2150,36 @@ function commandPaletteLength(view) {
 // Every key that the panel handles is one row here. The textarea dispatcher,
 // the single window listener and shortcuts.register all read this table.
 
+/** The keys an open overlay owns before the composer's own handlers see them. */
+const OVERLAY_NAV_KEYS = ['ArrowUp', 'ArrowDown', 'Enter', 'Escape', 'Tab']
+
+/**
+ * Give the open overlay first refusal on the navigation keys.
+ *
+ * Ctrl+R leaves the composer text area mounted, so the arrows used to reach
+ * `historyWalk` (the input's own history recall) before the list could move.
+ * Any overlay that maps the key consumes it here; a key it does not map falls
+ * through to the specs below, which keeps the composer's bindings intact.
+ * The event is marked on the native object because the window listener runs in
+ * the capture phase and the textarea handler runs after it: one key, one move.
+ */
+function dispatchOverlayKeysFirst(context, event) {
+  if (!context || context.overlay === null || context.overlay === undefined) return false
+  if (typeof context.dispatchOverlayKey !== 'function') return false
+  if (!event || !OVERLAY_NAV_KEYS.includes(event.key)) return false
+  const target = event.target
+  // The overlay's own inputs already dispatch through the overlay table.
+  if (target && typeof target.closest === 'function' && target.closest('.dsh-cli-overlay') !== null) return false
+  const native = event.nativeEvent || event
+  if (native.__dshCliOverlayKey === true) return true
+  native.__dshCliOverlayKey = true
+  if (context.dispatchOverlayKey(context.overlay, event)) return true
+  delete native.__dshCliOverlayKey
+  return false
+}
+
 function dispatchKeys(specs, context, event, surface) {
+  if (dispatchOverlayKeysFirst(context, event)) return true
   for (const spec of specs) {
     if (!spec.surface.includes(surface)) continue
     if (surface === 'textarea' && spec.beforeComposition !== true
@@ -3007,7 +3047,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.9'
+    const VERSION = '1.0.10'
 
     // ---------------------------------------------------------------------- css
 
@@ -3195,7 +3235,8 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 .dsh-cli-scroll-bottom:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l2); }
 .dsh-cli-row { margin: 0 0 var(--dsh-cli-row-gap, 0px); }
 .dsh-cli-row.user { color: var(--dsw-alias-brand-primary); margin-top: 8px; }
-.dsh-cli-row.assistant { color: var(--dsw-alias-label-primary); margin-top: 0; }
+.dsh-cli-row.assistant { color: var(--dsw-alias-label-primary); margin-top: 0;
+  display: block; align-self: stretch; width: 100%; max-width: 100%; box-sizing: border-box; }
 .dsh-cli-row.tool { color: var(--dsw-alias-state-warn-primary); margin-top: 2px; }
 .dsh-cli-todo { font-size: 12.5px; padding: 1px 0; }
 .ansi-red { color: #e5534b; }
@@ -3334,7 +3375,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
   padding: var(--dcli-card-pad); margin: 6px 0; font-family: inherit; font-size: 13px;
   line-height: var(--dcli-lh); }
 .dsh-cli-card.user { background: var(--dsw-alias-bg-layer-1); border-color: var(--dsw-alias-border-l2); }
-.dsh-cli-card.assistant { background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-card.assistant { background: var(--dsw-alias-bg-layer-1); display: block;
+  align-self: stretch; width: 100%; max-width: 100%; box-sizing: border-box; }
 .dsh-cli-card.meta { border: 0; padding: 0; margin: 2px 0; }
 .dsh-cli-p { margin: 0 0 4px; }
 .dsh-cli-h { margin: 8px 0 3px; font-weight: 600; }
@@ -3409,8 +3451,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-native-bubble { max-width: min(100%, 82%); padding: 10px 16px;
   border: 0; border-radius: 20px; background: var(--dcli-bubble);
   white-space: pre-wrap; font-size: 14px; line-height: 22px; word-break: break-word; }
-.dsh-cli-native-answer { margin: 16px 0 0; }
+/* Assistant content is a full-width block. It is never fit-content or
+   inline-block: a shrinking box wraps a short streaming delta at its minimum
+   content width (2-4 characters per line). */
+.dsh-cli-native-answer { display: block; margin: 16px 0 0; align-self: stretch;
+  width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.dsh-cli-native-answer > * { max-width: 100%; }
 .dsh-cli-native-answer > :first-child { margin-top: 0; }
+/* Streaming fallback: a half-parsed markdown source renders as one plain
+   pre-wrap block instead of several fragments. */
+.dsh-cli-native-stream { display: block; width: 100%; max-width: 100%; white-space: pre-wrap;
+  word-break: break-word; }
 .dsh-cli-native .dsh-cli-p { margin: 16px 0 0; white-space: pre-wrap; }
 .dsh-cli-native .dsh-cli-h { margin: 32px 0 16px; font-weight: 700; line-height: 1.4; }
 .dsh-cli-native .dsh-cli-h1 { font-size: 21px; line-height: 30px; }
@@ -4098,6 +4149,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         if (markdownCache === undefined || markdownCache === null) return markdownBlocks(h, text, prefix, options)
         return markdownCache.render(key, () => markdownBlocks(h, text, prefix, options))
       }
+      /** A streaming body whose fences are still open is one plain block, never
+       *  a pile of fragments; a parser throw degrades the same way. */
+      const renderAssistantBlocks = (key, text, prefix, options, streaming) => {
+        const fences = (String(text).match(/^\s*```/gm) || []).length
+        if (streaming === true && fences % 2 !== 0) return [h('div', { key, className: 'dsh-cli-native-stream' }, text)]
+        try {
+          return renderMarkdown(key, text, prefix, options)
+        } catch {
+          return [h('div', { key, className: 'dsh-cli-native-stream' }, text)]
+        }
+      }
         function renderLogRow(row, index, key) {
           const rowKey = key === undefined ? keyAt(index) : key
           if (row.full !== undefined && row.diff === undefined) {
@@ -4327,12 +4389,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 index += 1
               }
               const text = group.map(item => item.text).join('\n')
-              // `markdownBlocks` is the one parser all modes share.
+              const streaming = group.some(item => item.streaming === true)
+              // `markdownBlocks` is the one parser all modes share; a half
+              // written body falls back to one plain block.
               nodes.push(h('div', {
                 key: nextKey(),
                 className: 'dsh-cli-native-answer',
                 'data-turn': turnOf(group[0]),
-              }, renderMarkdown(`native:${index}:${text}`, text, `nm${index}-`, { native: true, copyLabel: t('row.copy'), links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } })))
+              }, renderAssistantBlocks(`native:${index}:${text}`, text, `nm${index}-`, { native: true, copyLabel: t('row.copy'), links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }, streaming)))
               continue
             }
             if (row.tone === 'reason') {
@@ -4459,7 +4523,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                     return renderLogRow(row, at >= 0 ? at : rowIndex, at >= 0 ? keyAt(at) : undefined)
                   })
                   : [
-                    ...renderMarkdown(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n').replace(/^❯ /, ''), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }),
+                    ...renderAssistantBlocks(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n').replace(/^❯ /, ''), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }, group.rows.some(row => row.streaming === true)),
                     h('button', {
                       key: 'copy',
                       type: 'button',

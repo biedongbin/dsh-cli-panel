@@ -203,7 +203,40 @@ const transientRows = CORE.buildRows([
   { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: 'unsettled' } } },
   { type: 'event', event: { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'different' }] } } } },
 ], 600, translate)
-equal('buildRows keeps an unsettled transient frame', transientRows.map(row => row.text), ['unsettled', 'different'])
+equal('a settled message replaces its transient frame, not appends to it', transientRows.map(row => row.text), ['different'])
+
+// One answer streams in token-sized deltas. Every delta used to be its own
+// row, so the markdown parser saw one paragraph per token.
+const streamEntries = [
+  { type: 'event', event: { type: 'turn/start', data: { turn: 4 } } },
+  { type: 'event', event: { type: 'step/start', data: { turn: 4, step: 1 } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: 'Hel' } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: 'lo ' } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: 'world' } } },
+]
+const streamRows = CORE.buildRows(streamEntries, 600, translate)
+const streamed = streamRows.filter(row => row.tone === 'assistant')
+equal('one turn+step of live deltas is exactly one assistant row', streamed.length, 1)
+equal('live deltas concatenate without a separator', streamed[0] && streamed[0].text, 'Hello world')
+check('the merged row stays streaming', streamed[0] && streamed[0].streaming === true)
+equal('the merged row keeps turn+step', [streamed[0] && streamed[0].turn, streamed[0] && streamed[0].step], [4, 1])
+check('the merged row has no full body', streamed[0] && streamed[0].full === undefined)
+const twoSteps = CORE.buildRows([
+  { type: 'event', event: { type: 'turn/start', data: { turn: 5 } } },
+  { type: 'event', event: { type: 'step/start', data: { turn: 5, step: 1 } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: 'first' } } },
+  { type: 'event', event: { type: 'step/start', data: { turn: 5, step: 2 } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: 'second' } } },
+], 600, translate)
+const perStep = twoSteps.filter(row => row.tone === 'assistant')
+equal('a new step starts a new assistant row', perStep.map(row => row.text), ['first', 'second'])
+const twoTurns = CORE.buildRows([
+  { type: 'event', event: { type: 'turn/start', data: { turn: 6 } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: 'one' } } },
+  { type: 'event', event: { type: 'turn/start', data: { turn: 7 } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: 'two' } } },
+], 600, translate)
+equal('a new turn starts a new assistant row', twoTurns.filter(row => row.tone === 'assistant').map(row => row.text), ['one', 'two'])
 
 const manyEntries = Array.from({ length: 700 }, (_, index) => ({
   type: 'event',

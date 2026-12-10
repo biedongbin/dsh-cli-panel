@@ -1510,6 +1510,74 @@ expect('the running line is part of the status row', SRC.includes('dsh-cli-stat-
 expect('the session picker keeps its own column layout', SRC.includes("className: 'dsh-cli-root dsh-cli-picker'") && SRC.includes('.dsh-cli-picker { display: flex; flex-direction: column; }'))
 expect('the view host lets CSS own the height', SRC.includes('.dsh-cli-view-host { display: flex; flex-direction: column; flex: 1 1 0;') && SRC.includes("style: height === null ? undefined : { maxHeight: `${height}px` }"))
 
+// --- 1.0.10: one streaming block at full width ----------------------------
+const STREAM_ENTRIES = [
+  { type: 'event', event: { type: 'turn/start', data: { turn: 1 } } },
+  { type: 'event', event: { type: 'step/start', data: { turn: 1, step: 1 } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: '流式' } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: '回答' } } },
+  { type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: '只有一个块' } } },
+]
+const streamNativeHtml = build('native', { entries: STREAM_ENTRIES }).getHtml()
+expect('streaming deltas must render one native answer block', (streamNativeHtml.match(/class="dsh-cli-native-answer"/g) || []).length === 1)
+expect('streaming deltas must render one markdown paragraph', (streamNativeHtml.match(/class="dsh-cli-p"/g) || []).length === 1)
+expect('streaming deltas must concatenate exactly', streamNativeHtml.includes('流式回答只有一个块'))
+const streamCardsHtml = build('cards', { entries: STREAM_ENTRIES }).getHtml()
+expect('streaming deltas must render one assistant card', (streamCardsHtml.match(/class="dsh-cli-card assistant"/g) || []).length === 1)
+const streamLogHtml = build('log', { entries: STREAM_ENTRIES }).getHtml()
+expect('streaming deltas must render one assistant log row', (streamLogHtml.match(/class="dsh-cli-row assistant"/g) || []).length === 1)
+expect('the assistant answer forces full width, never fit-content', SRC.includes('.dsh-cli-native-answer { display: block; margin: 16px 0 0; align-self: stretch;')
+  && SRC.includes('width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }')
+  && !/\.dsh-cli-native-answer \{[^}]*fit-content/.test(SRC)
+  && !/\.dsh-cli-native-answer \{[^}]*inline-block/.test(SRC))
+const halfFenceHtml = build('native', {
+  entries: [{ type: 'transient', event: { type: 'assistant/live-chunk', data: { chunk: '前半段\n```js\nconst a = 1' } } }],
+}).getHtml()
+expect('a half-written fence streams as one plain block', halfFenceHtml.includes('class="dsh-cli-native-stream"')
+  && !halfFenceHtml.includes('class="dsh-cli-native-code"'))
+
+// --- 1.0.10: the open overlay owns the arrows ------------------------------
+const OVERLAY_HITS = [
+  { sessionId: 's-one', cwd: '/tmp/a', text: '第一条历史', at: Date.now() - 1000 },
+  { sessionId: 's-two', cwd: '/tmp/b', text: '第二条历史', at: Date.now() - 2000 },
+  { sessionId: 's-three', cwd: '/tmp/c', text: '第三条历史', at: Date.now() - 3000 },
+]
+const overlayOwns = build('native', { remoteHits: OVERLAY_HITS })
+openHistory(overlayOwns)
+await new Promise(resolve => setTimeout(resolve, 300))
+overlayOwns.rerender()
+const previewOf = () => {
+  const node = overlayOwns.getElements().find(item => String(item.props.className || '') === 'dsh-cli-hist-preview')
+  return nodeText(node).trim()
+}
+const activeOverlayRow = () => {
+  const node = overlayOwns.getElements().find(item => String(item.props.className || '').includes('dsh-cli-match-active'))
+  return nodeText(node).trim()
+}
+const textareaValue = () => String((textareaOf(overlayOwns) || { props: {} }).props.value || '')
+expect('Ctrl+R renders the history preview', previewOf() === '第一条历史')
+expect('Ctrl+R leaves the composer empty', textareaValue() === '')
+const textareaKeyDown = overlayOwns.getKeyHandlers()[0].props.onKeyDown
+const overlayKey = key => {
+  textareaKeyDown({
+    key, nativeEvent: {}, target: textareaOf(overlayOwns), preventDefault() {},
+    currentTarget: textareaOf(overlayOwns),
+  })
+  overlayOwns.rerender()
+}
+const firstPreview = previewOf()
+overlayKey('ArrowDown')
+expect('ArrowDown on the composer goes to the overlay, not historyWalk', textareaValue() === '')
+expect('ArrowDown moves the overlay selection', previewOf() !== firstPreview)
+expect('the preview follows the highlighted row', activeOverlayRow().includes(previewOf()))
+const afterDown = previewOf()
+overlayKey('ArrowUp')
+expect('ArrowUp on the composer still routes through the overlay', textareaValue() === '')
+expect('ArrowUp moves the overlay selection again', previewOf() !== afterDown)
+expect('ArrowUp never writes the recalled prompt into the composer', textareaValue() === '')
+overlayKey('Escape')
+expect('Escape closes the history overlay', !overlayOwns.getHtml().includes('class="dsh-cli-hist"'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

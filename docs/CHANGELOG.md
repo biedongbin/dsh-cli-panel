@@ -1,3 +1,56 @@
+## 1.0.10 · 流式正文合成一块铺满宽度；浮层先消费方向键（2026-12-10）
+
+### 现象 A：流式输出时正文被拆成几十个窄块，`turn/end` 后才正常
+
+真机截图里 AI 回复过程中每行只有 2–4 个字、块与块之间空隙很大。隔离实例（52050，1440×900，native 模式）采样证实了两件事：
+
+1. **每个 assistant 文本增量各自成为一行**：`rowsOfEntry` 对 `assistant/live-chunk` 返回 `[{ tone: 'assistant', text, streaming: true }]`（`client.js:274`），而 `buildRows` 只把 `reason`/`output` 折进同一行（1.0.9 前的 `foldable = row.tone === 'reason' || row.tone === 'output'`），assistant 增量因此逐条保留，`renderNative` 又用 `join('\n')` 把每个增量当成独立段落交给 markdown 解析 → 一块正文变成几十个 `<div class="dsh-cli-p">`，每个 16 px 上边距。
+2. **正文容器没有强制满宽**：`.dsh-cli-native-answer { margin: 16px 0 0; }` 没有 `width`/`max-width` 约束，收缩容器下短增量按最小内容宽换行，就是截图里的 2–4 字/行。
+
+修法：
+
+- `buildRows`：`foldable` 增加 `assistant`（`client.js:459`）。同一 `turn + step` 的连续 assistant 行合并为一行；两条都是 `streaming` 时**直接拼接**（`Hel` + `lo`）而不是插换行（`client.js:479`）；settled 消息仍然替换 transient 分片。
+- `.dsh-cli-native-answer` 改为 `display: block; align-self: stretch; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box`（`client.js:3457`），子块 `max-width: 100%`；log 模式的 `.dsh-cli-row.assistant` 与 cards 模式的 `.dsh-cli-card.assistant` 同样强制满宽。禁止 `fit-content` / `inline-block`。
+- 流式期间半截 markdown 退化：`renderAssistantBlocks` 在 fence 数为奇数或解析抛错时渲染**一个** `.dsh-cli-native-stream` 纯文本块（`white-space: pre-wrap`），native/cards 两种模式共用。
+
+### 真机读数（隔离实例 52050，native，200 ms 采样）
+
+| 读数 | 1.0.9（改前） | 1.0.10（改后） |
+| --- | --- | --- |
+| assistant 容器数 | 1 | 1 |
+| 容器内 markdown 块数（流式中） | **25**（每个 token 一段） | **12**（h1/p/h2/p/列表/代码，全程不变） |
+| 容器宽度 `getBoundingClientRect().width` | **1098** | **1098**（column 1138 − 2×20 padding） |
+| 容器高度 / 行数（24 px 行高） | **7,681 px / ≈320 行** | **839 px / 35 行** |
+| 正文 innerText 形状 | `#\n HTTP\n\n缓存\n的工作…`（逐 token 换行） | `浏览器渲染流程简介\n\n当我们在地址栏…`（正常段落） |
+
+改前采样文本与改后不是同一条提示词（改前为 500 字 HTTP 缓存短文，6.3 s 时刻；改后为 400 字渲染流程短文，5.3 s 时刻），块数量级差异来自逐 token 分段，不是文本长度。
+
+### 现象 B：`Ctrl+R` 打开、搜索框为空时方向键被输入框历史抢走
+
+`historyWalk`（`client.js:2685`）键位属于 textarea，`when` 里虽然有 `ctx.overlay !== null` 的守卫，但键位分发没有"浮层优先"的层级：焦点在 composer 时，浮层打开也不会收到 `↑/↓/Enter/Esc/Tab`。修法：在 `dispatchKeys` 最前面加 `dispatchOverlayKeysFirst`（`client.js:2154-2186`）——浮层打开时先把这五个键交给浮层表，浮层返回 false 才落回 `KEY_SPECS`；浮层自己的输入框（`.dsh-cli-overlay` 内）不重复消费；同一原生事件用 `__dshCliOverlayKey` 标记，capture 阶段的 window listener 与 textarea handler 只移动一次。
+
+### 真机读数（隔离实例 52050，1440×900）
+
+搜索框聚焦时，1.0.9 的方向键本来就能移动高亮（`historyWalk` 的 overlay 守卫生效）；下面这组是 1.0.10 在 **composer 聚焦、浮层保持打开** 下的读数（这是改前无人消费的路径）：
+
+| 按键 | 选中行索引 | 预览文本 | 输入框 |
+| --- | --- | --- | --- |
+| 打开 | 0 | 请用中文写一篇约 500 字的短文… | `draft keep` |
+| ↓ | 1 | 请用 markdown 输出一个 3 列的表… | `draft keep` |
+| ↓ | 2 | 本地历史过滤验证 2026-12-10 20:08 | `draft keep` |
+| ↓ | 3 | 用 bash 依次执行 echo gamma… | `draft keep` |
+| ↑ | 2 | 本地历史过滤验证 2026-12-10 20:08 | `draft keep` |
+| Esc | — | 浮层关闭 | `draft keep` |
+
+搜索框聚焦、输入框留空时：↓×3 索引 0→1→2→3、↑ 回到 2，预览等于当前选中行，输入框内容不变。
+
+### 断言
+
+- `test/core.mjs`：新增「one turn+step of live deltas is exactly one assistant row」（3 个增量 → 1 行、文本 `Hello world`、保留 streaming/turn/step、无 full 体）、「a new step starts a new assistant row」、「a new turn starts a new assistant row」；原「keeps an unsettled transient frame」改为「a settled message replaces its transient frame」。core **234 → 241**。
+- `test/render.mjs`：新增 native/cards/log 三模式「流式增量只渲染一个块」、markdown 段落数为 1、`fit-content`/`inline-block` 静态守卫、半截 fence 退化纯文本，以及「ArrowDown/ArrowUp 走浮层不走 historyWalk」「预览等于高亮行」「Esc 关闭」共 16 条。render **237 → 253**。
+- 合计 **950**（core 241 / registry 456 / render 253）；`client.js` **8,578** 行；`node scripts/check-docs.mjs` → `docs numbers: ok (30 checks)`。
+- 真机只动隔离实例 52050，未触碰桌面实例。
+
 ## 1.0.9 · transcript 铺满窗格，不再居中限宽（2026-12-10）
 
 ### 现象

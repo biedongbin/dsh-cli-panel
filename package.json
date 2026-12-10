@@ -1,6 +1,6 @@
 {
   "name": "dsh-cli-panel",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "private": true,
   "description": "A full-window terminal-style panel for DeepSeek Harness, modelled on the Claude Code CLI.",
   "type": "module",
