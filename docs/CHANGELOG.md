@@ -1,3 +1,33 @@
+## 1.0.8 · 跨会话搜索按会话保留真实提示词（2026-12-10）
+
+### 现象
+
+`Ctrl+R` 里某些会话整体消失：会话最新的 `user` 角色消息是宿主注入（如 `source.kind=tool-jobs` 的后台任务通知），1.0.7 的客户端把它过滤掉后，该会话在列表里一条都不剩；排在它后面的真实提示词根本没被取到。
+
+### 根因（三处结构性缺陷）
+
+1. `search.js` 只回 `{sessionId, cwd, text, seq, at}`，丢掉了 `data.source`，客户端只能靠文案前缀兜底。
+2. 每个会话扫到第一条命中就 `break`；第一条恰好是注入消息时，后面的真实提示词永远不出现。
+3. `search.js` 仍用 `String(data.source ?? …)` 判断注入；现代日志的 `source` 是对象，字符串化恒为 `[object Object]`，该过滤是死代码。
+
+### 修法
+
+- `search.js` 的结果条目新增 `sourceKind`（取 `entry.data.source.kind`，没有则 `null`），由 `sourceKindOf(data)` 做结构化读取；老日志的裸字符串 `source` 仍由 `legacySourceOf` + `SKIP` 过滤。
+- `search.js` 每个会话收集最多 `perSession` 条命中（默认 **3**，选项上限 5），按日志追加顺序取最新 N 条并倒序输出；全局 `limit`、`maxBytes`、`truncated` 语义不变，路由代码未改。
+- `client.js` 的 `isUserAuthored` 先看 `hit.sourceKind`：只有非空字符串才采信，`'user'` 才是人写；没有该字段再回退到 `data.source` 与 `HOST_NOTICE` 文案前缀。
+- `client.js` 新增纯函数 `CORE.userSearchHits(hits)`：按 `sessionId` 分组，每组取最新一条真实提示词；组内只要还有真实提示词，会话就保留，整组都是注入消息才丢弃。历史列表因此回到「一会话一行」。本会话历史与 `dsh-cli.history.*` 的过滤逻辑未动。
+
+### 读数
+
+- `test/host-smoke.mjs` 的 fixture：session-1 = `tool-jobs` 通知 + 真实输入 + 老式字符串注入，session-2 = 4 条真实输入。`/api/dsh-cli/search?q=needle` 返回 **5** 条：session-1 **2** 条（`sourceKind` = `tool-jobs`、`user`），session-2 **3** 条（seq `4,3,2`，最新的在前）；老式字符串注入 0 条。
+- `npm run check` → core **234** / registry **456** / render **235**，合计 **925**；`client.js` **8,515** 行。
+- `node scripts/check-docs.mjs` → `docs numbers: ok (30 checks)`。
+- 按本轮约束只跑单测：未跑真机、未起隔离实例、未重启桌面实例。
+
+### 接口
+
+- `/api/dsh-cli/search` 的 `hits[]` 新增 `sourceKind` 字段，同一 `sessionId` 可能出现多条（最多 3 条）；`sessionId` / `cwd` / `text` / `seq` / `at` 与 `truncated` 不变，老客户端读到多条不会崩。
+
 ## 1.0.7 · 历史搜索过滤非用户消息（2026-12-10）
 
 ### 现象

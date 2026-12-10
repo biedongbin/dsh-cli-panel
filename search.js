@@ -3,11 +3,17 @@
  *
  * Sessions are stored as zstd-compressed JSONL under `$DSH_HOME/sessions/<cwd>/<id>/`.
  * This scans the newest files, decompresses them and returns matching user
- * messages. It is deliberately bounded: newest `maxFiles` sessions, first
- * `limit` hits, at most `maxBytes` decompressed per file. A capped file is
- * returned with `truncated: true` on the result array; the route forwards that
- * flag in its JSON. `cwd` prefers the session metadata line and only falls back
- * to the old directory-name decoding when no metadata is present.
+ * messages. It is deliberately bounded: newest `maxFiles` sessions, up to
+ * `perSession` hits each (newest first), at most `limit` hits in total and at
+ * most `maxBytes` decompressed per file. A capped file is returned with
+ * `truncated: true` on the result array; the route forwards that flag in its
+ * JSON. `cwd` prefers the session metadata line and only falls back to the old
+ * directory-name decoding when no metadata is present.
+ *
+ * Every hit carries `sourceKind` (`data.source.kind`, or null when the log has
+ * no structured source). The client uses it to decide whether a hit is a human
+ * prompt or a host injection; returning several hits per session is what lets
+ * the client fall through an injected newest hit to the real prompt behind it.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
@@ -25,6 +31,26 @@ if (!REGISTRY || typeof REGISTRY.stripSystemReminders !== 'function') {
 const { stripSystemReminders } = REGISTRY
 
 const SKIP = /inject|system|goal|cron|reminder|schedule|team|subagent|continuation/i
+
+/** The modern `user/message` source is `{ kind, … }`; older logs use a bare string. */
+function sourceKindOf(data) {
+  const source = data && data.source
+  if (!source || typeof source !== 'object') return null
+  return typeof source.kind === 'string' ? source.kind : null
+}
+
+/**
+ * The pre-`{ kind }` shape, kept so old logs are still filtered. `origin` and
+ * `kind` were the other places those logs put the marker. The value is only
+ * read when it is a bare string: a modern object source yields '' here and is
+ * never mistaken for an injection string (the old stringification turned it
+ * into `[object Object]`, which never matched).
+ */
+function legacySourceOf(data) {
+  if (!data || typeof data !== 'object') return ''
+  const source = data.source ?? data.origin ?? data.kind
+  return typeof source === 'string' ? source : ''
+}
 
 function textOf(data) {
   if (!data) return ''
@@ -139,12 +165,15 @@ function finish(hits, truncated) {
 
 /**
  * @param {string} query - substring to look for (case-insensitive).
- * @param {{limit?: number, maxFiles?: number, sinceDays?: number, maxBytes?: number, home?: string}} [options]
- * @returns {Array<{sessionId: string, cwd: string, text: string, seq: number}> & {truncated: boolean}}
+ * @param {{limit?: number, perSession?: number, maxFiles?: number, sinceDays?: number, maxBytes?: number, home?: string}} [options]
+ * @returns {Array<{sessionId: string, cwd: string, text: string, seq: number, at: number, sourceKind: string|null}> & {truncated: boolean}}
  */
 export function searchSessions(query, options = {}) {
   const needle = String(query || '').trim().toLowerCase()
   const limit = options.limit > 0 ? options.limit : 60
+  // A few hits per session, newest first: the newest may be an injected
+  // notice the client has to skip to reach the real prompt behind it.
+  const perSession = options.perSession > 0 ? Math.max(1, Math.min(5, Math.floor(options.perSession))) : 3
   const maxFiles = options.maxFiles > 0 ? options.maxFiles : 400
   const sinceDays = options.sinceDays > 0 ? options.sinceDays : 30
   const maxBytes = options.maxBytes > 0 ? options.maxBytes : 8 * 1024 * 1024
@@ -164,6 +193,7 @@ export function searchSessions(query, options = {}) {
       continue
     }
     const metaCwd = cwdFromMetadata(text)
+    const found = []
     for (const line of text.split('\n')) {
       if (line === '' || line.indexOf('"user/message"') < 0) continue
       let event = null
@@ -177,19 +207,25 @@ export function searchSessions(query, options = {}) {
       const eventType = event && event.type ? event.type : payload && payload.type
       if (eventType !== 'user/message') continue
       const data = event.data || {}
-      const source = String(data.source ?? data.origin ?? data.kind ?? '')
-      if (SKIP.test(source)) continue
+      if (SKIP.test(legacySourceOf(data))) continue
+      const sourceKind = sourceKindOf(data)
       const body = stripSystemReminders(textOf(data)).replace(/\s+/g, ' ').trim()
       if (body === '' || (needle !== '' && !body.toLowerCase().includes(needle))) continue
-      hits.push({
+      found.push({
         sessionId: file.id,
         cwd: metaCwd || cwdFromDirectory(file.cwd),
         text: body.slice(0, 140),
         seq: Number(event.seq || 0),
         at: event.at || event.timestamp || file.mtime || 0,
+        sourceKind,
       })
+      // Log append order is chronological; keep only the newest N.
+      if (found.length > perSession) found.shift()
+    }
+    // Newest first within the session, then the next (older) session.
+    for (let index = found.length - 1; index >= 0; index -= 1) {
+      hits.push(found[index])
       if (hits.length >= limit) return finish(hits, truncated)
-      break
     }
   }
   return finish(hits, truncated)

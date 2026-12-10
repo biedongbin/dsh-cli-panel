@@ -10,10 +10,29 @@ const effectLabels = []
 let captured = null
 const base = fs.mkdtempSync('/tmp/dsh-cli-host-smoke-')
 const sessionDir = path.join(base, 'sessions', '--tmp--', 'session-1')
+const secondDir = path.join(base, 'sessions', '--tmp--', 'session-2')
 fs.mkdirSync(sessionDir, { recursive: true })
+fs.mkdirSync(secondDir, { recursive: true })
+const at = Date.now() - 60_000
+const userMessage = (seq, time, kind, text) => JSON.stringify({
+  type: 'user/message',
+  seq,
+  time,
+  data: { role: 'user', source: { kind }, content: [{ type: 'text', text }] },
+})
 fs.writeFileSync(path.join(sessionDir, 'session.jsonl'), [
   JSON.stringify({ type: 'session', version: 4, id: 'session-1', cwd: '/real/workspace' }),
-  JSON.stringify({ type: 'user/message', seq: 3, time: Date.now(), data: { content: [{ type: 'text', text: 'needle in a haystack' }] } }),
+  // The injected notice is a real first hit of the session; the human prompt
+  // is behind it, and a 1.0.7 client only ever saw this one.
+  userMessage(1, at, 'tool-jobs', 'background job bash-fixture (bash: needle) finished [status: completed].'),
+  userMessage(2, at + 1000, 'user', 'needle in a haystack'),
+  // Old logs stored the marker as a bare string: still filtered host-side.
+  JSON.stringify({ type: 'user/message', seq: 3, time: at + 2000, data: { source: 'goal.inject', content: [{ type: 'text', text: 'legacy needle injection' }] } }),
+].join('\n'))
+// A second session proves the per-session cap keeps the newest hits.
+fs.writeFileSync(path.join(secondDir, 'session.jsonl'), [
+  JSON.stringify({ type: 'session', version: 4, id: 'session-2', cwd: '/real/workspace' }),
+  ...[1, 2, 3, 4].map(seq => userMessage(seq, at + seq * 1000, 'user', `needle prompt ${seq}`)),
 ].join('\n'))
 const sha = 'a'.repeat(64)
 const object = path.join(base, 'attachments', 'v1', 'objects', 'aa', sha)
@@ -78,8 +97,18 @@ assert(attachment.headers['content-type'] === 'image/png', 'attachment content t
 const search = await call('/api/dsh-cli/search', 'q=needle')
 assert(search.code === 200, 'search 200')
 const searchPayload = JSON.parse(search.body.toString('utf8'))
-assert(Array.isArray(searchPayload.hits) && searchPayload.hits.length === 1, 'search hit')
-assert(searchPayload.hits[0].cwd === '/real/workspace', 'search uses metadata cwd')
+const searchHits = Array.isArray(searchPayload.hits) ? searchPayload.hits : []
+assert(searchHits.length === 5, 'search returns five hits')
+assert(searchHits.every(hit => Object.prototype.hasOwnProperty.call(hit, 'sourceKind')), 'every search hit carries sourceKind')
+assert(searchHits.every(hit => hit.cwd === '/real/workspace'), 'search uses metadata cwd')
+const firstSession = searchHits.filter(hit => hit.sessionId === 'session-1')
+assert(firstSession.length === 2, 'one session returns several hits')
+assert(!searchHits.some(hit => hit.text.includes('legacy needle injection')), 'legacy string source is still filtered')
+const kindBySeq = new Map(firstSession.map(hit => [hit.seq, hit.sourceKind]))
+assert(kindBySeq.get(1) === 'tool-jobs' && kindBySeq.get(2) === 'user', 'hits report tool-jobs and user sourceKind')
+const secondSession = searchHits.filter(hit => hit.sessionId === 'session-2')
+assert(secondSession.length === 3, 'a session is capped at three hits')
+assert(secondSession.map(hit => hit.seq).join(',') === '4,3,2', 'the newest hits come first within a session')
 assert(searchPayload.truncated === false, 'search carries truncated=false')
 const capped = searchSessions('needle', { home: base, maxBytes: 20 })
 assert(capped.truncated === true, 'search caps bytes and marks truncated')
@@ -117,7 +146,8 @@ console.log('host commands:', captured.name)
 console.log('routes:', [...routes.keys()].join(','))
 console.log('route labels:', effectLabels.join(' | '))
 console.log('file 403:', forbiddenBody.error)
-console.log('search truncated:', capped.truncated, 'cwd:', searchPayload.hits[0].cwd)
+console.log('search truncated:', capped.truncated, 'cwd:', searchHits[0].cwd)
+console.log('search hits:', searchHits.length, 'kinds:', searchHits.map(hit => hit.sourceKind).join(','))
 fs.rmSync(base, { recursive: true, force: true })
 if (previousDshHome === undefined) delete process.env.DSH_HOME
 else process.env.DSH_HOME = previousDshHome

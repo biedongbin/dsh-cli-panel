@@ -62,28 +62,30 @@ const CORE = (() => {
     /**
      * True when a `user/message` was written by the human.
      *
-     * Structural rule first: the log stamps `data.source` on every user-role
-     * turn. A real prompt carries `{ kind: 'user', rpcId, clientTimeZone }`;
-     * host-injected turns carry another kind — `tool-jobs` (background-job
-     * notices), `subagent-settled` (a child finished), `agent-message` (relay
-     * between agents), `time-context`, `runtime-context`, `skill-catalog`,
-     * `goal`, `user-approval`, … (verified against 6,375 notices in 615 real
-     * sessions). `source` may still be a bare string in older logs, so both
-     * shapes are read.
+     * Structural rule first. A cross-session search hit carries `sourceKind`
+     * (the route's copy of `data.source.kind`): only `user` is a human prompt,
+     * every other kind (`tool-jobs`, `subagent-settled`, `agent-message`,
+     * `time-context`, `runtime-context`, `skill-catalog`, `goal`,
+     * `user-approval`, …) is an injection. Session events carry `data.source`
+     * in the same two shapes: `{ kind }` on modern logs, a bare string on
+     * older ones (verified against 6,375 notices in 615 real sessions).
      *
-     * Content fallback last: the cross-session search route returns `{ text }`
-     * only — no source object — so the notice families the Host writes must
-     * also be recognised by the exact prefixes it generates (see HOST_NOTICE).
-     * Prefixes are anchored to the first non-space character, so a prompt that
-     * merely quotes a notice mid-sentence is kept. Measured over 615 real
-     * sessions: 0 real prompts start with one of them.
+     * Content fallback last: a hit from an old log has no structural kind, so
+     * the notice families the Host writes must also be recognised by the exact
+     * prefixes it generates (see HOST_NOTICE). Prefixes are anchored to the
+     * first non-space character, so a prompt that merely quotes a notice
+     * mid-sentence is kept. Measured over 615 real sessions: 0 real prompts
+     * start with one of them.
      *
-     * @param value - an event, its `data`, or a bare prompt/hit string.
+     * @param value - a search hit, an event, its `data`, or a bare prompt string.
      * @returns false only for material the human did not type.
      */
     function isUserAuthored(value) {
       if (typeof value === 'string') return !HOST_NOTICE.test(value.trimStart())
       if (!value || typeof value !== 'object') return true
+      // The route's structural field wins over the text prefixes. `null`
+      // means "this log has no source", so the fallback below still runs.
+      if (typeof value.sourceKind === 'string' && value.sourceKind !== '') return value.sourceKind === 'user'
       const data = value.data && typeof value.data === 'object' ? value.data : value
       const source = data.source ?? data.origin ?? data.kind
       if (typeof source === 'string') return !LEGACY_SYNTHETIC.test(source)
@@ -129,6 +131,49 @@ const CORE = (() => {
         // localStorage may be full or disabled; the list is best-effort.
       }
       return kept
+    }
+
+    /**
+     * Collapse the Host's search hits to one row per session.
+     *
+     * The route returns up to a few hits per session, newest first, because
+     * the newest match can be a host injection the human never typed. The
+     * decision is per session, not per hit: as long as any hit in the group is
+     * user-authored the session survives, carrying its newest human prompt;
+     * only a group whose every hit is an injection is dropped. Deciding per
+     * hit was the 1.0.7 bug — it filtered the notice and returned nothing, so
+     * the whole session disappeared from the list. Two sessions that happen to
+     * share the same prompt text also both stay: the row is a session, and a
+     * text collision is not an injection.
+     *
+     * The first hit kept for a session is the newest surviving one because the
+     * route orders newest first.
+     *
+     * @param hits - `payload.hits` from `/api/dsh-cli/search`.
+     * @returns one hit per surviving session, in first-seen order.
+     */
+    function userSearchHits(hits) {
+      const list = Array.isArray(hits) ? hits : []
+      const order = []
+      const groups = new Map()
+      for (const hit of list) {
+        if (!hit || typeof hit !== 'object') continue
+        const sessionId = String(hit.sessionId || '')
+        if (sessionId === '') continue
+        if (!groups.has(sessionId)) {
+          groups.set(sessionId, [])
+          order.push(sessionId)
+        }
+        groups.get(sessionId).push(hit)
+      }
+      const out = []
+      for (const sessionId of order) {
+        const pick = groups.get(sessionId).find(candidate => isUserAuthored(candidate))
+        if (pick === undefined) continue
+        if (String(pick.text || '').trim() === '') continue
+        out.push(pick)
+      }
+      return out
     }
 
     /** Turn-end reasons are unions of strings and objects; only a real problem deserves a row. */
@@ -810,6 +855,7 @@ const CORE = (() => {
     trimPromptHistory,
     readPromptHistory,
     writePromptHistory,
+    userSearchHits,
     buildRows,
     focusRows,
     ansiSegments,
@@ -2961,7 +3007,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.7'
+    const VERSION = '1.0.8'
 
     // ---------------------------------------------------------------------- css
 
@@ -6068,14 +6114,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, '-')
             .replace(/^-+|-+$/g, '')
-          const scoped = []
-          const seen = new Set()
+          const candidates = []
           for (const hit of remoteHits) {
             if (!hit || typeof hit !== 'object') continue
             const text = String(hit.text || '')
-            // Search hits carry text only (the Host route drops `source`), so the
-            // shared predicate falls back to the notice prefixes.
-            if (!isUserAuthored(text)) continue
             if (needle !== '' && !text.toLowerCase().includes(needle)) continue
             if (histScope === 'session' && String(hit.sessionId) !== String(sessionId)) continue
             if (histScope === 'project') {
@@ -6086,10 +6128,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 || projectCwd.startsWith(`${hitCwd}/`)
               if (!samePath && (canonical(hitCwd) === '' || canonical(hitCwd) !== canonical(projectCwd))) continue
             }
-            const key = text.trim().toLowerCase()
-            if (key === '' || seen.has(key)) continue
-            seen.add(key)
-            scoped.push(hit)
+            candidates.push(hit)
+          }
+          // One row per session: an injected newest hit is skipped, not turned
+          // into "this session has nothing". Only an all-injection group goes.
+          const scoped = CORE.userSearchHits(candidates)
+          const seen = new Set()
+          for (const hit of candidates) {
+            if (!CORE.isUserAuthored(hit)) continue
+            const key = String(hit.text || '').trim().toLowerCase()
+            if (key !== '') seen.add(key)
           }
           const local = matches.filter(text => !seen.has(String(text).trim().toLowerCase()))
           const timeOfLocal = text => {

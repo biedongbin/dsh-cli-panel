@@ -68,12 +68,12 @@ const translate = (key, params) => {
 // ------------------------------------------------------------ export surface
 equal('core export surface', Object.keys(CORE).sort(), [
   'asText', 'describeEnd', 'clip', 'previewArguments', 'editSummaryOf', 'rowsOfEntry',
-  'isUserAuthored', 'trimPromptHistory', 'readPromptHistory', 'writePromptHistory',
+  'isUserAuthored', 'trimPromptHistory', 'readPromptHistory', 'writePromptHistory', 'userSearchHits',
   'buildRows', 'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
   'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
   'scrollSnapshot', 'resolveInitialScroll',
 ].sort())
-check('countLines stays a normal function beside the 22 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 22)
+check('countLines stays a normal function beside the 23 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 23)
 check('the new pure helpers live on the registry beside createPasteStash',
   typeof REGISTRY.stripSystemReminders === 'function'
   && typeof REGISTRY.followBottom === 'function'
@@ -334,7 +334,54 @@ equal('writePromptHistory keeps only human lines', written, [realText, '/compact
 equal('localStorage holds only human lines', JSON.parse(store.getItem('dsh-cli.history.s1')), [realText, '/compact'])
 equal('a corrupt stored list reads as empty', CORE.readPromptHistory(fakeStorage(), 'none'), [])
 check('historyMatches skips rows the predicate rejected', SRC.includes("rows.filter(row => row.tone === 'user' && row.authored !== false)"))
-check('the remote history loop filters through isUserAuthored', SRC.includes('if (!isUserAuthored(text)) continue'))
+
+// --------------------------------------- cross-session search hits (1.0.8)
+// The route now reports `sourceKind` and several hits per session. The
+// structural field decides authorship before the text prefixes do.
+const hitOf = (sessionId, text, sourceKind, seq) => ({ sessionId, text, sourceKind, seq })
+check('a tool-jobs hit is rejected by its structural kind',
+  CORE.isUserAuthored(hitOf('s1', 'background job bash-1 (bash: ls) finished', 'tool-jobs', 1)) === false)
+check('a user hit is accepted by its structural kind',
+  CORE.isUserAuthored(hitOf('s1', '/compact', 'user', 2)) === true)
+check('a null sourceKind falls back to the notice prefixes',
+  CORE.isUserAuthored(hitOf('s1', 'Time sampled while preparing turn 1, step 1: 2026-12-10T15:40:49+08:00[Asia/Taipei]', null)) === false)
+check('a null sourceKind keeps a real prompt',
+  CORE.isUserAuthored(hitOf('s1', '修一下这个 bug', null)) === true)
+
+const groupedHits = CORE.userSearchHits([
+  // The newest hit of s1 is an injection; the real prompt sits behind it.
+  hitOf('s1', 'background job bash-1 (bash: ls) finished', 'tool-jobs', 9),
+  hitOf('s1', 'the real prompt behind the notice', 'user', 3),
+  // Every hit of s2 is an injection.
+  hitOf('s2', 'Background subagent 176c finished', 'subagent-settled', 8),
+  hitOf('s2', 'Agent 176c sent a message: hi', 'agent-message', 7),
+])
+equal('an injected newest hit does not drop the session', groupedHits.map(hit => hit.sessionId), ['s1'])
+equal('the surviving row is the real prompt behind the notice', groupedHits[0].text, 'the real prompt behind the notice')
+check('a session whose every hit is injected is dropped', !groupedHits.some(hit => hit.sessionId === 's2'))
+equal('several real hits in one session collapse to the newest',
+  CORE.userSearchHits([
+    hitOf('s3', 'newest prompt', 'user', 9),
+    hitOf('s3', 'older prompt', 'user', 8),
+  ]).map(hit => hit.text), ['newest prompt'])
+equal('legacy hits with no sourceKind still fall through the text rule',
+  CORE.userSearchHits([
+    hitOf('s4', 'background job bash-2 (bash: ls) finished', null, 9),
+    hitOf('s4', 'legacy real prompt', null, 8),
+  ]).map(hit => hit.text), ['legacy real prompt'])
+equal('two sessions sharing a prompt both survive',
+  CORE.userSearchHits([
+    hitOf('s6', 'shared prompt', 'user', 2),
+    hitOf('s7', 'shared prompt', 'user', 1),
+  ]).map(hit => hit.sessionId), ['s6', 's7'])
+equal('malformed hits are ignored', CORE.userSearchHits([null, 'x', { sessionId: '' }, { sessionId: 's5', text: '   ' }]), [])
+equal('no remote hits is an empty list', CORE.userSearchHits(undefined), [])
+check('the remote list collapses hits per session through the pure helper',
+  SRC.includes('const scoped = CORE.userSearchHits(candidates)'))
+check('the route source publishes sourceKind and no longer stringifies source',
+  SEARCH_SRC.includes('sourceKindOf(data)') && !SEARCH_SRC.includes('String(data.source'))
+check('the remote history loop filters through isUserAuthored inside the helper',
+  SRC.includes('groups.get(sessionId).find(candidate => isUserAuthored(candidate))'))
 check('the durable history uses the one filter on read and write',
   SRC.includes('writePromptHistory(localStorage, sessionId, mine)') && SRC.includes('readPromptHistory(localStorage, sessionId)'))
 
