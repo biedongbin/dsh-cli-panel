@@ -45,7 +45,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 
 ## 项目要点（派单时要给 agent 的最小上下文）
 
-- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.5**。
+- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.6**。
 - 装载方式：软链进 `~/.dsh/profiles/desktop/node_modules/dsh-cli-panel`；改完需完全退出应用再开。
 - 代码：`client.js`（面板/transcript/输入/浮层/状态行）、`index.js`（Host：5 条 exact 路由 + `/file` 白名单）、`search.js`（跨会话搜索，8MB 解压上限）。
 - 架构骨架：顶层纯核心 `CORE` IIFE（无 React，可被 Node 直接 import）+ 四张注册表 `MODES`/`COMMAND_SPECS`/`OVERLAY_SPECS`/`KEY_SPECS` + `useAlive` 生命周期门 + `buildRows` 统一行模型（三种模式共用）。

@@ -1,3 +1,14 @@
+## 1.0.6 · 首屏分批不再闪到顶部（2026-12-10）
+
+### 首屏分批贴底
+
+- 现象：长会话（318 行）首次挂载时，分批渲染会先用旧的 `scrollTop` 画一帧。5 次挂载里测到 **2 次**首帧停在 transcript 顶部（`gap=3690px`），下一帧才跳到底部。
+- 根因：`renderLimit` 从 80 逐批增长时向 DOM 顶部倒插旧行，而恢复滚动是在 passive effect 里跑的，可能晚一帧；这一帧画出去的仍是上一次的 `scrollTop`。
+- 修法：在恢复尚未完成且目标为底部时，用 layout effect **在 paint 之前**补写贴底；保存的中段位置仍交给原 restore 循环；用户已滚离（`pinned=false`）时绝不拉回。
+- 读数：改后 10/10 次首帧 `gap=0`；101 行会话用 `Ctrl+R` 加载到 600 行的过程中 1,112 帧 `gap` 恒为 0，无单帧跳变。
+- 本版本验收读数：`npm run check` → core **197** / registry **456** / render **235**，合计 **888**；`client.js` **8,379** 行。
+- 无接口变化。
+
 ## 1.0.5 · 布局单一写入者、四条滚动 bug 与原生视觉对齐（2026-12-10）
 
 上一次大重构在第 3 步（native 视觉）中途中断，工作区留下 1,074 行未提交改动。接手体检：`node --check` 双绿、`npm run check` 全绿（core 197 / registry 456 / render 192），diff 连贯（grid + layer + column 已落地，composer 已改为绘制），判定「可继续」，不回滚。随后完成剩余迁移，并在隔离实例（52050，1440×900）逐项实测。真机实测还抓到两个测试覆盖不到的 `ReferenceError`：`choosePermission` 的 `setPermissionValue`、`chooseModel` 的 `setModelTitle` 都没有从 panel API 解构出来——宿主命令已成功、随后 handler 抛错、菜单卡住不关；两处已修并加静态守卫断言。
