@@ -1181,6 +1181,71 @@ expect('backslash + Enter must break the line, not send', backslashBroken)
 expect('? must open and close the shortcut sheet', (sheetPrevented && sheetOpen && sheetClosed))
 expect('cleanText must be declared before the queue branch (TDZ)', tdzOrder)
 
+
+// --- 1.0.5: batching keeps expansion identity -----------------------------
+// 250 rows are painted 80 at a time (80 -> 200 -> ...). `expanded` used paint
+// indices, so every batch moved an open <details> to another row. Keys now
+// come from the row model and are sliced together with the rows.
+const bigEntries = []
+for (let i = 0; i < 60; i += 1) {
+  bigEntries.push({ type: 'event', event: { type: 'user/message', seq: i * 10 + 1, data: { content: [{ type: 'text', text: `prompt ${i}` }] } } })
+  bigEntries.push({ type: 'event', event: { type: 'tool/call', seq: i * 10 + 2, data: { name: 'bash', arguments: `{"command":"echo ${i}"}` } } })
+  bigEntries.push({ type: 'event', event: { type: 'tool/result', seq: i * 10 + 3, data: { message: { content: [{ type: 'text', text: `out ${i}` }] } } } })
+  bigEntries.push({ type: 'event', event: { type: 'assistant/message', seq: i * 10 + 4, data: { message: { content: [{ type: 'text', text: `answer ${i}` }, { type: 'reasoning', text: `think ${i}` }] } } } })
+}
+const big = build('native', { entries: bigEntries })
+let bigHtml = big.rerender()
+const detailsChunks = html => html.split('<details').slice(1)
+const chunkWith = (html, marker) => detailsChunks(html).find(chunk => chunk.includes(marker))
+const chunkOpen = chunk => chunk !== undefined && /open="true"/.test(chunk.split('>')[0])
+const firstBatchDetails = detailsChunks(bigHtml).length
+expect('the first paint is a batch, not the whole transcript', firstBatchDetails > 0)
+expect('the first paint is smaller than the transcript', !bigHtml.includes('prompt 0</'))
+const MARK = 'out 55'
+expect('the target tool output is inside the first batch', chunkWith(bigHtml, MARK) !== undefined)
+const targetNode = big.getElements().slice().reverse().find(node => node.type === 'details'
+  && JSON.stringify(node.children).includes(MARK))
+expect('the target details element is reachable', targetNode !== undefined)
+if (targetNode !== undefined && typeof targetNode.props.onToggle === 'function') {
+  targetNode.props.onToggle({ currentTarget: { open: true } })
+  bigHtml = big.rerender()
+  expect('expanding one row opens exactly that row', chunkOpen(chunkWith(bigHtml, MARK)))
+  expect('expanding one row leaves the others closed', detailsChunks(bigHtml).filter(chunk => /open="true"/.test(chunk.split('>')[0])).length === 1)
+  for (let round = 0; round < 14; round += 1) {
+    await new Promise(resolve => setTimeout(resolve, 20))
+    bigHtml = big.rerender()
+  }
+  expect('the batches painted more than the first batch', detailsChunks(bigHtml).length > firstBatchDetails)
+  expect('the same row is still the open one after batching', chunkOpen(chunkWith(bigHtml, MARK)))
+  expect('batching does not move the open state to another row', detailsChunks(bigHtml).filter(chunk => /open="true"/.test(chunk.split('>')[0])).length === 1)
+}
+
+// --- 1.0.5: layout contract ------------------------------------------------
+expect('the root is a two-row grid', /\.dsh-cli-root \{[^}]*display: grid/.test(SRC) && SRC.includes('grid-template-rows: auto minmax(0, 1fr)'))
+expect('the content region is grid row 2', SRC.includes('.dsh-cli-content { grid-row: 2;'))
+expect('the transcript is wrapped in the centred column', /class="dsh-cli-flow"[^>]*><div class="dsh-cli-column"/.test(parityHtml.native) || parityHtml.native.includes('class="dsh-cli-column"'))
+expect('the column is capped by --dcli-column', SRC.includes('--dcli-column: var(--dsh-chat-content-width, 742px)') && SRC.includes('max-width: var(--dcli-column)'))
+expect('the code surfaces read the host markdown tokens', SRC.includes('--dcli-code-bg: var(--dsw-alias-markdown-code-block, #F9FAFB)') && SRC.includes('--dcli-code-inline: var(--dsw-alias-markdown-inline-code, #FAFAFA)'))
+expect('inline code uses the measured .5px ring', SRC.includes('border: 0.5px solid var(--dcli-rule); border-radius: 8px; padding: 0 5px;'))
+expect('table rows use a .5px rule, not a 1px frame', SRC.includes('border-bottom: 0.5px solid var(--dsw-alias-border-l2, #0000001a)') && !SRC.includes('border-bottom: 1px solid var(--dcli-rule)'))
+expect('the code banner uses the measured 9/14 padding', SRC.includes('.dsh-cli-native-code-bar { display: flex; align-items: center; gap: 12px; padding: 9px 14px;'))
+expect('an expanded tool call is a code block, not a bordered card', SRC.includes('margin: 4px 0 11px; padding: 6px 22px 20px; border: 0; border-radius: 16px;'))
+expect('the status pills use the native 14px glyphs', SRC.includes('.dsh-cli-pill svg { flex: none; width: 14px; height: 14px; }') && SRC.includes("paths: [ICON_GAUGE.d], size: 14") && SRC.includes("paths: [ICON_DB.d], size: 14") && SRC.includes("paths: [ICON_CONTEXT.d], size: 14"))
+expect('the composer card uses the measured 28px radius', SRC.includes('border-radius: 28px; padding: 8px 0 0;'))
+expect('the composer is painted, not a grid row', SRC.includes('.dsh-cli-composer { position: absolute;'))
+expect('the overlay layer is absolute and click-through', SRC.includes('.dsh-cli-layer { position: absolute; inset: 0; z-index: 20; pointer-events: none; }'))
+expect('the input cap has one source', SRC.includes('--dcli-input-max: 168px') && !SRC.includes('Math.min(node.scrollHeight, 260)'))
+expect('the mode switcher is no longer absolute', SRC.includes('.dsh-cli-view-mode { display: flex; justify-content: flex-end;'))
+expect('native uses the measured body shape', SRC.includes('font-size: 14px; line-height: 24px; color: var(--dsw-alias-label-primary); }'))
+expect('native bubble uses the measured surface', SRC.includes('background: var(--dcli-bubble)') && SRC.includes('border-radius: 20px'))
+expect('native table has no zebra and no outer frame', SRC.includes('.dsh-cli-native .dsh-cli-table tbody tr:nth-child(even) { background: transparent; }'))
+expect('native table cells use 10/16 with edge cells trimmed', SRC.includes('padding: 10px 16px;') && SRC.includes('.dsh-cli-native .dsh-cli-table tr > :first-child { padding-left: 0; }'))
+expect('native code block uses the measured frame', SRC.includes('border-radius: 16px; overflow: hidden;') && SRC.includes('padding: 6px 22px 20px;'))
+expect('native thinking shows a preview, not a char count', SRC.includes("`${t('native.think')}${previewText === '' ? '' : `  ${previewText}`}`"))
+expect('the running line is part of the status row', SRC.includes('dsh-cli-stat-run') && !SRC.includes('function ActivityLine') && SRC.includes('function StatusRow('))
+expect('the session picker keeps its own column layout', SRC.includes("className: 'dsh-cli-root dsh-cli-picker'") && SRC.includes('.dsh-cli-picker { display: flex; flex-direction: column; }'))
+expect('the view host lets CSS own the height', SRC.includes('.dsh-cli-view-host { display: flex; flex-direction: column; flex: 1 1 0;') && SRC.includes("style: height === null ? undefined : { maxHeight: `${height}px` }"))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

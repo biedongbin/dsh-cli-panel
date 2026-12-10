@@ -652,8 +652,11 @@ const CORE = (() => {
     function shortNumber(value) {
       const number = typeof value === 'number' ? value : Number(value)
       if (!Number.isFinite(number)) return ''
-      if (number >= 1e6) return `${(number / 1e6).toFixed(1)}M`
-      if (number >= 1e3) return `${(number / 1e3).toFixed(1)}k`
+      // The native stats pill prints `15K` / `775M`, not `15.0k`: uppercase
+      // suffix and no trailing `.0` on a whole count.
+      const trim = text => text.replace(/\.0$/, '')
+      if (number >= 1e6) return `${trim((number / 1e6).toFixed(1))}M`
+      if (number >= 1e3) return `${trim((number / 1e3).toFixed(1))}K`
       return String(number)
     }
 
@@ -775,19 +778,44 @@ function stripSystemReminders(text) {
 }
 
 /**
+ * Every scrollTop write the panel itself makes goes through here, so the
+ * scroll listener can tell a programmatic move from the reader scrolling. The
+ * counter is released on the next frame: the scroll event for the assignment
+ * is delivered before the rAF callback runs.
+ */
+const SCROLL_WRITER = { programmatic: 0 }
+
+function writeScrollTop(node, top, behavior) {
+  if (!node) return false
+  const value = Number.isFinite(Number(top)) ? Number(top) : node.scrollTop
+  SCROLL_WRITER.programmatic += 1
+  try {
+    if (behavior !== undefined && typeof node.scrollTo === 'function') node.scrollTo({ top: value, behavior })
+    else node.scrollTop = value
+  } catch {
+    node.scrollTop = value
+  }
+  const release = () => { SCROLL_WRITER.programmatic = Math.max(0, SCROLL_WRITER.programmatic - 1) }
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(release)
+  else setTimeout(release, 0)
+  return true
+}
+
+/**
  * Keep a pinned transcript glued to the bottom. Returns true when it moved.
  *
  * `pinned !== true` means the reader owns the position: nothing here may touch
  * it. A container that does not scroll yet (the CLI view before its height is
  * measured) is left alone instead of being pinned to a max of 0.
  */
-function followBottom(node, pinned) {
+function followBottom(node, pinned, write) {
   if (!node || pinned !== true) return false
   const max = Math.max(0, (Number(node.scrollHeight) || 0) - (Number(node.clientHeight) || 0))
   if (max <= 0) return false
   const top = Number(node.scrollTop) || 0
   if (Math.abs(top - max) < 1) return false
-  node.scrollTop = max
+  if (typeof write === 'function') write(node, max)
+  else node.scrollTop = max
   return true
 }
 
@@ -1491,6 +1519,39 @@ function overlayBodyFor(id, view) {
   return spec ? spec.body(view) : null
 }
 
+/**
+ * The host's permission presets. The values are the catalog keys the Host
+ * folds into the `permissions` projection; the labels are ours so the chip
+ * reads the same in both UI languages.
+ */
+const PERMISSION_PRESETS = [
+  { value: 'read-only', labelKey: 'perm.readOnly' },
+  { value: 'workspace-write', labelKey: 'perm.workspaceWrite' },
+  { value: 'danger-full-access', labelKey: 'perm.fullAccess' },
+]
+
+/** Read one Session's permission value; '' when the host has no service. */
+function permissionValueOf(face) {
+  try {
+    const raw = face && face.projections ? face.projections.faceOf('permissions').getSnapshot() : undefined
+    if (!raw) return ''
+    if (typeof raw === 'string') return raw
+    return String(raw.currentValue || raw.value || '')
+  } catch {
+    return ''
+  }
+}
+
+/** Display label for one permission value (known presets, else the raw key). */
+function permissionLabelOf(t, value) {
+  if (value === '') return ''
+  const known = PERMISSION_PRESETS.find(item => item.value === value)
+  if (known) return t(known.labelKey)
+  if (value === 'auto') return t('perm.auto')
+  if (value === 'custom') return t('perm.custom')
+  return value.replace(/-/g, ' ').replace(/^./, first => first.toUpperCase())
+}
+
 const OVERLAY_SPECS = {
   preview: {
     id: 'preview',
@@ -1861,6 +1922,28 @@ const OVERLAY_SPECS = {
     },
   },
 
+  permission: {
+    id: 'permission',
+    titleKey: 'overlay.permission',
+    title: view => `${view.t('overlay.permission')} · ${permissionLabelOf(view.t, view.permissionValue || '') || '—'}`,
+    body: view => {
+      const { h, t, permissionValue, choosePermission } = view
+      return h('div', { className: 'dsh-cli-matches' }, [
+        h('div', { key: 'now', className: 'dsh-cli-empty' }, `${t('composer.current')}: ${permissionLabelOf(t, permissionValue || '') || '—'}`),
+        ...PERMISSION_PRESETS.map(item => h('button', {
+          key: item.value,
+          type: 'button',
+          className: item.value === permissionValue ? 'dsh-cli-match-active' : undefined,
+          onClick: () => choosePermission(item.value),
+        }, `${t(item.labelKey)}${item.value === permissionValue ? ' ✓' : ''}`)),
+        h('div', { key: 'note', className: 'dsh-cli-empty' }, t('perm.hint')),
+      ])
+    },
+    keys: {
+      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+    },
+  },
+
   model: {
     id: 'model',
     titleKey: 'overlay.model',
@@ -2031,17 +2114,59 @@ function shouldShowScrollButton(node) {
 }
 
 /**
- * The node that actually scrolls for a transcript: the flow itself, or the
- * column around it when the panel is the in-column View. Null before the first
- * layout has given the container a height.
+ * The node that scrolls a transcript.
+ *
+ * 1.0.5 made `.dsh-cli-flow` the only scroller: the content column around it
+ * no longer scrolls and the grid row owns the height, so there is nothing to
+ * find by walking up. Returning the content node keeps one identity for the
+ * follow, the scroll button and the persistence listener.
  */
 function scrollerOf(flow) {
-  let node = flow
-  while (node) {
-    if ((Number(node.scrollHeight) || 0) > (Number(node.clientHeight) || 0) + 4) return node
-    node = node.parentElement
+  return flow && typeof flow === 'object' ? flow : null
+}
+
+/**
+ * Stable key per display row.
+ *
+ * `renderLimit` only decides how many rows are painted, so an index in the
+ * sliced list is not a row identity: 80 -> 200 renumbers everything and the
+ * expanded map lands on the wrong rows. The key is built from the fields that
+ * make a row what it is (tone, turn, step, tool id) plus the occurrence of
+ * that signature, so it is computed once over the full list and sliced in
+ * parallel with it.
+ * @param rows - display rows in log order.
+ * @returns one string key per row, in the same order.
+ */
+function rowKeys(rows) {
+  const seen = new Map()
+  const keys = []
+  for (const row of rows || []) {
+    const tone = row && typeof row.tone === 'string' ? row.tone : 'row'
+    const turn = row && row.turn !== undefined ? String(row.turn) : 'x'
+    const step = row && row.step !== undefined ? String(row.step) : 'x'
+    const tool = row && row.toolId !== undefined && row.toolId !== null ? String(row.toolId) : ''
+    const base = `${tone}:${turn}:${step}${tool === '' ? '' : `:${tool}`}`
+    const count = (seen.get(base) || 0) + 1
+    seen.set(base, count)
+    keys.push(`${base}#${count}`)
   }
-  return null
+  return keys
+}
+
+/**
+ * The keys of the rows that can expand: a folded body (`full`), an inline
+ * diff, or a tool call whose output is folded one level down.
+ * @param rows - display rows in log order.
+ * @param keys - `rowKeys(rows)` for the same list.
+ */
+function expandableKeys(rows, keys) {
+  const out = []
+  for (let index = 0; index < (rows || []).length; index += 1) {
+    const row = rows[index]
+    if (!row || keys[index] === undefined) continue
+    if (row.full !== undefined || row.diff !== undefined || row.tone === 'tool') out.push(keys[index])
+  }
+  return out
 }
 
 /**
@@ -2269,11 +2394,21 @@ const KEY_SPECS = [
       event.preventDefault()
       if (surface === 'window') event.stopPropagation()
       const rows = surface === 'textarea' ? ctx.allRows : (ctx.rowsRef.current || [])
-      const targets = rows.map((row, index) => (row.full !== undefined || row.diff !== undefined ? index : -1)).filter(index => index >= 0)
+      // Keys, not indices: the native renderer keys its <details> by row
+      // identity, so an index-based toggle expanded nothing in native mode.
+      // A tool call folds its output one level down, so both keys are written.
+      const keys = expandableKeys(rows, rowKeys(rows))
       ctx.setExpanded(value => {
-        const anyOpen = targets.some(index => value[index] === true)
-        const next = {}
-        for (const index of targets) next[index] = !anyOpen
+        const anyOpen = keys.some(key => value[key] === true || value[`${key}:out`] === true)
+        const next = { ...value }
+        for (const key of keys) {
+          delete next[key]
+          delete next[`${key}:out`]
+          if (!anyOpen) {
+            next[key] = true
+            next[`${key}:out`] = true
+          }
+        }
         return next
       })
     },
@@ -2549,7 +2684,79 @@ const KEY_SPECS = [
               meter.push(percent >= 85 ? `${percent}% ⚠ /compact` : `${percent}%`)
             }
           }
-      return { left: segments.filter(Boolean), right: meter.filter(Boolean) }
+          // Composer stats. Each group mirrors the native composer's own
+          // formula; a value that cannot be derived stays null (the pill is
+          // then omitted) instead of showing a made-up number.
+          let totalTokens = null
+          if (usage && typeof usage === 'object') {
+            const buckets = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']
+            if (buckets.some(key => typeof usage[key] === 'number')) {
+              totalTokens = buckets.reduce((sum, key) => sum + (Number(usage[key]) || 0), 0)
+            } else if (typeof usage.totalTokens === 'number') {
+              totalTokens = usage.totalTokens
+            }
+          }
+          // cache hit = cacheRead / (uncachedInput + cacheRead + cacheWrite),
+          // the same billing buckets the native stats pill divides.
+          let cacheHit = null
+          if (usage && typeof usage === 'object') {
+            const read = Number(usage.cacheReadTokens)
+            const billed = Number(usage.uncachedInputTokens) + Number(usage.cacheReadTokens) + Number(usage.cacheWriteTokens)
+            if (Number.isFinite(read) && Number.isFinite(billed) && billed > 0) cacheHit = Math.min(1, read / billed)
+          }
+          let contextPercent = null
+          if (pressure && typeof pressure === 'object') {
+            const windowTokens = Number(pressure.contextWindow)
+            const used = Number(pressure.projectedTokens ?? pressure.pressureTokens)
+            if (Number.isFinite(windowTokens) && windowTokens > 0 && Number.isFinite(used)) {
+              contextPercent = Math.round((used / windowTokens) * 100)
+            }
+          }
+          // tok/s over a sliding window of the last three completed steps:
+          // each step contributes outputTokens / (assistant message time -
+          // first streamed chunk). Without a streamed chunk the step start is
+          // the anchor and the whole figure is marked as an estimate (`≈`).
+          // The server never sends a rate, so this is the only honest source.
+          let tps = null
+          let tpsEstimated = false
+          {
+            const windows = []
+            let stepStart = null
+            let firstChunk = null
+            let output = null
+            let doneAt = null
+            for (const entry of entries) {
+              const event = entry && (entry.type === 'event' || entry.type === 'transient') ? entry.event : null
+              if (!event) continue
+              const time = typeof event.time === 'number' ? event.time : null
+              if (event.type === 'step/start') { stepStart = time; firstChunk = null; output = null; doneAt = null; continue }
+              if (time === null) continue
+              const delta = entry.type === 'transient' || /delta|chunk|stream/.test(String(event.type))
+              if (delta && firstChunk === null) firstChunk = time
+              if (event.type === 'assistant/message') {
+                const raw = event.data && event.data.usage && event.data.usage.outputTokens
+                if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) { output = raw; doneAt = time }
+                const from = firstChunk !== null ? firstChunk : stepStart
+                if (output !== null && doneAt !== null && from !== null && doneAt > from) {
+                  windows.push({ output, ms: doneAt - from, estimated: firstChunk === null })
+                  if (windows.length > 3) windows.shift()
+                }
+              }
+            }
+            if (windows.length > 0) {
+              const tokensOut = windows.reduce((sum, item) => sum + item.output, 0)
+              const elapsed = windows.reduce((sum, item) => sum + item.ms, 0)
+              if (elapsed > 0) {
+                tps = tokensOut / (elapsed / 1000)
+                tpsEstimated = windows[windows.length - 1].estimated === true
+              }
+            }
+          }
+      return {
+        left: segments.filter(Boolean),
+        right: meter.filter(Boolean),
+        stats: { turns, steps, tps, tpsEstimated, totalTokens, cacheHit, contextPercent },
+      }
     }
 
     function createMarkdownCache() {
@@ -2617,6 +2824,9 @@ const REGISTRY = {
   isVisibleEditable,
   shouldShowScrollButton,
   scrollerOf,
+  rowKeys,
+  expandableKeys,
+  writeScrollTop,
   createNodeBinder,
   stripSystemReminders,
   followBottom,
@@ -2656,12 +2866,16 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.4'
+    const VERSION = '1.0.5'
 
     // ---------------------------------------------------------------------- css
 
     const CSS = `
-.dsh-cli-view-host { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden; }
+/* The column above the view decides its height; this rule only makes the host
+   a flex item that fills it. The JS measurement in CliView stays as a
+   fallback and is applied as max-height, so CSS keeps priority. */
+.dsh-cli-view-host { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; height: 100%;
+  max-height: 100%; overflow: hidden; }
 .dsh-cli-view-host > .dsh-cli-root { flex: 1 1 auto; min-height: 0; height: auto; }
 /* Panel metrics and light-theme surface palette. The pane chrome wraps
    .dsh-cli-root, so the two containers that own it seed the same block and the
@@ -2676,6 +2890,16 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
   --dcli-pad-x: 10px;
   --dcli-card-pad: 6px 10px;
   --dcli-radius: 8px;
+  /* Chat column: inherited from the host chat surface inside conversation.view,
+     measured value in the isolated instance at 1440x900. The sidebar panel has
+     no host chat tokens, so the fallback is the same measured width. */
+  --dcli-column: var(--dsh-chat-content-width, 742px);
+  /* One self-growth cap for the textarea: CSS max-height and the JS clamp both
+     read this value, so there is exactly one number to change. */
+  --dcli-input-max: 168px;
+  /* Live height of the composer, written by the panel's ResizeObserver; the
+     transcript reserves it so the last rows can scroll above the input. */
+  --dcli-composer-h: 96px;
   --dcli-surface: var(--dsw-alias-bg-base, #ffffff);
   --dcli-surface-2: #f6f7f9;
   --dcli-surface-raised: #fafbfc;
@@ -2689,14 +2913,70 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
   --dcli-shadow-1: rgba(16, 24, 40, 0.06);
   --dcli-shadow-2: rgba(16, 24, 40, 0.12);
   --dcli-shadow-3: rgba(16, 24, 40, 0.05);
+  /* Native surface values measured from the host chat in the isolated
+     instance; each one prefers the host token when the host defines it. */
+  --dcli-bubble: var(--dsw-alias-bg-brand-light, #EDF3FE);
+  --dcli-code-bg: var(--dsw-alias-markdown-code-block, #F9FAFB);
+  --dcli-code-inline: var(--dsw-alias-markdown-inline-code, #FAFAFA);
+  --dcli-rule: var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.1));
   /* Density knobs kept with their previous computed values. */
   --dsh-cli-flow-pad: 0 var(--dcli-pad-x) 12px;
   --dsh-cli-row-gap: var(--dcli-row-gap);
 }
-.dsh-cli-root { position: relative; height: 100%; min-height: 0; display: flex; flex-direction: column;
+/* Three regions, exactly: top chrome (auto), content (the only flexible row)
+   and the composer, which is painted over the content instead of being a grid
+   row: growing the input or opening an overlay can never change the height of
+   the transcript viewport. Overlays live in .dsh-cli-layer (absolute). */
+.dsh-cli-root { position: relative; height: 100%; min-height: 0; display: grid;
+  grid-template-rows: auto minmax(0, 1fr); overflow: hidden;
   background: var(--dcli-surface); color: var(--dsw-alias-label-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--dcli-fs); line-height: var(--dcli-lh); -webkit-font-smoothing: antialiased; }
+.dsh-cli-top { grid-row: 1; min-width: 0; flex: none; }
+.dsh-cli-content { grid-row: 2; position: relative; min-height: 0; overflow: hidden; }
+/* Composer surface: a floating card like the native one (measured radius 28 /
+   ring shadow; 20 here because the panel is narrower than a chat column). It
+   is painted over the content, so its height never moves the transcript. */
+.dsh-cli-composer { position: absolute; left: 10px; right: 10px; bottom: 8px; z-index: 10;
+  display: flex; flex-direction: column; min-width: 0;
+  background: var(--dcli-surface); border-radius: 28px; padding: 8px 0 0;
+  box-shadow: 0 0 0 0.5px var(--dcli-rule), 0 4px 16px rgba(0, 0, 0, 0.03); }
+/* Row 1: attachment, permission chip, model chip (native metrics: 12/20,
+   tertiary label, 24px controls, 16px icons). */
+.dsh-cli-cbar { display: flex; align-items: center; gap: 4px; height: 36px; box-sizing: border-box;
+  padding: 0 10px 2px; min-width: 0; }
+.dsh-cli-cadd { flex: none; width: 28px; height: 28px; padding: 0; border-radius: 50%;
+  border: 0; background: var(--dsw-alias-bg-module-platform, #f5f6f7);
+  color: var(--dsw-alias-label-primary); display: inline-flex; align-items: center;
+  justify-content: center; cursor: pointer; }
+.dsh-cli-cadd:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l2); }
+.dsh-cli-cchip { display: inline-flex; align-items: center; gap: 4px; height: 28px; max-width: 62%;
+  padding: 0 4px 0 8px; border: 0; border-radius: 8px; background: none; color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; white-space: nowrap; }
+.dsh-cli-cperm .dsh-cli-cchip-label { font-weight: 500; }
+.dsh-cli-cchip:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.04));
+  color: var(--dsw-alias-label-primary); }
+.dsh-cli-cchip:hover .dsh-cli-cchip-label { color: inherit; }
+.dsh-cli-cchip svg { flex: none; width: 14px; height: 14px; }
+.dsh-cli-cchip-label { overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-cmodel .dsh-cli-cchip-label { color: var(--dsw-alias-label-primary); }
+.dsh-cli-cspacer { flex: 1 1 auto; min-width: 4px; }
+/* Row 2: the status strip. Fixed height: it never grows with its content. */
+.dsh-cli-stats { display: flex; align-items: center; gap: 12px; height: 26px; box-sizing: border-box;
+  padding: 0 10px 4px; font-size: 12px; line-height: 20px;
+  color: var(--dsw-alias-label-tertiary, #81858c); white-space: nowrap; overflow: hidden; }
+.dsh-cli-pill { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px;
+  border-radius: 8px; font: inherit; color: inherit; font-variant-numeric: tabular-nums;
+  min-width: 0; overflow: hidden; }
+.dsh-cli-pill svg { flex: none; width: 14px; height: 14px; }
+.dsh-cli-pill .dsh-cli-label { overflow: hidden; text-overflow: ellipsis; }
+.dsh-cli-stat-run { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-stat-context { font-size: 13px; }
+.dsh-cli-csep { color: var(--dsw-alias-separator-primary, rgba(0, 0, 0, 0.12)); margin: 0 6px; }
+.dsh-cli-layer { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
+/* The session picker is a full-height list, not the three-region layout. */
+.dsh-cli-picker { display: flex; flex-direction: column; }
+.dsh-cli-picker > .dsh-cli-pick { flex: 1 1 auto; min-height: 0; }
 .dsh-cli-bar-model { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.85; }
 /* Option B: every pane owns a single-line bar pinned to its own top edge. */
 .dsh-cli-bar { display: flex; align-items: center; gap: 6px; padding: 0 var(--dcli-pad-x); min-width: 0;
@@ -2725,7 +3005,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 .dsh-cli-pane-tab-label { overflow: hidden; text-overflow: ellipsis; }
 .dsh-cli-pane-tab-x { border: 0; background: none; color: inherit; cursor: pointer; opacity: 0; font: inherit; padding: 0 1px; }
 .dsh-cli-pane-tab:hover .dsh-cli-pane-tab-x { opacity: 0.7; }
-.dsh-cli-pane-mode { position: absolute; top: 40px; right: 10px; z-index: 3; max-width: calc(100% - 20px); }
+.dsh-cli-pane-mode { position: static; margin-left: auto; flex: none; max-width: 60%; display: flex; }
 .dsh-cli-bar .dsh-cli-bar-mode { margin-left: 0; }
 .dsh-cli-pane-add { border: 0; background: none; color: var(--dsw-alias-label-secondary); cursor: pointer; font: inherit; padding: 2px 6px; }
 .dsh-cli-pane-menu { position: absolute; top: 38px; right: 8px; z-index: 20; width: 260px; background: var(--dcli-surface); border: 1px solid var(--dcli-border); border-radius: 9px; padding: 6px; display: flex; flex-direction: column; max-height: 260px; overflow: auto; box-shadow: 0 8px 24px var(--dcli-shadow-2); }
@@ -2761,10 +3041,15 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 .dsh-cli-tab-add:hover { color: var(--dsw-alias-brand-primary); }
 .dsh-cli-tab-close { background: none; border: 0; color: var(--dsw-alias-label-secondary); font: inherit;
   font-size: 11px; padding: 0 4px; cursor: pointer; }
-.dsh-cli-flow-wrap { flex: 1; min-height: 0; display: flex; position: relative; overflow: hidden; }
-.dsh-cli-flow { flex: 1; min-height: 0; overflow-y: auto; padding: var(--dsh-cli-flow-pad, 0 10px 12px);
-  white-space: pre-wrap; word-break: break-word; }
-.dsh-cli-scroll-bottom { position: absolute; right: 14px; bottom: 12px; z-index: 5;
+.dsh-cli-flow-wrap { height: 100%; min-height: 0; display: flex; position: relative; overflow: hidden; }
+/* The one scroller of the transcript. Its height is decided by grid row 2, so
+   neither the composer nor an overlay can resize it. */
+.dsh-cli-flow { flex: 1; height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 0; white-space: pre-wrap; word-break: break-word; }
+/* Centred reading column, the shape of the native chat surface. */
+.dsh-cli-column { max-width: var(--dcli-column); margin: 0 auto; padding: 16px 16px 24px;
+  padding-bottom: calc(24px + var(--dcli-composer-h, 96px)); min-height: 100%; box-sizing: border-box; }
+.dsh-cli-scroll-bottom { position: absolute; right: 14px; bottom: calc(var(--dcli-composer-h, 96px) + 12px); z-index: 5;
   border: 1px solid var(--dcli-border); border-radius: 999px; background: var(--dcli-surface);
   color: var(--dsw-alias-label-secondary); box-shadow: 0 2px 8px var(--dcli-shadow-1);
   font: inherit; font-size: 11.5px; line-height: 1.4; padding: 3px 10px; cursor: pointer; }
@@ -2814,18 +3099,14 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 .dsh-cli-empty { color: var(--dsw-alias-state-idle-primary); }
 .dsh-cli-crash { padding: 14px; color: var(--dsw-alias-state-error-primary); white-space: pre-wrap; }
 .dsh-cli-input { display: flex; align-items: flex-start; gap: 8px; flex: none;
-  border-top: 1px solid var(--dsw-alias-border-l1); padding: 6px var(--dcli-pad-x) 8px;
+  padding: 2px 14px 4px;
   color: var(--dsw-alias-state-success-primary); }
 .dsh-cli-input textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent;
-  color: var(--dsw-alias-label-primary); font: inherit; padding: 0; max-height: 160px;
+  color: var(--dsw-alias-label-primary); font: inherit; padding: 0;
+  max-height: var(--dcli-input-max, 168px);
   overflow-y: auto; line-height: var(--dcli-lh); }
 .dsh-cli-input textarea::placeholder { color: var(--dsw-alias-state-idle-primary); }
-.dsh-cli-hud { flex: none; display: flex; gap: 12px; align-items: baseline; padding: 2px var(--dcli-pad-x) 6px;
-  font-size: 10.5px; color: var(--dsw-alias-label-secondary); opacity: .85; white-space: nowrap;
-  overflow: hidden; }
-.dsh-cli-hud-left { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.dsh-cli-hud-right { flex: 0 0 auto; font-variant-numeric: tabular-nums; text-align: right; }
-.dsh-cli-hud-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .7; }
+.dsh-cli-hud-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .55; }
 .dsh-cli-pick-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .7; margin-left: auto; }
 body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !important; }
 .dsh-cli-kbd { font-size: 10.5px; opacity: 0.6; margin-left: 6px; }
@@ -2873,8 +3154,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
   border-radius: 4px; color: var(--dsw-alias-label-primary); font: inherit; padding: 4px 8px; cursor: pointer; }
 .dsh-cli-pick button:hover { background: var(--dsw-alias-bg-layer-1); }
 .dsh-cli-pick span { color: var(--dsw-alias-label-secondary); margin-left: 8px; font-size: 11px; }
-.dsh-cli-overlay { display: flex; flex-direction: column; flex: none; border-top: 1px solid var(--dsw-alias-border-l1); padding: 8px var(--dcli-pad-x);
-  max-height: 48vh; overflow: hidden; }
+/* Overlays never enter the grid flow: they are painted in .dsh-cli-layer
+   (absolute, inset 0), so opening one cannot resize the transcript. */
+.dsh-cli-overlay { pointer-events: auto; display: flex; flex-direction: column;
+  padding: 8px var(--dcli-pad-x); overflow: hidden; }
+.dsh-cli-dialog { position: absolute; inset: 0; border-top: 0;
+  background: var(--dcli-surface); z-index: 20; }
+/* Menus anchored to the composer (/, @) hang above the input itself. */
+.dsh-cli-menu { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 21;
+  max-height: min(42vh, 360px); border: 1px solid var(--dcli-border); border-radius: 8px 8px 0 0;
+  background: var(--dcli-surface); box-shadow: 0 -6px 20px var(--dcli-shadow-1); }
 .dsh-cli-overlay-head { flex: none; display: flex; align-items: baseline; gap: 10px; font-size: 11px;
   color: var(--dsw-alias-label-secondary); margin-bottom: 4px; letter-spacing: .04em; }
 .dsh-cli-overlay-head-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -2928,9 +3217,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-modes button.dsh-cli-mode:hover { color: var(--dsw-alias-label-primary); opacity: 1; }
 .dsh-cli-hud .dsh-cli-modes { flex: none; max-width: 100%; }
 .dsh-cli-hud .dsh-cli-modes button.dsh-cli-mode { font-size: 11px; }
-.dsh-cli-view-mode { position: absolute; top: 8px; right: 10px; z-index: 4; display: flex;
-  padding: 2px; border: 1px solid var(--dcli-border); border-radius: 7px;
-  background: var(--dcli-surface); box-shadow: 0 2px 8px var(--dcli-shadow-1); }
+/* Row 1 of the root (or the pane head): the mode switcher is a normal flex
+   item now, never an absolute box over the transcript. */
+.dsh-cli-view-mode { display: flex; justify-content: flex-end; padding: 2px var(--dcli-pad-x) 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1); }
 .dsh-cli-view-mode .dsh-cli-modes { border: 0; background: transparent; }
 .dsh-cli-bar-version { opacity: 0.55; margin-left: 4px; flex: none; }
 .dsh-cli-bar-vim { color: inherit; }
@@ -2966,84 +3256,101 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-more { background: none; border: 0; color: var(--dsw-alias-brand-primary); font: inherit;
   font-size: 11px; padding: 0 4px; cursor: pointer; }
 .dsh-cli-link { color: var(--dsw-alias-brand-primary); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-/* native transcript: the DSH chat surface, not a terminal */
-.dsh-cli-native { white-space: normal; font-family: system-ui, -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
-  font-size: 14px; line-height: 1.72; color: var(--dsw-alias-label-primary); }
-.dsh-cli-native-user { display: flex; justify-content: flex-end; margin: 8px 0 10px; }
-.dsh-cli-native-bubble { max-width: var(--dsh-cli-native-bubble-max, 82%); padding: 8px 12px;
-  border-radius: 11px; background: var(--dsw-alias-bg-layer-1);
-  border: 1px solid var(--dsw-alias-border-l1); white-space: pre-wrap;
-  font-size: 14px; line-height: 1.66; word-break: break-word; }
-.dsh-cli-native-answer { margin: 2px 0 8px; }
-.dsh-cli-native .dsh-cli-p { margin: 0 0 0.6em; white-space: pre-wrap; }
-.dsh-cli-native .dsh-cli-p:last-child { margin-bottom: 0; }
-.dsh-cli-native .dsh-cli-h { margin: 0.9em 0 0.35em; line-height: 1.35; }
-.dsh-cli-native .dsh-cli-list { margin: 0 0 0.6em 1.3em; }
-.dsh-cli-native .dsh-cli-list li { margin: 0 0 0.2em; }
-.dsh-cli-native .dsh-cli-quote { margin: 0 0 0.6em; padding: 2px 0 2px 10px;
-  border-left: 2px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
-.dsh-cli-native .dsh-cli-table { margin: 0 0 0.7em; font-size: 13px; }
-.dsh-cli-native .dsh-cli-table th, .dsh-cli-native .dsh-cli-table td { padding: 4px 9px;
-  border: 1px solid var(--dsw-alias-border-l1); }
-.dsh-cli-native .dsh-cli-table th { background: var(--dsw-alias-bg-layer-2); }
-.dsh-cli-native .dsh-cli-table tbody tr:nth-child(even) { background: var(--dsw-alias-bg-layer-1); }
-.dsh-cli-native .dsh-cli-code { background: var(--dsw-alias-bg-layer-1);
-  border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px; padding: 0 4px;
-  font-size: 0.92em; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+/* native transcript: the DSH chat surface, not a terminal.
+   Every number below is the getComputedStyle reading from the host chat in the
+   isolated instance at 1440x900 (see the 1.0.5 changelog); where the host
+   exposes a token it is used instead of the raw value. */
+.dsh-cli-native { white-space: normal;
+  font-family: -apple-system, "system-ui", "Segoe UI", "PingFang SC", "Helvetica Neue", sans-serif;
+  font-size: 14px; line-height: 24px; color: var(--dsw-alias-label-primary); }
+.dsh-cli-native-user { display: flex; justify-content: flex-end; margin: 16px 0 0; }
+/* measured: #EDF3FE, radius 20, padding 10/16, no border, 14/22, max 521px of
+   the 742px column (0.702 of the column, capped at 82%) */
+.dsh-cli-native-bubble { max-width: min(calc(var(--dcli-column) * 0.702), 82%); padding: 10px 16px;
+  border: 0; border-radius: 20px; background: var(--dcli-bubble);
+  white-space: pre-wrap; font-size: 14px; line-height: 22px; word-break: break-word; }
+.dsh-cli-native-answer { margin: 16px 0 0; }
+.dsh-cli-native-answer > :first-child { margin-top: 0; }
+.dsh-cli-native .dsh-cli-p { margin: 16px 0 0; white-space: pre-wrap; }
+.dsh-cli-native .dsh-cli-h { margin: 32px 0 16px; font-weight: 700; line-height: 1.4; }
+.dsh-cli-native .dsh-cli-h1 { font-size: 21px; line-height: 30px; }
+.dsh-cli-native .dsh-cli-h2 { font-size: 19px; line-height: 28px; }
+.dsh-cli-native .dsh-cli-h3 { font-size: 18px; line-height: 26px; }
+.dsh-cli-native .dsh-cli-h4, .dsh-cli-native .dsh-cli-h5, .dsh-cli-native .dsh-cli-h6 {
+  margin: 16px 0 0; font-size: 14px; line-height: 24px; font-weight: 600; }
+.dsh-cli-native .dsh-cli-list { margin: 16px 0 0; padding-left: 18px; }
+.dsh-cli-native .dsh-cli-list li { margin: 0; }
+.dsh-cli-native .dsh-cli-list li + li { margin-top: 6px; }
+.dsh-cli-native .dsh-cli-quote { margin: 16px 0 0; padding: 0 0 0 14px;
+  border-left: 2px solid var(--dcli-rule); color: var(--dsw-alias-label-primary); }
+.dsh-cli-native .dsh-cli-table { width: 100%; margin: 16px 0 0; font-size: 13px; line-height: 22px;
+  border-collapse: collapse; }
+.dsh-cli-native .dsh-cli-table th, .dsh-cli-native .dsh-cli-table td { padding: 10px 16px;
+  border: 0; border-bottom: 0.5px solid var(--dsw-alias-border-l2, #0000001a); text-align: left;
+  background: transparent; vertical-align: top; }
+.dsh-cli-native .dsh-cli-table th { font-weight: 500;
+  border-bottom-color: var(--dsw-alias-border-l3, #0000001f); }
+.dsh-cli-native .dsh-cli-table tr > :first-child { padding-left: 0; }
+.dsh-cli-native .dsh-cli-table tr > :last-child { padding-right: 0; }
+.dsh-cli-native .dsh-cli-table tbody tr:nth-child(even) { background: transparent; }
+.dsh-cli-native .dsh-cli-code { background: var(--dcli-code-inline);
+  border: 0.5px solid var(--dcli-rule); border-radius: 8px; padding: 0 5px;
+  font-size: 0.875em; font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .dsh-cli-native .dsh-cli-link { color: var(--dsw-alias-brand-primary); }
-.dsh-cli-native-code { margin: 0 0 0.7em; border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dcli-radius); overflow: hidden; background: var(--dsw-alias-bg-layer-1); }
-.dsh-cli-native-code-bar { display: flex; align-items: center; gap: 8px; padding: 3px 8px;
-  background: var(--dsw-alias-bg-layer-1); border-bottom: 1px solid var(--dsw-alias-border-l1);
-  font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-native-code { margin: 16px 0 11px; border: 0; border-radius: 16px; overflow: hidden;
+  background: var(--dcli-code-bg); }
+.dsh-cli-native-code-bar { display: flex; align-items: center; gap: 12px; padding: 9px 14px;
+  background: var(--dcli-code-bg); border-bottom: 0; border-radius: 16px 16px 0 0;
+  font-size: 11px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
 .dsh-cli-native-code-lang { flex: 1 1 auto; min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
-.dsh-cli-native-code-copy { margin-left: auto; background: none;
-  border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px;
+.dsh-cli-native-code-copy { margin-left: auto; background: none; border: 0; border-radius: 8px;
   color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px;
-  padding: 0 6px; cursor: pointer; }
-.dsh-cli-native-code-copy:hover { color: var(--dsw-alias-brand-primary);
-  border-color: var(--dsw-alias-border-l2); }
-.dsh-cli-native-code-pre { margin: 0; padding: 7px 10px; overflow-x: auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px; line-height: 1.55; color: var(--dsw-alias-label-primary); }
-.dsh-cli-native-think { margin: 3px 0 5px; font-size: 12.5px; color: var(--dsw-alias-label-secondary); }
+  padding: 0 4px; cursor: pointer; }
+.dsh-cli-native-code-copy:hover { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-native-code-pre { margin: 0; padding: 6px 22px 20px; overflow-x: auto;
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px; line-height: 19px; color: var(--dsw-alias-label-primary); }
+.dsh-cli-native-think { margin: 0; font-size: 13px; line-height: 24px;
+  color: var(--dsw-alias-label-secondary); }
 .dsh-cli-native-think, .dsh-cli-native-tool-result, .dsh-cli-native-output { display: block; width: 100%; box-sizing: border-box; }
 .dsh-cli-native-think > summary, .dsh-cli-native-tool-result > summary, .dsh-cli-native-output > summary { display: block; min-width: 0; }
 .dsh-cli-native-think-body, .dsh-cli-native-tool-pre { width: 100%; box-sizing: border-box; }
-.dsh-cli-native-output { margin: 3px 0 5px; font-size: 12.5px; color: var(--dsw-alias-label-secondary); }
-.dsh-cli-native-output > summary { cursor: pointer; list-style: none; padding: 1px 0; }
+.dsh-cli-native-output { margin: 0; font-size: 13px; line-height: 24px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-native-output > summary { cursor: pointer; list-style: none; padding: 0; }
 .dsh-cli-native-output > summary::-webkit-details-marker { display: none; }
 .dsh-cli-native-output > summary::before { content: '\\25B8 '; opacity: .7; }
 .dsh-cli-native-output[open] > summary::before { content: '\\25BE '; }
 .dsh-cli-pulse { color: var(--dsw-alias-brand-primary); animation: dsh-cli-pulse 1.4s ease-in-out infinite; }
 @keyframes dsh-cli-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-.dsh-cli-native-think > summary { cursor: pointer; list-style: none; padding: 1px 0; }
+.dsh-cli-native-think > summary { cursor: pointer; list-style: none; padding: 0; }
 .dsh-cli-native-think > summary::-webkit-details-marker { display: none; }
 .dsh-cli-native-think > summary::before { content: '\\25B8 '; opacity: .7; }
 .dsh-cli-native-think[open] > summary::before { content: '\\25BE '; }
-.dsh-cli-native-think-body { margin: 3px 0 3px 4px; padding: 2px 0 2px 10px;
-  border-left: 2px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary);
-  white-space: pre-wrap; }
-.dsh-cli-native-tool { margin: 2px 0; border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dcli-radius); background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
-.dsh-cli-native-tool-head { display: flex; align-items: baseline; gap: 6px; padding: 4px 8px;
-  font-size: 12.5px; line-height: 1.5; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
-.dsh-cli-native-tool-icon { flex: 0 0 auto; opacity: .85; }
-.dsh-cli-native-tool-name { flex: 0 0 auto;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--dsw-alias-label-primary); }
+.dsh-cli-native-think-body { margin: 2px 0 0; padding: 0 0 0 14px;
+  border-left: 2px solid var(--dcli-rule); color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap; font-size: 13px; line-height: 22px; }
+/* one 24px line: 16px icon, 13/24 title, 2px dot, 13/24 summary */
+.dsh-cli-native-tool { margin: 0; border: 0; border-radius: 0; background: transparent; overflow: visible; }
+.dsh-cli-native-tool-head { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0;
+  font-size: 13px; line-height: 24px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.dsh-cli-native-tool-icon { flex: 0 0 16px; width: 16px; height: 16px; font-size: 13px;
+  line-height: 16px; text-align: center; opacity: 1; }
+.dsh-cli-native-tool-name { flex: 0 0 auto; font-family: inherit; color: var(--dsw-alias-label-primary); }
+.dsh-cli-native-tool-dot { flex: 0 0 2px; width: 2px; height: 2px; border-radius: 50%;
+  background: var(--dsw-alias-label-secondary); opacity: .6; }
 .dsh-cli-native-tool-args { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
-.dsh-cli-native-tool-result { border-top: 1px solid var(--dsw-alias-border-l1); }
-.dsh-cli-native-tool-result > summary { cursor: pointer; list-style: none; padding: 2px 8px;
-  font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
+  font-family: inherit; font-size: 13px; }
+.dsh-cli-native-tool-result { border-top: 0; }
+.dsh-cli-native-tool-result > summary { cursor: pointer; list-style: none; padding: 0;
+  font-size: 13px; line-height: 24px; color: var(--dsw-alias-label-secondary); }
 .dsh-cli-native-tool-result > summary::-webkit-details-marker { display: none; }
 .dsh-cli-native-tool-result > summary::before { content: '\\25B8 '; opacity: .7; }
 .dsh-cli-native-tool-result[open] > summary::before { content: '\\25BE '; }
-.dsh-cli-native-tool-pre { margin: 0; padding: 6px 8px; border-top: 1px solid var(--dsw-alias-border-l1);
-  background: var(--dsw-alias-bg-base);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px;
-  line-height: 1.55; color: var(--dsw-alias-label-secondary); white-space: pre-wrap;
+.dsh-cli-native-tool-pre { margin: 4px 0 11px; padding: 6px 22px 20px; border: 0; border-radius: 16px;
+  background: var(--dcli-code-bg);
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px;
+  line-height: 19px; color: var(--dsw-alias-label-secondary); white-space: pre-wrap;
   word-break: break-word; max-height: 320px; overflow: auto; }
 .dsh-cli-native-note { margin: 4px 0; padding: 3px 8px; border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 6px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary);
@@ -3059,9 +3366,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-status-section { border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dcli-radius); padding: 6px 10px; }
 .dsh-cli-status-title { font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-secondary);
   margin: 0 0 4px; letter-spacing: .04em; }
-.dsh-cli-activity { flex: none; padding: 2px var(--dcli-pad-x) 4px; font-size: 11px; line-height: 1.4;
-  color: var(--dsw-alias-brand-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dsh-cli-activity.is-warn { color: var(--dsw-alias-state-warn-primary); }
 .dsh-cli-status-pre { margin: 6px 0 0; padding: 6px 8px; border: 1px solid var(--dcli-border); border-radius: 6px;
   background: var(--dcli-surface-2); color: var(--dsw-alias-label-secondary);
   font: 10.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -3609,21 +3913,20 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     /**
      * Keep a pinned transcript glued to the bottom.
      *
-     * The old effect only ran on `[rows.length, sessionId, mode, overlay]`, so
-     * two real growth paths were invisible to it: the first layout pass (the
-     * CLI view has no height until it measures itself, so there was no
-     * scrollable node to pin) and every `renderLimit` batch (80 -> 200 -> ...,
-     * same row count, taller content). It runs on every commit and on any
-     * resize of the flow or the column around it; when `pinned` is false it
-     * never touches the position.
+     * Runs on every commit and on any resize of the content node. The content
+     * node is the only observed box: after 1.0.5 the column around it never
+     * scrolls, so observing a parent only produced a second writer for the
+     * same position. While a mount/session restore owns the position the
+     * follow stays out of the way.
      */
-    function usePinnedFollow(flowRef, pinned) {
+    function usePinnedFollow(flowRef, pinned, restoringRef) {
       const followRef = React.useRef(() => false)
       const binderRef = React.useRef(null)
       followRef.current = () => {
+        if (restoringRef && restoringRef.current === true) return false
         const flow = flowRef.current
         if (!flow) return false
-        return followBottom(scrollerOf(flow), pinned.current === true)
+        return followBottom(scrollerOf(flow), pinned.current === true, writeScrollTop)
       }
       if (binderRef.current === null) {
         binderRef.current = createNodeBinder(node => {
@@ -3632,10 +3935,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           if (typeof ResizeObserver !== 'function') return null
           const observer = new ResizeObserver(() => { followRef.current() })
           observer.observe(node)
-          // The column around the flow resizes when the window, the side
-          // panels or the host composer visibility change; the flow's own box
-          // changes when the CLI view finally gets its height.
-          if (node.parentElement) observer.observe(node.parentElement)
           return () => observer.disconnect()
         })
       }
@@ -3652,24 +3951,26 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     function TranscriptView(props) {
       const {
         t, mode, displayRows, segments, expanded, setExpanded, groups, setGroups,
-        flowRef, pinned, setNotice, markdownCache,
+        flowRef, pinned, setNotice, markdownCache, keys,
       } = props
+      const keyAt = index => (keys && keys[index] !== undefined ? keys[index] : String(index))
       const renderMarkdown = (key, text, prefix, options) => {
         if (markdownCache === undefined || markdownCache === null) return markdownBlocks(h, text, prefix, options)
         return markdownCache.render(key, () => markdownBlocks(h, text, prefix, options))
       }
-        function renderLogRow(row, index) {
+        function renderLogRow(row, index, key) {
+          const rowKey = key === undefined ? keyAt(index) : key
           if (row.full !== undefined && row.diff === undefined) {
             // Native <details> so expansion works even if a synthetic click is
             // swallowed by an embedding surface.
             return h('details', {
-              key: `r${index}`,
+              key: `r${rowKey}`,
               className: `dsh-cli-details ${row.tone}`,
               'data-turn': row.turn === undefined ? undefined : String(row.turn),
-              open: expanded[index] === true,
+              open: expanded[rowKey] === true,
               onToggle: event => {
                 const next = event.currentTarget.open
-                setExpanded(value => (value[index] === next ? value : { ...value, [index]: next }))
+                setExpanded(value => (value[rowKey] === next ? value : { ...value, [rowKey]: next }))
               },
             }, [
               h('summary', { key: 's', className: `dsh-cli-row ${row.tone}` }, [
@@ -3694,10 +3995,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }
           const collapsible = row.full !== undefined || row.diff !== undefined
           return h('div', {
-            key: `r${index}`,
+            key: `r${rowKey}`,
             className: `dsh-cli-row ${row.tone}${collapsible ? ' dsh-cli-row-collapsible' : ''}`,
             'data-turn': row.turn === undefined ? undefined : String(row.turn),
-            onClick: collapsible ? () => setExpanded(value => ({ ...value, [index]: !value[index] })) : undefined,
+            onClick: collapsible ? () => setExpanded(value => ({ ...value, [rowKey]: !value[rowKey] })) : undefined,
           }, [
             row.dot === undefined ? null : h('span', { key: 'dot', className: `dsh-cli-dot dsh-cli-dot-${row.dot}` }),
             row.sha === undefined ? null : h('img', {
@@ -3707,7 +4008,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               src: `/api/dsh-cli/attachment?sha=${row.sha}`,
               alt: row.sha.slice(0, 8),
             }),
-            row.diff !== undefined && expanded[index]
+            row.diff !== undefined && expanded[rowKey]
               ? h('pre', { key: 'diff', className: 'dsh-cli-pre dsh-cli-diff' }, row.diff.map((line, i) => h('div', {
                 key: i,
                 className: line.startsWith('+') ? 'dsh-cli-add' : line.startsWith('-') ? 'dsh-cli-del' : undefined,
@@ -3716,7 +4017,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 line,
               ])))
               : h('span', { key: 'txt' }, (() => {
-                const value = row.full !== undefined && expanded[index] ? row.full : row.text
+                const value = row.full !== undefined && expanded[rowKey] ? row.full : row.text
                 if (typeof value !== 'string' || value === '') return []
                 const segments = ansiSegments(value)
                 if (segments.length === 1 && segments[0].className === undefined) return linkify(h, value, OPEN)
@@ -3728,8 +4029,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               key: 'diffToggle',
               type: 'button',
               className: 'dsh-cli-more',
-              onClick: event => { event.stopPropagation(); setExpanded(value => ({ ...value, [index]: !value[index] })) },
-            }, expanded[index] ? t('row.less') : t('row.expand')),
+              onClick: event => { event.stopPropagation(); setExpanded(value => ({ ...value, [rowKey]: !value[rowKey] })) },
+            }, expanded[rowKey] ? t('row.less') : t('row.expand')),
             row.path === undefined ? null : h('button', {
               key: 'open',
               type: 'button',
@@ -3741,8 +4042,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               key: 'more',
               type: 'button',
               className: 'dsh-cli-more',
-              onClick: () => setExpanded(value => ({ ...value, [index]: !value[index] })),
-            }, expanded[index] ? t('row.less') : t('row.expand')) : null,
+              onClick: () => setExpanded(value => ({ ...value, [rowKey]: !value[rowKey] })),
+            }, expanded[rowKey] ? t('row.less') : t('row.expand')) : null,
             row.tone === 'assistant' || row.tone === 'user' ? h('button', {
               key: 'copy',
               type: 'button',
@@ -3767,7 +4068,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               className: 'dsh-cli-group-toggle',
               onClick: () => setGroups(value => ({ ...value, [segment.start]: !open })),
             }, `${open ? '▾' : '▸'} ${segment.items.length} ${t('row.steps')}`),
-            ...(open ? segment.items.map(item => renderLogRow(item.row, item.index)) : []),
+            ...(open ? segment.items.map(item => renderLogRow(item.row, item.index, item.key)) : []),
           ])
         }
 
@@ -3788,11 +4089,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
          * output folded into a native `<details>`. Reads only shared row fields.
          */
         function renderNativeToolCard(row, index, outputs, expanded, setExpanded) {
+          const rowKey = keyAt(index)
           const edit = row.tone === 'edit'
           const head = edit
             ? [
               h('span', { key: 'i', className: 'dsh-cli-native-tool-icon' }, '\u270E'),
               h('span', { key: 'n', className: 'dsh-cli-native-tool-name' }, t('native.edit')),
+              h('span', { key: 'dot', className: 'dsh-cli-native-tool-dot' }),
               h('span', {
                 key: 'a',
                 className: 'dsh-cli-native-tool-args',
@@ -3802,6 +4105,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             : [
               h('span', { key: 'i', className: 'dsh-cli-native-tool-icon' }, nativeToolIcon(row.toolName)),
               h('span', { key: 'n', className: 'dsh-cli-native-tool-name' }, `${String(row.toolName || 'tool')}${row.streaming === true ? '…' : ''}`),
+              h('span', { key: 'dot', className: 'dsh-cli-native-tool-dot' }),
               h('span', {
                 key: 'a',
                 className: 'dsh-cli-native-tool-args',
@@ -3833,7 +4137,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const seconds = outputs.length > 0 && outputs[0].row.seconds !== undefined
               ? outputs[0].row.seconds
               : undefined
-            const detailKey = `toolout:${row.turn === undefined ? 'x' : row.turn}:${index}`
+            const detailKey = `${rowKey}:out`
             children.push(h('details', {
               key: 'b',
               className: 'dsh-cli-native-tool-result',
@@ -3845,7 +4149,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             ]))
           }
           return h('div', {
-            key: `nt${index}`,
+            key: `nt${rowKey}`,
             className: 'dsh-cli-native-tool',
             'data-turn': row.turn === undefined ? undefined : String(row.turn),
           }, children)
@@ -3887,8 +4191,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
             if (row.tone === 'reason') {
               const body = row.full !== undefined ? String(row.full) : String(row.text || '')
-              const chars = row.chars !== undefined ? row.chars : body.length
-              const thinkKey = `think:${row.turn === undefined ? 'x' : row.turn}:${index}`
+              // Native folds thinking to "Think" plus a one-line preview of the
+              // body instead of a character count.
+              const previewLine = String(body).split('\n').map(line => line.trim()).find(line => line !== '') || ''
+              const previewText = previewLine.length > 72 ? `${previewLine.slice(0, 72)}…` : previewLine
+              const thinkKey = keyAt(index)
               nodes.push(h('details', {
                 key: nextKey(),
                 className: 'dsh-cli-native-think',
@@ -3898,7 +4205,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               }, [
                 h('summary', { key: 's' }, [
                   row.streaming === true ? h('span', { key: 'd', className: 'dsh-cli-pulse' }, '● ') : null,
-                  `${row.streaming === true ? t('native.thinkingNow') : t('native.thinking')} \u00B7 ${row.seconds !== undefined ? `${row.seconds}s` : `${chars} ${t('native.chars')}`}`,
+                  `${t('native.think')}${previewText === '' ? '' : `  ${previewText}`}`,
                 ]),
                 h('div', { key: 'b', className: 'dsh-cli-native-think-body' }, body),
               ]))
@@ -3920,7 +4227,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               const text = stripAnsi(String(row.text || ''))
               if (row.tone === 'output') {
                 const lines = CORE.countLines(String(row.text || ''))
-                const outKey = `out:${row.turn === undefined ? 'x' : row.turn}:${index}`
+                const outKey = keyAt(index)
                 nodes.push(h('details', {
                   key: nextKey(),
                   className: 'dsh-cli-native-output',
@@ -3972,51 +4279,150 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           className: 'dsh-cli-flow',
           ref: flowRef,
           onScroll: event => {
+            // Only the reader moves the transcript: a write the panel made
+            // itself (follow, restore, to-bottom) is not a position change.
+            if (SCROLL_WRITER.programmatic > 0) return
             const node = event.currentTarget
             pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32
           },
         },
-        displayRows.length === 0
-          ? h('div', { className: 'dsh-cli-empty' }, [
-            h('div', { key: 'a' }, t('panel.empty')),
-            h('div', { key: 'b', className: 'dsh-cli-empty-hint' }, t('panel.emptyHint')),
-          ])
-          : MODES[mode].project({
-            rows: displayRows,
-            native: () => h('div', { key: 'native', className: 'dsh-cli-native' }, renderNative(displayRows, expanded, setExpanded)),
-            cards: () => groupRows(displayRows).map((group, index) => h(
-              'div',
-              { key: index, className: `dsh-cli-card ${group.tone}`, 'data-turn': (group.rows.find(r => r.turn !== undefined) || {}).turn },
-              group.tone === 'meta'
-                ? group.rows.map((row, rowIndex) => renderLogRow(row, displayRows.indexOf(row) >= 0 ? displayRows.indexOf(row) : rowIndex))
-                : [
-                  ...renderMarkdown(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n').replace(/^❯ /, ''), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }),
-                  h('button', {
-                    key: 'copy',
-                    type: 'button',
-                    className: 'dsh-cli-more',
-                    title: t('row.copy'),
-                    onClick: () => {
-                      const text = group.rows.map(row => row.text).join('\n').replace(/^❯ /, '')
-                      if (navigator.clipboard && navigator.clipboard.writeText) {
-                        navigator.clipboard.writeText(text).then(() => setNotice(t('row.copied'))).catch(() => {})
-                      }
-                    },
-                  }, '⧉'),
-                ],
-            )),
-            log: () => segments.map(segment => (segment.kind === 'row' ? renderLogRow(segment.row, segment.index) : renderGroup(segment))),
-          }),
+        h('div', { className: 'dsh-cli-column' },
+          displayRows.length === 0
+            ? h('div', { className: 'dsh-cli-empty' }, [
+              h('div', { key: 'a' }, t('panel.empty')),
+              h('div', { key: 'b', className: 'dsh-cli-empty-hint' }, t('panel.emptyHint')),
+            ])
+            : MODES[mode].project({
+              rows: displayRows,
+              native: () => h('div', { key: 'native', className: 'dsh-cli-native' }, renderNative(displayRows, expanded, setExpanded)),
+              cards: () => groupRows(displayRows).map((group, index) => h(
+                'div',
+                { key: index, className: `dsh-cli-card ${group.tone}`, 'data-turn': (group.rows.find(r => r.turn !== undefined) || {}).turn },
+                group.tone === 'meta'
+                  ? group.rows.map((row, rowIndex) => {
+                    const at = displayRows.indexOf(row)
+                    return renderLogRow(row, at >= 0 ? at : rowIndex, at >= 0 ? keyAt(at) : undefined)
+                  })
+                  : [
+                    ...renderMarkdown(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n').replace(/^❯ /, ''), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }),
+                    h('button', {
+                      key: 'copy',
+                      type: 'button',
+                      className: 'dsh-cli-more',
+                      title: t('row.copy'),
+                      onClick: () => {
+                        const text = group.rows.map(row => row.text).join('\n').replace(/^❯ /, '')
+                        if (navigator.clipboard && navigator.clipboard.writeText) {
+                          navigator.clipboard.writeText(text).then(() => setNotice(t('row.copied'))).catch(() => {})
+                        }
+                      },
+                    }, '⧉'),
+                  ],
+              )),
+              log: () => segments.map(segment => (segment.kind === 'row' ? renderLogRow(segment.row, segment.index, segment.key) : renderGroup(segment))),
+            }),
+        ),
       )
     }
 
     const Transcript = typeof React.memo === 'function' ? React.memo(TranscriptView) : TranscriptView
 
     /** Session picker root: /resume, forcePicker and the "+" menu all use it. */
-    /** The composer plus its chips, notices and queue dock. */
-    /** Its own 1s tick; the panel must not re-render while running. */
-    function ActivityLine(props) {
-      const { running, steps, lastEventAt } = props
+    const ICON_PLUS = { d: 'M8 3v10M3 8h10' }
+    const ICON_CHEVRON = { d: 'M4 6l4 4 4-4' }
+    const ICON_SHIELD = { d: 'M8 1.8l5 1.9v3.6c0 4-2.6 5.6-5 6.7-2.4-1.1-5-2.7-5-6.7V3.7z' }
+    const ICON_GAUGE = { d: 'M8 13a5 5 0 1 1 5-5M8 8l3-2' }
+    const ICON_DB = { d: 'M3 4.5c0-1 2.2-1.8 5-1.8s5 .8 5 1.8-2.2 1.8-5 1.8-5-.8-5-1.8zM3 4.5v7c0 1 2.2 1.8 5 1.8s5-.8 5-1.8v-7' }
+    const ICON_CONTEXT = { d: 'M2.5 11a5.5 5.5 0 1 1 11 0z' }
+
+    function LineIcon(props) {
+      const paths = props.paths || []
+      return h('svg', {
+        width: props.size || 16,
+        height: props.size || 16,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.3,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+      }, paths.map((d, index) => h('path', { key: index, d })))
+    }
+
+    /**
+     * Composer row 1: attachment, permission chip, model chip — the native
+     * composer's own controls. Both chips are real controls: the permission
+     * chip writes through `/permission <preset>`, the model chip opens the
+     * same picker as Opt+P.
+     */
+    function ComposerBar(props) {
+      const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onPickFiles, fileRef } = props
+      const described = modelLabel || describeModel(face)
+      // A panel without a bound Session (the main view before a session is
+      // picked) has no modelSelection projection. Keep the chip visible and
+      // labelled so it still opens the same picker as Opt+P; never invent a
+      // model name.
+      const model = described === '' || described === '—' ? t('composer.model') : described
+      const permissionLabel = permissionLabelOf(t, permissionValue)
+      return h('div', { className: 'dsh-cli-cbar' }, [
+        h('button', {
+          key: 'add',
+          type: 'button',
+          className: 'dsh-cli-cadd',
+          title: t('composer.attach'),
+          'aria-label': t('composer.attach'),
+          onClick: () => { if (fileRef && fileRef.current) fileRef.current.click() },
+        }, h(LineIcon, { paths: [ICON_PLUS.d], size: 14 })),
+        h('input', {
+          key: 'file',
+          ref: fileRef,
+          type: 'file',
+          multiple: true,
+          hidden: true,
+          onChange: event => {
+            const files = event.target && event.target.files ? Array.from(event.target.files) : []
+            if (typeof onPickFiles === 'function' && files.length > 0) onPickFiles(files)
+            if (event.target) event.target.value = ''
+          },
+        }),
+        permissionLabel === '' ? null : h('button', {
+          key: 'perm',
+          type: 'button',
+          className: 'dsh-cli-cchip dsh-cli-cperm',
+          title: `${t('composer.permission')}: ${permissionLabel}`,
+          'aria-label': `${t('composer.permission')}: ${permissionLabel}`,
+          'aria-haspopup': 'menu',
+          onClick: onOpenPermission,
+        }, [
+          h(LineIcon, { key: 'i', paths: [ICON_SHIELD.d] }),
+          h('span', { key: 'l', className: 'dsh-cli-cchip-label' }, permissionLabel),
+          h(LineIcon, { key: 'c', paths: [ICON_CHEVRON.d], size: 14 }),
+        ]),
+        h('span', { key: 'spacer', className: 'dsh-cli-cspacer' }),
+        h('button', {
+          key: 'model',
+          type: 'button',
+          className: 'dsh-cli-cchip dsh-cli-cmodel',
+          title: `${t('composer.model')}: ${model}`,
+          'aria-label': `${t('composer.model')}: ${model}`,
+          'aria-haspopup': 'menu',
+          onClick: onOpenModel,
+        }, [
+          h('span', { key: 'l', className: 'dsh-cli-cchip-label' }, model),
+          h(LineIcon, { key: 'c', paths: [ICON_CHEVRON.d], size: 14 }),
+        ]),
+      ])
+    }
+
+    /**
+     * Composer row 2: the status strip. Values come from `hudSnapshot.stats`,
+     * which follows the native formulas; a value that cannot be derived is
+     * omitted rather than invented. The running line is the first segment, so
+     * it never changes the row height.
+     */
+    function StatusRow(props) {
+      const { t, hud, running, steps, lastEventAt } = props
       const [, tick] = React.useState(0)
       const [startedAt, setStartedAt] = React.useState(() => (running ? Date.now() : null))
       React.useEffect(() => {
@@ -4026,22 +4432,60 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         if (timer && typeof timer.unref === 'function') timer.unref()
         return () => clearInterval(timer)
       }, [running])
-      if (!running) return null
-      const start = startedAt === null ? Date.now() : startedAt
-      const elapsed = Math.max(0, Math.floor((Date.now() - start) / 1000))
-      const stalled = typeof lastEventAt === 'number' && Date.now() - lastEventAt > 15000
-      return h('div', { className: `dsh-cli-activity${stalled ? ' is-warn' : ''}` }, activityText(elapsed, steps, stalled))
-    }
-
-    /** One-line status bar; the build marker lives here in every pane/view. */
-    function HudBar(props) {
-      const { t, hud } = props
-      return h('div', { className: 'dsh-cli-hud' }, [
-        h('span', { key: 'l', className: 'dsh-cli-hud-left' }, hud.left.join('   ·   ')),
-        h('span', { key: 'r', className: 'dsh-cli-hud-right' }, hud.right.join(' · ')),
-        // The bar is hidden in panes (hideTabs), so the build marker lives here.
-        h('span', { key: 'v', className: 'dsh-cli-hud-version', title: t('panel.label') }, `v${VERSION}`),
-      ])
+      const stats = hud && hud.stats ? hud.stats : {}
+      let activityTextValue = ''
+      if (running) {
+        const start = startedAt === null ? Date.now() : startedAt
+        const elapsed = Math.max(0, Math.floor((Date.now() - start) / 1000))
+        const stalled = typeof lastEventAt === 'number' && Date.now() - lastEventAt > 15000
+        activityTextValue = activityText(elapsed, stats.steps === undefined ? steps : stats.steps, stalled)
+      }
+      const turns = Number(stats.turns) || 0
+      const stepCount = Number(stats.steps) || 0
+      const activityLabel = `${t('composer.turns', { turns })} ${t('composer.steps', { steps: stepCount })}`
+      const tps = typeof stats.tps === 'number' && stats.tps > 0 ? Math.round(stats.tps) : null
+      const total = typeof stats.totalTokens === 'number' && stats.totalTokens > 0 ? shortNumber(stats.totalTokens) : null
+      const cachePct = typeof stats.cacheHit === 'number' ? Math.round(stats.cacheHit * 100) : null
+      const contextPct = typeof stats.contextPercent === 'number' ? stats.contextPercent : null
+      const usageLabel = total === null && cachePct === null ? '' : [
+        total === null ? null : `${total} tok`,
+        cachePct === null ? null : `${t('composer.cacheHit')} ${cachePct}%`,
+      ].filter(Boolean).join(' · ')
+      const nodes = [
+        h('span', {
+          key: 'activity',
+          className: 'dsh-cli-pill dsh-cli-stat-activity',
+          title: running ? activityTextValue : activityLabel,
+          'aria-label': `${activityLabel}${tps === null ? '' : ` · ${tps} tok/s`}`,
+        }, [
+          h(LineIcon, { key: 'i', paths: [ICON_GAUGE.d], size: 14 }),
+          running ? h('span', { key: 'r', className: 'dsh-cli-stat-run' }, `${activityTextValue}  ·  `) : null,
+          h('span', { key: 'l', className: 'dsh-cli-label' }, activityLabel),
+          tps === null ? null : [
+            h('span', { key: 's', className: 'dsh-cli-csep' }, '·'),
+            h('span', { key: 't', className: 'dsh-cli-stat-tps', title: stats.tpsEstimated === true ? t('composer.tpsEstimate') : undefined }, `${stats.tpsEstimated === true ? '≈' : ''}${tps} tok/s`),
+          ],
+        ]),
+      ]
+      if (usageLabel !== '') {
+        nodes.push(h('span', {
+          key: 'usage',
+          className: 'dsh-cli-pill dsh-cli-stat-usage',
+          title: t('composer.usageHint'),
+          'aria-label': usageLabel,
+        }, [h(LineIcon, { key: 'i', paths: [ICON_DB.d], size: 14 }), h('span', { key: 'l', className: 'dsh-cli-label' }, usageLabel)]))
+      }
+      if (contextPct !== null) {
+        nodes.push(h('span', {
+          key: 'context',
+          className: 'dsh-cli-pill dsh-cli-stat-context',
+          title: t('composer.contextHint'),
+          'aria-label': `${contextPct}%`,
+        }, [h(LineIcon, { key: 'i', paths: [ICON_CONTEXT.d], size: 14 }), h('span', { key: 'l', className: 'dsh-cli-label' }, `${contextPct}%`)]))
+      }
+      nodes.push(h('span', { key: 'spacer', className: 'dsh-cli-cspacer' }))
+      nodes.push(h('span', { key: 'v', className: 'dsh-cli-hud-version', title: t('panel.label') }, `v${VERSION}`))
+      return h('div', { className: 'dsh-cli-stats' }, nodes)
     }
 
     function PaneTabs(props) {
@@ -4153,12 +4597,24 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
 
       React.useEffect(() => draft.attach(setValue), [draft])
-      React.useEffect(() => {
+      // Self-growth reads its cap from the stylesheet (--dcli-input-max): one
+      // number, one place, and CSS max-height keeps the same limit. Past the
+      // cap the textarea scrolls inside itself instead of growing the column.
+      const inputMax = () => {
         const node = inputRef.current
-        if (!node) return
+        const root = node && typeof node.closest === 'function' ? node.closest('.dsh-cli-root') : null
+        if (root && typeof getComputedStyle === 'function') {
+          const px = parseFloat(getComputedStyle(root).getPropertyValue('--dcli-input-max'))
+          if (Number.isFinite(px) && px > 0) return px
+        }
+        return 168
+      }
+      const resizeInput = node => {
+        if (!node || !node.style) return
         node.style.height = 'auto'
-        node.style.height = `${Math.min(node.scrollHeight, 260)}px`
-      }, [value])
+        node.style.height = `${Math.min(Number(node.scrollHeight) || 0, inputMax())}px`
+      }
+      React.useEffect(() => { resizeInput(inputRef.current) }, [value])
 
       // Tokens are the source of truth for attachments: deleting [img#id] or
       // [pasted #id] drops the corresponding payload immediately. The paste
@@ -4336,8 +4792,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 setOverlay(null)
               }
               const node = event.target
-              node.style.height = 'auto'
-              node.style.height = `${Math.min(node.scrollHeight, 260)}px`
+              resizeInput(node)
             },
             onKeyDown,
           }),
@@ -4393,7 +4848,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         ])),
       ]))
       return h('div', {
-            className: 'dsh-cli-root',
+            className: 'dsh-cli-root dsh-cli-picker',
             'data-panel-id': String(panelId),
             onMouseDownCapture: () => activatePanel(panelId),
             onFocusCapture: () => activatePanel(panelId),
@@ -4494,6 +4949,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const [skills, setSkills] = React.useState([])
       const [models, setModels] = React.useState([])
       const [modelNote, setModelNote] = React.useState('')
+      /** Last permission value written by this panel; the projection wins on read. */
+      const [permissionValue, setPermissionValue] = React.useState('')
       React.useEffect(() => {
         if (overlay !== null && !Object.prototype.hasOwnProperty.call(OVERLAY_SPECS, overlay)) setOverlay(null)
       }, [overlay])
@@ -4505,7 +4962,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         setViewCleared, vim, setVim, vimNormal, setVimNormal, preview, setPreview,
         targets, setTargets, histScope, setHistScope, remoteHits, setRemoteHits, remoteLoading, setRemoteLoading,
         modelLabel, setModelLabel, skills, setSkills, models, setModels,
-        modelNote, setModelNote,
+        modelNote, setModelNote, permissionValue, setPermissionValue,
       }
     }
 
@@ -4871,7 +5328,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         switchSession, canSwitchSession,
         setPickQuery, setPicking, setCursor, setFocus, setAutoPick, setDraft, clearDraftForSession, setPastes,
         setQueued, nextQueueId, setTargets, setModels, setModelNote, setPreview, setAtEntries,
-        setAtDir, setAtNote, setQuery, setGroups, setModelLabel, setRemoteHits,
+        setAtDir, setAtNote, setQuery, setGroups, setModelLabel, setModelTitle, setPermissionValue, setRemoteHits,
         setSkills, addTab, dropTab, emitIntent, serviceOf, projectionOf,
         describeModel, editSummaryOf, copyToClipboard, shortNumber, groupRows,
         markdownBlocks, linkify, stripAnsi, ansiSegments, focusRows, relativeAgo,
@@ -4895,12 +5352,49 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
             setOverlay(null)
             setModelLabel(`${entry.provider} / ${entry.name || entry.model}`)
+            setModelTitle(String(entry.name || entry.model || ''))
             setLocal(previous => previous.concat({
               tone: 'dim',
               text: `· model → ${entry.provider}/${entry.model}`,
             }))
           } catch (error) {
             setModelNote(String(error && error.message || error))
+          }
+        }
+
+        /**
+         * Switch this session's permission preset.
+         *
+         * The Host exposes the catalog read-only (`permissionPresets.catalog`)
+         * but folds the session value from `permission/preset` events, and the
+         * `/permission <preset>` command is the documented write path (the
+         * native chip submits the same command). Full access is confirmed
+         * first, like the native menu.
+         */
+        async function choosePermission(value) {
+          const face = faceRef.current
+          if (!face || sessionId === null || typeof face.command !== 'function') {
+            setNotice(t('perm.unavailable'))
+            return
+          }
+          if (value === 'danger-full-access' && typeof window !== 'undefined'
+            && typeof window.confirm === 'function' && !window.confirm(t('perm.confirmFull'))) return
+          try {
+            const result = await face.command(`/permission ${value}`)
+            if (!life.isAlive()) return
+            if (result && result.ok === false) {
+              setNotice(`${result.error.code}: ${result.error.message}`)
+              return
+            }
+            if (result && result.value && result.value.matched === false) {
+              setNotice(t('perm.unavailable'))
+              return
+            }
+            setPermissionValue(value)
+            setNotice(t('perm.switched', { name: permissionLabelOf(t, value) }))
+            setOverlay(null)
+          } catch (error) {
+            setNotice(String(error && error.message || error))
           }
         }
 
@@ -5521,7 +6015,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         isAlive: () => life.isAlive(),
       }
       return {
-        chooseModel, runningNow, usageNow, pressureNow, breakdownNow, effortNow,
+        chooseModel, choosePermission, runningNow, usageNow, pressureNow, breakdownNow, effortNow,
         maxSeqNow, assistantTexts, statusSections, chooseSession, openNewSession,
         openRewind, rewindTo, handleDroppedFiles, sendQueuedNow, sendQueuedItem, deleteQueued, flushQueued, submit,
         loadAtEntries, todosNow, historyEntries, cmdCtx,
@@ -5545,7 +6039,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           setViewCleared, vim, setVim, vimNormal, setVimNormal, preview, setPreview,
           targets, setTargets, histScope, setHistScope, remoteHits, setRemoteHits, remoteLoading, setRemoteLoading,
           modelLabel, setModelLabel, skills, setSkills, models, setModels,
-          modelNote, setModelNote,
+          modelNote, setModelNote, permissionValue, setPermissionValue,
         } = overlayHost
         // Read the catalog from the service directly instead of relying on the
         // slot's standard props: the panel must survive a runtime that does not
@@ -5819,6 +6313,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const scrollKeyRef = React.useRef(scrollStoreKey)
         scrollKeyRef.current = scrollStoreKey
         const scrollEpochRef = React.useRef({ key: null, saved: null, pending: false })
+        // True while a mount/session restore owns the position; the per-commit
+        // follow stays out of the way until it finishes.
+        const restoringRef = React.useRef(false)
         const lastScrollRef = React.useRef(null)
         const scrollFlushTimer = React.useRef(0)
 
@@ -5904,6 +6401,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           if (previous !== scrollStoreKey) flushScroll()
           const saved = readSavedScroll(scrollStoreKey)
           scrollEpochRef.current = { key: scrollStoreKey, saved, pending: scrollStoreKey !== null }
+          restoringRef.current = scrollStoreKey !== null
           // A saved middle position must keep the "new rows" effect from
           // yanking the panel to the bottom while the restore is pending.
           pinned.current = saved === null || saved.pinned === true
@@ -5923,7 +6421,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const onScroll = () => {
               const snapshot = captureScroll(node)
               if (snapshot === null) return
-              pinned.current = snapshot.pinned
+              // Only a real scroll by the reader decides the follow. A write
+              // the panel made (restore, follow, to-bottom) must not flip it.
+              if (SCROLL_WRITER.programmatic === 0) pinned.current = snapshot.pinned
               scheduleScrollFlush()
             }
             node.addEventListener('scroll', onScroll, { passive: true })
@@ -6096,10 +6596,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const rows = React.useMemo(() => (viewCleared ? [] : buildRows(entries, 600, t)), [entries, viewCleared, t])
 
         // Follow the bottom while pinned, on every commit and on any resize of
-        // the flow or its column. The old effect only depended on `rows.length`,
-        // so the first frame (no height yet) and the renderLimit batches (same
-        // row count, taller content) never got a second chance to scroll.
-        usePinnedFollow(flowRef, pinned)
+        // the content node. A pending mount/session restore owns the position,
+        // so the follow skips while it runs.
+        usePinnedFollow(flowRef, pinned, restoringRef)
 
         React.useEffect(() => {
           if (inputRef.current) inputRef.current.focus()
@@ -6136,6 +6635,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }
         }, [renderLimit, displayRows.length])
         const renderRows = displayRows.length > renderLimit ? displayRows.slice(displayRows.length - renderLimit) : displayRows
+        // Keys are derived from the whole row list and sliced in parallel with
+        // it: `renderLimit` only decides how many rows are painted, never what
+        // a row is called, so `expanded` survives a 80 -> 200 batch.
+        const allKeys = React.useMemo(() => rowKeys(displayRows), [displayRows])
+        const renderKeys = allKeys.length > renderLimit ? allKeys.slice(allKeys.length - renderLimit) : allKeys
         const lastRow = renderRows.length > 0 ? renderRows[renderRows.length - 1] : null
         const rowSignal = `${renderRows.length}:${lastRow && typeof lastRow.text === 'string' ? lastRow.text.length : 0}`
         const scrollBottom = useScrollToBottom(flowRef, rowSignal, pinned)
@@ -6143,6 +6647,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // has measured its height and the transcript has stopped growing:
         // an early write would be reset to 0 by the late layout, and a write
         // while renderLimit still prepends rows would land mid-transcript.
+        //
+        // This is the ONLY writer besides the follow and the to-bottom button.
+        // Mode / focus / expansion changes keep the snapshot but never write
+        // the position back: that second write was the +51..81px drift the
+        // user saw when a tool output was expanded mid-transcript.
         React.useEffect(() => {
           const epoch = scrollEpochRef.current
           if (epoch.key !== scrollStoreKey || !epoch.pending) return undefined
@@ -6154,6 +6663,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const deadline = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 2000
           const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
 
+          const finish = () => {
+            epoch.pending = false
+            restoringRef.current = false
+          }
           const apply = () => {
             frame = 0
             if (cancelled || !epoch.pending) return
@@ -6171,14 +6684,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               scrollHeight: height,
               clientHeight: client,
             })
-            if (Math.abs(node.scrollTop - top) > 1) node.scrollTop = top
+            if (Math.abs(node.scrollTop - top) > 1) writeScrollTop(node, top)
             // The restore owns the position now: a saved middle must not be
             // re-pinned by the follow effect that runs on the next commit.
             pinned.current = Math.max(0, height - client) - top < 32
             captureScroll(node)
             const complete = displayRows.length > 0 && renderRows.length >= displayRows.length
             if ((complete && quiet >= 2) || now() >= deadline) {
-              epoch.pending = false
+              finish()
               return
             }
             schedule()
@@ -6189,23 +6702,32 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(apply)
             else frame = setTimeout(apply, 16)
           }
-          const cancel = () => { epoch.pending = false }
+          // Any real input cancels the loop: the reader has taken over. Keyboard
+          // scrolling (PageDown / arrows / Home / End) was missing from this
+          // list, so the restore pulled the position back for up to 2s.
+          const cancel = () => { finish() }
+          const cancelKeys = event => {
+            const key = event && event.key
+            if (key === 'PageUp' || key === 'PageDown' || key === 'ArrowUp' || key === 'ArrowDown'
+              || key === 'Home' || key === 'End' || key === ' ' || key === 'Spacebar') cancel()
+          }
           apply()
-          // Scrolling while the first layout settles means the user has taken
-          // over; never keep pinning after that.
           let node = flowRef.current
           if (node && typeof node.addEventListener === 'function') {
             node.addEventListener('wheel', cancel, { passive: true })
             node.addEventListener('touchstart', cancel, { passive: true })
             node.addEventListener('pointerdown', cancel, { passive: true })
+            node.addEventListener('keydown', cancelKeys)
           }
           return () => {
             cancelled = true
+            restoringRef.current = false
             node = flowRef.current
             if (node && typeof node.removeEventListener === 'function') {
               node.removeEventListener('wheel', cancel)
               node.removeEventListener('touchstart', cancel)
               node.removeEventListener('pointerdown', cancel)
+              node.removeEventListener('keydown', cancelKeys)
             }
             if (frame) {
               if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
@@ -6213,27 +6735,38 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
           }
         }, [scrollStoreKey, renderRows.length])
-        const scrollViewKey = `${mode}|${focus ? '1' : '0'}|${Object.keys(expanded).filter(key => expanded[key]).sort().join(',')}`
-        const previousScrollKey = React.useRef(scrollViewKey)
+        const [modelTitle, setModelTitle] = React.useState('')
+        // Resolve the current selection through the Host catalog so the chip
+        // reads like the native one (display name + reasoning effort), not the
+        // raw provider/model id.
         React.useEffect(() => {
-          if (previousScrollKey.current === scrollViewKey) return undefined
-          previousScrollKey.current = scrollViewKey
-          const node = flowRef.current
-          if (!node) return undefined
-          const snapshot = scrollBottom.snapshot()
-          const restore = () => {
-            node.scrollTop = restoredScrollTop(snapshot, node.scrollHeight, node.clientHeight)
-          }
-          let frame = 0
-          if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(restore)
-          else frame = setTimeout(restore, 0)
-          const timer = setTimeout(restore, 0)
-          return () => {
-            clearTimeout(timer)
-            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
-            else clearTimeout(frame)
-          }
-        }, [scrollViewKey])
+          let alive = true
+          const sessionService = serviceOf(ctx, 'remote.session')
+          if (!sessionService || typeof sessionService.modelCatalog !== 'function') return undefined
+          sessionService.modelCatalog().then(result => {
+            if (!alive || !life.isAlive()) return
+            if (!result || result.ok === false) return
+            const groups = result.value && Array.isArray(result.value.groups) ? result.value.groups : []
+            // Prefer the optimistic label written by `chooseModel`: the
+            // projection updates a moment later, and reading only the
+            // projection re-applied the previous title after every switch.
+            const current = String(modelLabel || describeModel(faceRef.current) || '')
+            const slash = current.indexOf(' / ')
+            const provider = slash < 0 ? '' : current.slice(0, slash)
+            const model = slash < 0 ? current : current.slice(slash + 3)
+            for (const group of groups) {
+              for (const entry of group.models || []) {
+                if (group.id !== provider || (entry.id !== model && entry.name !== model)) continue
+                const effort = effortNow()
+                const suffix = effort && effort.effort ? ` · ${effort.effort}` : ''
+                setModelTitle(`${entry.name || entry.id}${suffix}`)
+                return
+              }
+            }
+          }).catch(() => {})
+          return () => { alive = false }
+        }, [sessionId, modelLabel])
+
         const actionApi = {
           t, ctx, sessions, props, fixedSessionId, faceRef, readyIdRef, pendingRef, panelIdRef,
           sessionId, entries, displayRows, allRows, rows, summary, title, ids, byId,
@@ -6247,7 +6780,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           switchSession, canSwitchSession,
           setCursor, setFocus, setAutoPick, setEntries, setDraft: draft.set, clearDraftForSession, setPastes, setQueued: updateQueued, nextQueueId,
           setTargets, setModels, setModelNote, setPreview, setAtEntries, setAtDir,
-          setAtNote, setHostCommands, setQuery, setGroups, setModelLabel,
+          setAtNote, setHostCommands, setQuery, setGroups, setModelLabel, setPermissionValue, setModelTitle,
           setHistScope, setRemoteHits, setSkills, addTab, dropTab, emitIntent,
           serviceOf, projectionOf, describeModel, editSummaryOf, copyToClipboard,
           shortNumber, groupRows, markdownBlocks, linkify, stripAnsi, ansiSegments,
@@ -6257,7 +6790,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }
         const actions = usePanelActions(actionApi)
         const {
-          submit, cmdCtx, chooseModel, openNewSession, openRewind, rewindTo,
+          submit, cmdCtx, chooseModel, choosePermission, openNewSession, openRewind, rewindTo,
           handleDroppedFiles, sendQueuedNow, sendQueuedItem, deleteQueued, flushQueued, chooseSession, statusSections,
           loadAtEntries, todosNow, historyEntries, runningNow, usageNow,
           pressureNow, breakdownNow, effortNow, maxSeqNow, assistantTexts,
@@ -6270,6 +6803,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           if (was && running !== true) flushQueued()
         }, [running, flushQueued])
         const hud = useHud(faceRef.current, entries, summary, t, [entries, summary, t, sessionId, modelLabel])
+
+        // The projection is the truth; a value just written through
+        // `/permission` is used until the projection reports it, then dropped
+        // so a change made elsewhere (native chip, another pane) shows up.
+        const permissionProjected = permissionValueOf(faceRef.current)
+        const permissionNow = permissionValue || permissionProjected
+        React.useEffect(() => {
+          if (permissionValue !== '' && permissionProjected === permissionValue) setPermissionValue('')
+        }, [permissionValue, permissionProjected])
+        React.useEffect(() => { setPermissionValue('') }, [sessionId])
+        const fileInputRef = React.useRef(null)
 
         const tabs = h(PaneTabs, {
           hidden: !(fixedSessionId === null && !props.hideTabs),
@@ -6310,20 +6854,21 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           let openGroup = null
           for (let index = 0; index < renderRows.length; index += 1) {
             const row = renderRows[index]
+            const key = renderKeys[index]
             const inGroup = row.tone === 'tool' || row.tone === 'output' || row.tone === 'edit'
             if (inGroup) {
               if (openGroup === null) {
                 openGroup = { kind: 'group', start: index, items: [] }
                 out.push(openGroup)
               }
-              openGroup.items.push({ row, index })
+              openGroup.items.push({ row, index, key })
             } else {
               openGroup = null
-              out.push({ kind: 'row', row, index })
+              out.push({ kind: 'row', row, index, key })
             }
           }
           return out
-        }, [renderRows])
+        }, [renderRows, renderKeys])
 
         const scopeLabel = t(`scope.${histScope}`)
         /** Same list the overlay body renders; title and cursor read this too. */
@@ -6370,7 +6915,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           skills, statusSections, keySheet: KEY_SHEET, models, modelNote,
           historyRef, historyNarrow,
           describeModel, faceRef, targets, rewindTo, chooseModel, paletteMoved,
-          submit,
+          submit, permissionValue: permissionNow, choosePermission,
         }
         overlayView.dispatchOverlayKey = (id, event) => dispatchOverlayKey(id, event, overlayView)
 
@@ -6447,10 +6992,37 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             ? h('span', { key: 's', className: 'dsh-cli-overlay-head-scope' }, `${scopeLabel} · Ctrl+S`)
             : null,
         ])
-        const overlayNode = overlay === null || overlayBody === null ? null : h('div', { className: 'dsh-cli-overlay' }, [
-          overlayHead,
-          overlayBody,
-        ])
+        // `/` and `@` are anchored to the input box and hang above it; every
+        // other overlay is a full-panel dialog. Both are absolute, so opening
+        // one never resizes the transcript viewport.
+        const isMenuOverlay = overlay === 'commands' || overlay === 'files' || overlay === 'permission'
+        const overlayBodyNode = overlay === null || overlayBody === null ? null : h('div', {
+          className: `dsh-cli-overlay${isMenuOverlay ? ' dsh-cli-menu' : ' dsh-cli-dialog'}`,
+        }, [overlayHead, overlayBody])
+        const menuNode = isMenuOverlay ? overlayBodyNode : null
+        const layerNode = isMenuOverlay ? null : overlayBodyNode
+
+        // The composer's height is a CSS variable (--dcli-composer-h) that the
+        // transcript reserves at its own bottom, so the input can grow without
+        // taking a single pixel away from the content viewport.
+        const composerRef = React.useRef(null)
+        const rootRef = React.useRef(null)
+        React.useEffect(() => {
+          const node = composerRef.current
+          const root = rootRef.current
+          if (!node || !root || !root.style) return undefined
+          const write = () => {
+            // The card floats 8px above the panel edge and 10px in from the
+            // sides; the transcript reserves the card plus its bottom gap.
+            const height = Math.round(node.getBoundingClientRect().height)
+            if (height > 0) root.style.setProperty('--dcli-composer-h', `${height + 16}px`)
+          }
+          write()
+          if (typeof ResizeObserver !== 'function') return undefined
+          const observer = new ResizeObserver(write)
+          observer.observe(node)
+          return () => observer.disconnect()
+        }, [sessionId])
 
 
 
@@ -6482,6 +7054,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           'div',
           {
             className: 'dsh-cli-root',
+            ref: rootRef,
             'data-panel-id': String(panelIdRef.current),
             onMouseDownCapture: () => activatePanel(panelIdRef.current),
             onFocusCapture: () => activatePanel(panelIdRef.current),
@@ -6524,84 +7097,108 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             },
           },
           h('style', null, CSS),
-          bar,
-          tabs,
-          viewMode ? h('div', { key: 'viewmode', className: 'dsh-cli-view-mode' }, h(ModeSwitcher, {
-            className: 'dsh-cli-view-mode-switcher',
-            title: t('panel.modeHint'),
-            t,
-            mode,
-            onSelect: next => setMode(next),
-          })) : null,
-          h('div', { key: 'flowwrap', className: 'dsh-cli-flow-wrap' }, [
-            h(Transcript, {
-              key: 'flow',
+          h('div', { key: 'top', className: 'dsh-cli-top' }, [
+            bar,
+            tabs,
+            viewMode ? h('div', { key: 'viewmode', className: 'dsh-cli-view-mode' }, h(ModeSwitcher, {
+              className: 'dsh-cli-view-mode-switcher',
+              title: t('panel.modeHint'),
               t,
               mode,
-              displayRows: renderRows,
-              segments,
-              expanded,
-              setExpanded,
-              groups,
-              setGroups,
-              flowRef,
-              pinned,
-              setNotice,
-              markdownCache: markdownCacheRef.current,
-            }),
-            scrollBottom.show ? h('button', {
-              key: 'bottom',
-              type: 'button',
-              className: 'dsh-cli-scroll-bottom',
-              onClick: scrollBottom.toBottom,
-              title: t('flow.toBottom'),
-            }, scrollBottom.newCount > 0
-              ? `${t('flow.newMessages')}${scrollBottom.newCount > 1 ? ` ${scrollBottom.newCount}` : ''}`
-              : t('flow.toBottom')) : null,
+              onSelect: next => setMode(next),
+            })) : null,
           ]),
-          overlayNode,
-          h(ActivityLine, {
-            key: 'activity',
-            running,
-            steps: entries.reduce((count, entry) => count + (entry && entry.event && entry.event.type === 'step/start' ? 1 : 0), 0),
-            lastEventAt: entries.length > 0 && entries[entries.length - 1].event && typeof entries[entries.length - 1].event.time === 'number'
-              ? entries[entries.length - 1].event.time
-              : null,
-          }),
-          h(InputBar, {
-            key: 'input',
-            t,
-            vim,
-            vimNormal,
-            draft,
-            inputRef,
-            keyCtxRef,
-            pastes,
-            setPastes,
-            pasteStash,
-            notice,
-            queued,
-            queueCount: queued.length,
-            hostQueueCount: pendingSessionId === sessionId && pendingItems !== null ? pendingItems.length : 0,
-            sendQueuedNow,
-            sendQueuedItem,
-            deleteQueued,
-            api: {
-              overlay,
-              summary,
-              atDir,
-              ctx,
-              serviceOf,
-              loadAtEntries,
-              setAtEntries,
-              setAtNote,
-              paletteMoved,
-              life,
-              setQuery,
-              setOverlay,
-            },
-          }),
-          h(HudBar, { t, hud }),
+          h('div', { key: 'content', className: 'dsh-cli-content' }, [
+            h('div', { key: 'flowwrap', className: 'dsh-cli-flow-wrap' }, [
+              h(Transcript, {
+                key: 'flow',
+                t,
+                mode,
+                displayRows: renderRows,
+                keys: renderKeys,
+                segments,
+                expanded,
+                setExpanded,
+                groups,
+                setGroups,
+                flowRef,
+                pinned,
+                setNotice,
+                markdownCache: markdownCacheRef.current,
+              }),
+              scrollBottom.show ? h('button', {
+                key: 'bottom',
+                type: 'button',
+                className: 'dsh-cli-scroll-bottom',
+                onClick: scrollBottom.toBottom,
+                title: t('flow.toBottom'),
+              }, scrollBottom.newCount > 0
+                ? `${t('flow.newMessages')}${scrollBottom.newCount > 1 ? ` ${scrollBottom.newCount}` : ''}`
+                : t('flow.toBottom')) : null,
+            ]),
+          ]),
+          h('div', { key: 'layer', className: 'dsh-cli-layer' }, layerNode),
+          h('div', {
+            key: 'composer',
+            ref: composerRef,
+            className: 'dsh-cli-composer',
+          }, [
+            menuNode,
+            h(InputBar, {
+              key: 'input',
+              t,
+              vim,
+              vimNormal,
+              draft,
+              inputRef,
+              keyCtxRef,
+              pastes,
+              setPastes,
+              pasteStash,
+              notice,
+              queued,
+              queueCount: queued.length,
+              hostQueueCount: pendingSessionId === sessionId && pendingItems !== null ? pendingItems.length : 0,
+              sendQueuedNow,
+              sendQueuedItem,
+              deleteQueued,
+              api: {
+                overlay,
+                summary,
+                atDir,
+                ctx,
+                serviceOf,
+                loadAtEntries,
+                setAtEntries,
+                setAtNote,
+                paletteMoved,
+                life,
+                setQuery,
+                setOverlay,
+              },
+            }),
+            h(ComposerBar, {
+              key: 'bar',
+              t,
+              face: faceRef.current,
+              modelLabel: modelTitle || modelLabel,
+              permissionValue: permissionNow,
+              onOpenModel: () => { setCursor(0); setOverlay('model') },
+              onOpenPermission: () => { setOverlay(overlay === 'permission' ? null : 'permission') },
+              onPickFiles: files => handleDroppedFiles(files),
+              fileRef: fileInputRef,
+            }),
+            h(StatusRow, {
+              key: 'hud',
+              t,
+              hud,
+              running,
+              steps: entries.reduce((count, entry) => count + (entry && entry.event && entry.event.type === 'step/start' ? 1 : 0), 0),
+              lastEventAt: entries.length > 0 && entries[entries.length - 1].event && typeof entries[entries.length - 1].event.time === 'number'
+                ? entries[entries.length - 1].event.time
+                : null,
+            }),
+          ]),
         )
       }
 
@@ -6766,6 +7363,27 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'help.keys': 'keys:',
         'help.keysList': 'Ctrl+R history (Ctrl+S cycles the scope) · Ctrl+O expand all · Ctrl+T todos · Ctrl+G turns · Ctrl+L clear view · Ctrl+S stash · Alt+P model · Esc Esc cancels a running turn or clears an idle draft · ? key sheet · Tab complete',
         'help.text': '/status  /rename <title>  /resume  /rewind  /help\nany other /line runs a Host command.',
+        'composer.attach': 'Add files or paste',
+        'composer.permission': 'Access mode',
+        'composer.model': 'Model',
+        'composer.current': 'current',
+        'composer.turns': '{turns} turns',
+        'composer.steps': '{steps} steps',
+        'composer.cacheHit': 'cache hit',
+        'composer.usageHint': 'Token usage of this session',
+        'composer.contextHint': 'Context window occupancy',
+        'composer.tpsEstimate': 'Estimated from this step\'s decode window',
+        'perm.readOnly': 'Read Only',
+        'perm.workspaceWrite': 'Workspace Write',
+        'perm.fullAccess': 'Full access',
+        'perm.auto': 'Auto review',
+        'perm.custom': 'Custom',
+        'perm.hint': 'Switches this session through the Host /permission command',
+        'perm.switched': 'permission: {name}',
+        'perm.unavailable': 'this host exposed no permission command',
+        'perm.confirmFull': 'Enable full access for this session?',
+        'overlay.permission': 'access mode',
+        'native.think': 'Think',
         'native.thinking': 'thinking',
         'native.chars': 'chars',
         'native.output': 'output',
@@ -7002,6 +7620,27 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'help.keys': '快捷键：',
         'help.keysList': 'Ctrl+R 历史（Ctrl+S 切换范围） · Ctrl+O 全部展开 · Ctrl+T 待办 · Ctrl+G 回合 · Ctrl+L 清屏 · Ctrl+S 暂存 · Alt+P 模型 · Esc Esc 中断（空闲时清草稿） · ? 快捷键表 · Tab 补全',
         'help.text': '/status  /rename <标题>  /resume  /rewind  /help\n其他 /开头的内容交给 Host 命令。',
+        'composer.attach': '添加文件或粘贴',
+        'composer.permission': '访问模式',
+        'composer.model': '模型',
+        'composer.current': '当前',
+        'composer.turns': '{turns} 轮',
+        'composer.steps': '{steps} 步',
+        'composer.cacheHit': '缓存命中',
+        'composer.usageHint': '本会话累计 token 用量',
+        'composer.contextHint': '上下文窗口占用',
+        'composer.tpsEstimate': '按本步解码窗口估算',
+        'perm.readOnly': '仅可查看',
+        'perm.workspaceWrite': '工作区内修改',
+        'perm.fullAccess': '完全权限',
+        'perm.auto': '自动审查',
+        'perm.custom': '自定义',
+        'perm.hint': '通过宿主 /permission 命令切换本会话',
+        'perm.switched': '权限：{name}',
+        'perm.unavailable': '该宿主未提供权限命令',
+        'perm.confirmFull': '为本会话启用完全权限？',
+        'overlay.permission': '访问模式',
+        'native.think': '思考',
         'native.thinking': '思考',
         'native.chars': '字',
         'native.output': '输出',
@@ -7398,15 +8037,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               key: 'add', type: 'button', className: 'dsh-cli-pane-add', title: t('panel.addSession'),
               onClick: () => setMenuFor(menuFor === pane.key ? null : pane.key),
             }, '＋'),
+            h(ModeSwitcher, {
+              key: 'mode',
+              className: 'dsh-cli-pane-mode',
+              title: t('panel.modeHint'),
+              t,
+              mode: normalizeMode(paneMode),
+              onSelect: next => setModes(map => ({ ...map, [pane.active]: next })),
+            }),
           ]),
-          h(ModeSwitcher, {
-            key: 'mode',
-            className: 'dsh-cli-pane-mode',
-            title: t('panel.modeHint'),
-            t,
-            mode: normalizeMode(paneMode),
-            onSelect: next => setModes(map => ({ ...map, [pane.active]: next })),
-          }),
           menuFor === pane.key
             ? h(CliBoundary, { key: 'picker', t }, h(CliPanel, {
               fixedSessionId: null,
@@ -7629,16 +8268,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // The conversation keeps its own composer; it is redundant while the CLI
         // view owns the input, so it is hidden while this view is mounted.
         React.useEffect(() => holdComposerHidden(), [])
-        // The host's conversation view does not constrain its child, so a plain
-        // height:100% let the panel grow with the transcript (measured 15411px,
-        // which also pushed the bar off-screen). Own the height explicitly.
-        //
-        // This has to be a LAYOUT effect: the first pass rendered `style:
-        // undefined`, so the container grew with its content and
-        // `scrollHeight == clientHeight`. The auto-scroll then found no
-        // scrollable node, returned, and nothing ever retried. Measuring before
-        // paint means the panel is already constrained on the frame the user
-        // sees, and the observer keeps it right when the column resizes.
+        // The host conversation column does not constrain its child, so CSS
+        // alone cannot always give the view a height. The measurement stays as
+        // a FALLBACK and is applied as max-height: when the column does define
+        // a height, the flex rules in `.dsh-cli-view-host` win and the cap is
+        // never reached.
         const hostRef = React.useRef(null)
         const [height, setHeight] = React.useState(null)
         const layoutEffect = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
@@ -7675,7 +8309,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         return h('div', {
           ref: hostRef,
           className: 'dsh-cli-view-host',
-          style: height === null ? undefined : { height: `${height}px` },
+          style: height === null ? undefined : { maxHeight: `${height}px` },
         }, h(CliBoundary, { t }, h(CliPanel, {
           fixedSessionId: props && props.sessionId ? props.sessionId : null,
           paneKey: 'view',

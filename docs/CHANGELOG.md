@@ -1,3 +1,58 @@
+## 1.0.5 · 布局单一写入者、四条滚动 bug 与原生视觉对齐（2026-12-10）
+
+上一次大重构在第 3 步（native 视觉）中途中断，工作区留下 1,074 行未提交改动。接手体检：`node --check` 双绿、`npm run check` 全绿（core 197 / registry 456 / render 192），diff 连贯（grid + layer + column 已落地，composer 已改为绘制），判定「可继续」，不回滚。随后完成剩余迁移，并在隔离实例（52050，1440×900）逐项实测。真机实测还抓到两个测试覆盖不到的 `ReferenceError`：`choosePermission` 的 `setPermissionValue`、`chooseModel` 的 `setModelTitle` 都没有从 panel API 解构出来——宿主命令已成功、随后 handler 抛错、菜单卡住不关；两处已修并加静态守卫断言。
+
+### 1. 结构与滚动：三层 + 两个单一写入者
+
+- `.dsh-cli-root` 保持两行网格 `auto minmax(0,1fr)`（top / content），composer **绘制**在 content 之上而不是第 3 个网格行：`grid-template-rows: auto minmax(0,1fr) auto` 的 auto 行会让 12 行草稿把 transcript 视口压掉 148 px，与「输入框 1→12 行 clientHeight 不变」的验收直接冲突。实测 flow `clientHeight` 789 → 789（改前 784 → 644）。
+- 新增 `.dsh-cli-layer { position:absolute; inset:0; z-index:20; pointer-events:none }`：`Ctrl+R` / `Opt+P` / `?` / 文件预览 / `/status` / `/resume` 全部挂在这里，不进网格；`/`、`@`、权限菜单挂在 `.dsh-cli-composer` 内、`bottom:100%` 上弹。
+- 新增 `.dsh-cli-column { max-width: var(--dcli-column); margin:0 auto; padding:16px 16px 24px }`；`--dcli-column: var(--dsh-chat-content-width, 742px)`，隔离实例实测列宽 **742.4 px**（宿主 token `clamp(680px, 742.4px, 920px)`；主视图拿不到该 token 时回退 742）。
+- `ActivityLine` 并入状态行第一段（`dsh-cli-stat-run`），composer 高度不再随活动行变化。
+- textarea 自增高只有一个上限：`--dcli-input-max: 168px`（CSS `max-height` 与 JS clamp 同读一个变量），超过后内部滚动（实测 12 行 240 px 内容 → 168 px 框，`overflow-y:auto`）。
+- `scrollerOf` 不再向上找祖先，直接返回 content 节点；`usePinnedFollow` 只 observe content。
+
+### 2. 四条滚动 bug
+
+- `Ctrl+O` 在 native 视图失效：`expanded` 原按「切片后的局部下标」存，native `<details>` 却读字符串键。`renderLimit` 切片改为与 `rowKeys()` 并排切（`renderKeys`），`Ctrl+O` 写稳定键；三种模式实测 `details[open]` 均 0 → 1 → 0。
+- 滚动单一写入者：`restore` 只在挂载/切会话的 epoch 内写位置；`expanded/mode/focus` 变化只保留快照、不回写。中段 `Ctrl+O` 展开（内容高度 +90 px）实测 `scrollTop` 变化 **0 px**。
+- 恢复循环的取消条件加入 `keydown`（PageUp/PageDown/Arrow/Home/End/Space），实测挂载后立刻滚轮 155→35 停留、键盘 PageUp 35→5→0 不被拽回。
+- 首帧进视图：首个出现 `.dsh-cli-flow` 的帧 `scrollTop 131 == 131 (scrollHeight − clientHeight)`，随后内容长到 155 仍贴底。
+
+### 3. native 渲染对齐原生（全部为隔离实例 `getComputedStyle` 读数）
+
+- 正文 14/24；段落 margin 16；h1 21/30、h2 19/28、h3 18/26，weight 700、margin 32/16；列表 `padding-left:18px`、`li + li` 6；引用 2 px 左边框 + `padding-left:14px`（token 取自宿主 `--dsw-font-markdown-*` 的实测值）。
+- 行内代码 `#FAFAFA`（`--dsw-alias-markdown-inline-code`）+ 0.5 px 边 + r8 + `0 5px` + `0.875em`。
+- 代码块 `#F9FAFB`（`--dsw-alias-markdown-code-block`）+ r16；banner `9px 14px`、`11/18`；正文 `6px 22px 20px`、`11/19`。
+- 表格去外框去斑马：`10px 16px`、首列 0 左 / 末列 0 右、0.5 px 底边（th 用 `border-l3`、td 用 `border-l2`）、th 500。
+- 用户气泡 `#EDF3FE` + r20 + `10px 16px` + 无边框 + `max-width: min(calc(var(--dcli-column)*0.702), 82%)`（实测 521 px / 742 列）。
+- 工具调用行改成 24 px 行：16 px 图标 + 13/24 标题 + 2 px 圆点 + 13/24 摘要；展开后是代码块（无边框、r16、`6px 22px 20px`、11/19），不再是灰卡。
+- 思考块标题用 `Think`（中文 `思考`）+ 首行摘要，不再显示字符数。
+- 模式切换器移入 top bar（`.dsh-cli-view-mode` 在 flow 上方，实测 y=76–104，flow 从 104 开始），不再 `absolute top:8 right:10` 压正文。
+
+### 4. Composer 重做
+
+- 两行 chrome：`[+] [访问模式 ⌄] … [模型 · effort ⌄]` + 状态条三段；卡片 r28（原生实测 28）、`padding: 8px 0 0`、ring 阴影；安静态高度 **96 px**（原生 98 px）。
+- 模型芯片点击打开与 `Opt+P` 同一个选择器；权限芯片走宿主 `/permission <preset>`（原生 `PermissionSelect` 的 `submit` 打的也是这条命令，并检查 `result.value.matched`），成功后立即改文案并同步宿主 projection；宿主没有该命令时提示「宿主未提供」而不是假装切换。实测「工作区内修改 → 完全权限 → 工作区内修改」双向切换，面板芯片与宿主芯片同步。
+- 状态条三段：`轮次/步数 · tok/s` ｜ `token · 缓存命中` ｜ `上下文%`；段间 `gap:12px`（原生 dock 实测 `gap:12px`、`padding:4px 0 0`），pill 22 px、12/20、`#81858c`、`1px 8px`、r8，与原生逐项相同。
+- `tok/s`：最后 3 个已完成 step 的滑动窗口（ΣoutputTokens / Σ解码时长），没有流式 chunk 时以 step 起点为锚并标 `≈`（标题提示「估算」）；算不出来就不显示。`缓存命中 = cacheRead / (uncachedInput + cacheRead + cacheWrite)`，无法计算时省略。
+- 数字格式对齐原生：`15K tok`（此前 `15.0k`）、`775M`。
+- `HudBar` / `ActivityLine` 删除，只剩 `ComposerBar` + `StatusRow`。
+
+### 验收读数（隔离实例 52050，1440×900；container 见 `scripts/audit.sh`）
+
+- `Ctrl+R` / `Opt+P` 开合：`.dsh-cli-flow` clientHeight **789 / 789 / 789 / 789 / 789**。
+- 输入 1 → 12 行：flow **789 → 789**；textarea 20 → 168（内容 240，内部滚动）；composer 96 → 244（绘制，不占布局；见第 1 条）。
+- 首帧：`scrollTop 131 == scrollHeight − clientHeight 131`。
+- 中段展开：`scrollTop` 变化 **0 px**（内容 +90 px）。
+- `Ctrl+O`：native / cards / log 均 `0 → 1 → 0`。
+- 列宽 **742.4 px**；状态条 pill 22 px / 12/20 / `rgb(129,133,140)` / r8 / `1px 8px` 与原生一致。
+- `npm run check` → core **198** / registry **459** / render **199**，合计 **856** 条断言；`client.js` **8,339** 行；`node scripts/check-docs.mjs` → `docs numbers: ok (30 checks)`。
+
+### 已知未做
+
+- `/resume` 会话列表在侧边栏 CLI 主视图仍为空（宿主 `sessions.list` 快照在该 slot 下没有条目）；本版未改，只保证浮层仍在 layer 内、布局不塌。
+- 原生 view 的宿主队列/通知行仍会让 composer 临时增高 24 px/行（有队列或提示时才出现）。
+
 ## 1.0.4 · ReDoS、滚动与粘贴隔离（2026-12-08）
 
 独立审计（`agy`）在 1.0.3 之后确认的 5 条仍未修的问题，逐条修复，每条都有可在 `npm run check` 里跑到的断言；第 2 条另附隔离实例的 Playwright 实测读数。

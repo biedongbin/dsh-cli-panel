@@ -142,8 +142,9 @@ equal('editSummaryOf ignores read tools', CORE.editSummaryOf({ name: 'read_file'
 equal('editSummaryOf ignores broken arguments', CORE.editSummaryOf({ name: 'edit', arguments: '{' }), null)
 
 equal('shortNumber leaves small numbers', CORE.shortNumber(999), '999')
-equal('shortNumber thousands', CORE.shortNumber(1500), '1.5k')
-equal('shortNumber millions', CORE.shortNumber(2000000), '2.0M')
+equal('shortNumber thousands', CORE.shortNumber(1500), '1.5K')
+equal('shortNumber thousands drop a zero decimal', CORE.shortNumber(15000), '15K')
+equal('shortNumber millions', CORE.shortNumber(2000000), '2M')
 equal('shortNumber rejects NaN', CORE.shortNumber('nope'), '')
 
 equal('countLines counts an empty file as zero lines', CORE.countLines(''), 0)
@@ -450,16 +451,53 @@ equal('the reader keeps the middle position', followNode.scrollTop, 2200)
 
 const followWrap = { scrollHeight: 2000, clientHeight: 500, parentElement: null }
 const followFlow = { scrollHeight: 2000, clientHeight: 2000, parentElement: followWrap }
-check('scrollerOf finds the column that really scrolls', REGISTRY.scrollerOf(followFlow) === followWrap)
+// 1.0.5: the flow is the only scroller; the column around it no longer
+// scrolls, so there is no ancestor to find any more.
+check('scrollerOf returns the content node itself', REGISTRY.scrollerOf(followFlow) === followFlow)
 const selfScrollFlow = { scrollHeight: 2000, clientHeight: 400, parentElement: followWrap }
-check('scrollerOf prefers the flow when it scrolls itself', REGISTRY.scrollerOf(selfScrollFlow) === selfScrollFlow)
-check('scrollerOf is null before any layout', REGISTRY.scrollerOf({ scrollHeight: 0, clientHeight: 0, parentElement: null }) === null)
+check('scrollerOf is the flow whether or not it scrolls yet', REGISTRY.scrollerOf(selfScrollFlow) === selfScrollFlow)
+check('scrollerOf is null before the node exists', REGISTRY.scrollerOf(null) === null)
 
-check('the panel follows the bottom through the pure helper', SRC.includes('return followBottom(scrollerOf(flow), pinned.current === true)'))
-check('the follow runs per commit instead of on rows.length only', SRC.includes('usePinnedFollow(flowRef, pinned)') && !SRC.includes('}, [rows.length, sessionId, mode, overlay])'))
-check('the follow observes the flow and its column', /new ResizeObserver\(\(\) => \{ followRef\.current\(\) \}\)/.test(SRC))
+check('the panel follows the bottom through the pure helper', SRC.includes('return followBottom(scrollerOf(flow), pinned.current === true, writeScrollTop)'))
+check('the follow runs per commit and skips a pending restore', SRC.includes('usePinnedFollow(flowRef, pinned, restoringRef)') && !SRC.includes('}, [rows.length, sessionId, mode, overlay])'))
+const followBlock = SRC.slice(SRC.indexOf('function usePinnedFollow'), SRC.indexOf('function TranscriptView'))
+check('the follow observes the content node only', followBlock.includes('observer.observe(node)') && !followBlock.includes('parentElement'))
 check('the CLI view measures in a layout effect', /const layoutEffect = typeof React\.useLayoutEffect === 'function'/.test(SRC))
 check('the CLI view observes its host column', /function CliView[\s\S]{0,2200}?new ResizeObserver\(measure\)/.test(SRC))
+
+// ------------------------------------------------- stable row keys (1.0.5)
+// `expanded` used absolute indices while the renderer painted a slice of the
+// row list, so a 80 -> 200 batch moved every open <details> to another row.
+// Keys are derived from the row model and sliced with the rows; Ctrl+O writes
+// those same keys, which is why native mode can finally expand.
+const keyRows = [
+  { tone: 'user', turn: 1, text: 'a' },
+  { tone: 'reason', turn: 1, step: 1, full: 'why' },
+  { tone: 'tool', turn: 1, step: 1, toolName: 'bash' },
+  { tone: 'output', turn: 1, step: 1, toolId: 't1' },
+  { tone: 'output', turn: 1, step: 1, toolId: 't2' },
+  { tone: 'output', turn: 1, step: 1, toolId: 't2' },
+]
+const keyList = REGISTRY.rowKeys(keyRows)
+equal('rowKeys returns one key per row', keyList.length, keyRows.length)
+check('rowKeys is stable for the same input', REGISTRY.rowKeys(keyRows).join('|') === keyList.join('|'))
+check('two rows of the same signature get different keys', keyList[4] !== keyList[5])
+check('a key carries tone, turn and step', /^output:1:1:t2#1$/.test(keyList[4]))
+const slicedKeys = REGISTRY.rowKeys(keyRows).slice(-3)
+equal('slicing keys keeps the tail keys of the full list', slicedKeys.join('|'), keyList.slice(-3).join('|'))
+const expandable = REGISTRY.expandableKeys(keyRows, keyList)
+equal('only folded bodies and tool calls expand', expandable, [keyList[1], keyList[2]])
+check('Ctrl+O writes the stable keys, not indices', SRC.includes('const keys = expandableKeys(rows, rowKeys(rows))') && !SRC.includes('const targets = rows.map((row, index) => (row.full !== undefined || row.diff !== undefined ? index : -1))'))
+check('the native details read the same key namespace', SRC.includes('const thinkKey = keyAt(index)') && SRC.includes('const detailKey = `${rowKey}:out`') && SRC.includes('const outKey = keyAt(index)'))
+check('the log details read the same key namespace', SRC.includes('open: expanded[rowKey] === true'))
+check('renderLimit slices keys in parallel with rows', SRC.includes('const renderKeys = allKeys.length > renderLimit ? allKeys.slice(allKeys.length - renderLimit) : allKeys'))
+
+// ------------------------------------------------- single scroll writer (1.0.5)
+check('the mode/expand restore no longer writes the position', !SRC.includes('scrollViewKey') && !SRC.includes('node.scrollTop = restoredScrollTop('))
+check('programmatic scrolls never flip pinned', SRC.includes('if (SCROLL_WRITER.programmatic === 0) pinned.current = snapshot.pinned')
+  && SRC.includes('if (SCROLL_WRITER.programmatic > 0) return'))
+check('the restore loop cancels on keyboard scrolling', SRC.includes("node.addEventListener('keydown', cancelKeys)") && SRC.includes("key === 'PageDown'") && SRC.includes("key === 'End'"))
+check('the restore owns the follow while pending', SRC.includes('restoringRef.current = scrollStoreKey !== null') && SRC.includes('restoringRef.current = false'))
 
 // ---------------------------------------------------- listener rebinding
 // Opening and closing /resume unmounts .dsh-cli-flow and mounts a new node. A

@@ -83,7 +83,7 @@ for (const name of commandNames) check(`help runner covers ${name}`, helpOutput.
 check('help runner is generated from the table', !SRC.includes('LOCAL_COMMANDS'))
 
 // ---------------------------------------------------------------- overlays
-const OVERLAY_IDS = ['history', 'commands', 'files', 'rewind', 'model', 'todos', 'turns', 'preview', 'status', 'keys']
+const OVERLAY_IDS = ['history', 'commands', 'files', 'rewind', 'model', 'permission', 'todos', 'turns', 'preview', 'status', 'keys']
 equal('overlay table ids', REGISTRY.overlayIds.sort(), [...OVERLAY_IDS].sort())
 const view = {
   h,
@@ -204,6 +204,34 @@ equal('useHud reads the face snapshot once', snapshotCalls, 1)
 check('useHud keeps the model readout', hud.left.includes('model'))
 check('useHud keeps the turn/step readout', hud.left.some(line => line.startsWith('hud.turns 0 / 0')))
 check('useHud keeps the token readout', hud.right.includes('hud.tokens 100'))
+// 1.0.5 composer stats: native formulas, null when a value cannot be derived.
+equal('stats count turns and steps', [hud.stats.turns, hud.stats.steps], [0, 0])
+equal('stats total sums the four billing buckets', hud.stats.totalTokens, 100)
+equal('stats cache hit is absent without cache buckets', hud.stats.cacheHit, null)
+const usageFace = {
+  getSnapshot: () => ({ running: false }),
+  projections: { faceOf: key => (key === 'tokenUsage' ? { uncachedInputTokens: 50, outputTokens: 25, cacheReadTokens: 400, cacheWriteTokens: 25 } : undefined) },
+}
+const hud2 = REGISTRY.hudSnapshot(usageFace, [], null, key => key, {
+  describeModel: () => '—', projectionOf: (face, key) => face.projections.faceOf(key), shortNumber: value => String(value),
+})
+equal('stats total = 50+25+400+25', hud2.stats.totalTokens, 500)
+equal('stats cache hit = read / billed input', hud2.stats.cacheHit, 400 / 475)
+const tpsEntries = [
+  { type: 'event', event: { type: 'step/start', time: 1000, data: { step: 1 } } },
+  { type: 'transient', event: { type: 'assistant/delta', time: 1200, data: {} } },
+  { type: 'event', event: { type: 'assistant/message', time: 2200, data: { usage: { outputTokens: 100 } } } },
+]
+const hud3 = REGISTRY.hudSnapshot(usageFace, tpsEntries, null, key => key, {
+  describeModel: () => '—', projectionOf: (face, key) => face.projections.faceOf(key), shortNumber: value => String(value),
+})
+equal('stats tok/s uses the decode window', Math.round(hud3.stats.tps), 100)
+check('stats marks a step-start-only rate as estimated', hud3.stats.tpsEstimated === false)
+const hud4 = REGISTRY.hudSnapshot(usageFace, [tpsEntries[0], tpsEntries[2]], null, key => key, {
+  describeModel: () => '—', projectionOf: (face, key) => face.projections.faceOf(key), shortNumber: value => String(value),
+})
+equal('without a streamed chunk the rate falls back to the step window', Math.round(hud4.stats.tps), 83)
+check('the fallback rate is labelled an estimate', hud4.stats.tpsEstimated === true)
 
 const cache = REGISTRY.createMarkdownCache()
 const first = cache.render('mode\u0000text', () => ['parsed'])
@@ -229,7 +257,13 @@ check('overlay host is a hook', SRC.includes('useOverlayHost('))
 check('panel state is composed from hooks', SRC.includes('useHud(') && SRC.includes('useAlive('))
 check('transcript is a memo component', SRC.includes('function TranscriptView(') && SRC.includes('const Transcript = typeof React.memo === \'function\' ? React.memo(TranscriptView) : TranscriptView'))
 check('input bar is a component', SRC.includes('function InputBar('))
-check('HUD bar is a component', SRC.includes('function HudBar('))
+// `choosePermission` wrote its optimistic value through a setter that was
+// never destructured from the panel API: the Host command succeeded, then the
+// handler threw `setPermissionValue is not defined` and the menu stayed open.
+check('the permission write path has its setter in scope', /const \{[^}]*setPermissionValue[^}]*\} = api/.test(SRC))
+check('the model write path has its title setter in scope', /const \{[^}]*setModelTitle[^}]*\} = api/.test(SRC))
+check('the panel hands the permission setter to the actions hook', /const actionApi = \{[\s\S]{0,1600}?setPermissionValue/.test(SRC))
+check('the composer is three components, not two status lines', SRC.includes('function ComposerBar(') && SRC.includes('function StatusRow(') && !SRC.includes('function HudBar(') && !SRC.includes('function ActivityLine('))
 check('pane bar is a component', SRC.includes('function PaneBar(') && SRC.includes('function PaneTabs('))
 
 // ------------------------------------------------------ input/queue shape
@@ -270,13 +304,15 @@ check('legacy mode is consumed once', SRC.includes('function consumeLegacyMode')
 check('mode store notifies both entries', SRC.includes('MODE_LISTENERS') && SRC.includes('storeModes(modes)') && SRC.includes('saveModeForSession(sessionId'))
 check('streaming reason is closed by default', SRC.includes("row.streaming === true") && SRC.includes('dsh-cli-pulse') && SRC.includes("open: expanded[thinkKey] === true"))
 check('streaming output is folded', SRC.includes("t('native.outputNow')") && SRC.includes('dsh-cli-native-output') && SRC.includes("open: expanded[outKey] === true"))
-check('activity line ticks itself', SRC.includes('function ActivityLine') && SRC.includes('setInterval(() => tick') && SRC.includes('activityText(elapsed, steps, stalled)'))
+check('the running line lives in the status row and ticks itself', !SRC.includes('function ActivityLine') && SRC.includes('function StatusRow') && SRC.includes('setInterval(() => tick') && SRC.includes('activityText(elapsed, stats.steps === undefined ? steps : stats.steps, stalled)') && SRC.includes('dsh-cli-stat-run'))
 const working = REGISTRY.activityText(12, 3, false)
 const waiting = REGISTRY.activityText(23, 3, true)
 check('activity text follows running/stall', working.includes('工作中') && working.includes('12s') && working.includes('3/99') && waiting.includes('等待响应') && waiting.includes('23s'))
 
 // ------------------------------------------------------- v6.15.2 history
-check('history outer does not scroll', SRC.includes('max-height: 48vh; overflow: hidden') && SRC.includes('display: flex; flex-direction: column'))
+// 1.0.5: the history overlay is an absolute dialog in .dsh-cli-layer, so its
+// own box no longer takes height from the transcript.
+check('history outer does not scroll', SRC.includes('.dsh-cli-dialog { position: absolute; inset: 0;') && SRC.includes('display: flex; flex-direction: column'))
 check('history list is the only scroller', SRC.includes('overflow-y: auto; overflow-x: hidden') && SRC.includes('.dsh-cli-hist .dsh-cli-matches { max-height: none; overflow: visible; }'))
 check('history preview is width constrained', SRC.includes('flex: 0 0 42%; max-width: 42%') && SRC.includes('overflow-wrap: anywhere') && SRC.includes('word-break: break-word'))
 check('history preview hides under 640 via ResizeObserver', SRC.includes('ResizeObserver') && SRC.includes('width < 640') && SRC.includes('historyNarrow'))
