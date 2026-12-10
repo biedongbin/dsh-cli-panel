@@ -1,3 +1,5 @@
 node_modules
 # scripts/agy.sh 的运行目录（日志/提示词/会话号）
 .agy/
+
+.omc/

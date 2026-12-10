@@ -1,0 +1,1627 @@
+#!/usr/bin/env node
+/**
+ * Real-browser acceptance audit for the three transcript modes.
+ *
+ * One check per line, each one a measured value against the expected value
+ * written down in docs/RENDER-SPEC.md §6 (the D-xx list) and in the A/B/C/D/E
+ * checklist of the render task. A check that cannot find its fixture reports
+ * `missing` and says which selector it needed, instead of throwing.
+ *
+ * Usage:
+ *   scripts/audit.sh 52050
+ *   node scripts/verify-render.mjs --port 52050 --token <token>
+ *   node scripts/verify-render.mjs --url 'http://127.0.0.1:52050/?token=...'
+ *
+ * Options:
+ *   --only A,B      categories (A..E) or exact ids (A1,A2,B3)
+ *   --port --token --url   the isolated instance to drive
+ *   --headful       show the browser
+ *   --sessions DIR  session store to pick the fixture from
+ *                   (default: /tmp/dsh-audit/sessions when present)
+ *   --cwd DIR       fixture cwd (default: process.cwd())
+ *   --session ID    force one fixture session instead of scoring the store
+ *   --wait MS       app boot wait before the panel is driven (default 12000)
+ *
+ * The fixture is a real session from the isolated profile, never the desktop
+ * one: the script reads the session store, scores sessions for the features
+ * the checks need (tool calls, long output, write/update diff, subagent,
+ * injected host messages, markdown fences/table), then opens the richest one
+ * through the panel's own /resume picker. Nothing in the session is mutated.
+ *
+ * Exit code: 0 only when every selected check passes.
+ */
+import { createRequire } from 'node:module'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, join } from 'node:path'
+import { zstdDecompressSync } from 'node:zlib'
+
+const CHROME = process.env.CHROME_PATH || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+
+/** The same host-injection prefixes verify-history.mjs filters on. A rendered
+ *  row whose text starts with one of these did not come from the human. */
+const HOST_NOTICE_SOURCE =
+  '^(?:background job \\S+ \\(|Background subagent \\S+ (?:finished|failed before it finished)\\b|Agent \\S+ sent a message:|Time sampled while preparing turn\\b|Current runtime context\\.|<goal_(?:round|blocked|complete)>|<skill_content name=|\\[model changed:|\\[SCHEDULE REMINDER|The user changed the approval policy|The approval policy changed from|The working directory changed from|This is an automatically generated check|You are repeating the exact same tool call|Repeated tool call detected:)'
+
+const SPINNERS = '✻✢✳✽✶·'
+
+/* ---------------------------------------------------------------- args ---- */
+
+function parseArgs(argv) {
+  const out = {
+    port: 0, token: '', url: '', headful: false, only: '', sessions: '',
+    cwd: process.cwd(), session: '', wait: 12000, help: false,
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    const next = () => argv[i + 1]
+    if (arg === '--port') { out.port = Number(next()); i += 1 }
+    else if (arg === '--token') { out.token = String(next()); i += 1 }
+    else if (arg === '--url') { out.url = String(next()); i += 1 }
+    else if (arg === '--headful') { out.headful = true }
+    else if (arg === '--only') { out.only = String(next()); i += 1 }
+    else if (arg === '--sessions') { out.sessions = String(next()); i += 1 }
+    else if (arg === '--cwd') { out.cwd = String(next()); i += 1 }
+    else if (arg === '--session') { out.session = String(next()); i += 1 }
+    else if (arg === '--wait') { out.wait = Number(next()); i += 1 }
+    else if (arg === '--help' || arg === '-h') { out.help = true }
+  }
+  return out
+}
+
+function loadPlaywright() {
+  const roots = [
+    process.env.NODE_PATH,
+    '/Users/biedongbin/.npm/_npx/9833c18b2d85bc59/node_modules',
+  ].filter(value => typeof value === 'string' && value !== '')
+  for (const root of roots) {
+    try {
+      const require = createRequire(join(root, '/'))
+      return require('playwright-core')
+    } catch {
+      // try the next root
+    }
+  }
+  throw new Error('playwright-core not found: set NODE_PATH to a node_modules that has it')
+}
+
+/* ------------------------------------------------------ session fixture ---- */
+
+const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
+
+/** Session logs are one zstd frame per append; decode every frame. */
+function decodeSession(path, maxBytes = 64 * 1024 * 1024) {
+  const buffer = readFileSync(path)
+  if (buffer.indexOf(FRAME_MAGIC) < 0) return buffer.subarray(0, maxBytes).toString('utf8')
+  const parts = []
+  let bytes = 0
+  let pos = 0
+  while (pos < buffer.length && bytes < maxBytes) {
+    const start = buffer.indexOf(FRAME_MAGIC, pos)
+    if (start < 0) break
+    const next = buffer.indexOf(FRAME_MAGIC, start + 4)
+    const slice = buffer.subarray(start, next < 0 ? buffer.length : next)
+    try {
+      const output = zstdDecompressSync(slice, { maxOutputLength: maxBytes })
+      parts.push(output.toString('utf8'))
+      bytes += output.length
+      if (bytes >= maxBytes) break
+      pos = next < 0 ? buffer.length : next
+    } catch {
+      pos = start + 4
+    }
+  }
+  return parts.join('\n')
+}
+
+function sessionFiles(root) {
+  const found = []
+  let pods = []
+  try {
+    pods = readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory())
+  } catch {
+    return found
+  }
+  for (const pod of pods) {
+    const base = join(root, pod.name)
+    let sessions = []
+    try {
+      sessions = readdirSync(base, { withFileTypes: true }).filter(entry => entry.isDirectory())
+    } catch {
+      continue
+    }
+    for (const session of sessions) {
+      for (const name of ['session.v4.jsonl.zstd', 'session.jsonl.zstd']) {
+        const path = join(base, session.name, name)
+        try {
+          const stat = statSync(path)
+          if (!stat.isFile() || stat.size === 0) continue
+          found.push({ path, id: session.name, size: stat.size, mtime: stat.mtimeMs })
+          break
+        } catch {
+          // next candidate
+        }
+      }
+    }
+  }
+  return found
+}
+
+const countLinesOf = text => {
+  const clean = String(text).replace(/\r/g, '')
+  if (clean === '') return 0
+  return clean.replace(/\n$/, '').split('\n').length
+}
+
+const asTextOf = block => {
+  if (typeof block === 'string') return block
+  if (!block || typeof block !== 'object') return ''
+  for (const key of ['text', 'content', 'value']) {
+    if (typeof block[key] === 'string') return block[key]
+  }
+  return ''
+}
+
+/** Cut the host scaffolding the client itself removes before rendering. */
+function cleanInjection(text) {
+  return String(text)
+    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ' ')
+    .replace(/Time sampled while preparing turn[^\n]*/g, ' ')
+    .replace(/Browser time zone for this request:[^\n]*/g, ' ')
+    .replace(/Elapsed since the preceding[^\n]*/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/** Score one session for the fixtures the checks need and keep its samples. */
+function inspectSession(file) {
+  let text = ''
+  try {
+    text = decodeSession(file.path)
+  } catch {
+    return null
+  }
+  const entries = []
+  for (const line of text.split('\n')) {
+    if (line === '') continue
+    try {
+      const value = JSON.parse(line)
+      if (value && typeof value === 'object') entries.push(value)
+    } catch {
+      // one corrupt line does not invalidate the file
+    }
+  }
+  if (entries.length === 0) return null
+  const features = {
+    bash: 0, read: 0, write: 0, edit: 0, subagent: 0, injection: 0,
+    fence: 0, table: 0, todo: 0, longOutput: 0, errorResult: 0, prompts: 0,
+  }
+  let cwd = ''
+  let title = ''
+  /**
+   * Every subagent call in the whole session, keyed by its wire callId. The
+   * rendered card carries `data-call-id`, so B3 reads the argument text of the
+   * exact call on screen instead of guessing at a sampled description list.
+   */
+  const subagentCalls = []
+  const injections = []
+  const longInjections = []
+  for (const entry of entries) {
+    const data = entry.data || {}
+    if (entry.type === 'session') {
+      if (typeof entry.cwd === 'string') cwd = entry.cwd
+      else if (typeof data.cwd === 'string') cwd = data.cwd
+    }
+    if (entry.type === 'tool/call') {
+      const name = String(data.name || '')
+      const args = (() => {
+        try {
+          const parsed = JSON.parse(String(data.arguments || '{}'))
+          return parsed && typeof parsed === 'object' ? parsed : {}
+        } catch { return {} }
+      })()
+      if (name === 'bash') features.bash += 1
+      else if (name === 'read' || name === 'read_image') features.read += 1
+      else if (name === 'write') features.write += 1
+      else if (/write|edit|patch|str_replace|create_file/.test(name)) features.edit += 1
+      if (/subagent|task/i.test(name)) {
+        features.subagent += 1
+        const callId = data.callId !== undefined ? data.callId : data.id
+        const argText = key => (typeof args[key] === 'string' ? args[key].trim() : '')
+        if (callId !== undefined && subagentCalls.length < 240) {
+          subagentCalls.push({
+            callId: String(callId),
+            tool: name,
+            description: argText('description'),
+            prompt: argText('prompt'),
+            name: argText('name'),
+          })
+        }
+      }
+      if (name === 'todo_write') features.todo += 1
+    }
+    if (entry.type === 'tool/result') {
+      const message = data.message || data
+      const blocks = Array.isArray(message.content) ? message.content : null
+      const raw = blocks === null ? asTextOf(message) : blocks.map(asTextOf).join('\n')
+      if (countLinesOf(raw) > 3) features.longOutput += 1
+      if (message.isError === true || data.error !== undefined) features.errorResult += 1
+    }
+    if (entry.type === 'user/message') {
+      const source = data.source ?? data.origin ?? data.kind
+      const kind = source && typeof source === 'object' ? String(source.kind || '') : (typeof source === 'string' ? source : '')
+      const blocks = Array.isArray(data.content) ? data.content : null
+      const raw = blocks === null ? asTextOf(data) : blocks.filter(block => !block || block.type !== 'image').map(asTextOf).join('\n')
+      if (kind !== '' && kind !== 'user' && kind !== 'agent-message') {
+        features.injection += 1
+        const clean = cleanInjection(raw)
+        if (clean.length >= 16 && injections.length < 24) {
+          const sample = clean.slice(0, 100)
+          if (!injections.includes(sample)) injections.push(sample)
+        }
+        if (clean.split('\n').filter(line => line.trim() !== '').length > 3 && clean.length >= 24 && longInjections.length < 24) {
+          const sample = clean.slice(0, 80)
+          if (!longInjections.includes(sample)) longInjections.push(sample)
+        }
+      } else if (kind === 'user') {
+        features.prompts += 1
+        if (title === '' && raw.trim() !== '') title = raw.trim().replace(/\s+/g, ' ').slice(0, 60)
+      }
+    }
+    if (entry.type === 'assistant/message') {
+      const message = data.message || data
+      const blocks = Array.isArray(message.content) ? message.content : []
+      for (const block of blocks) {
+        const body = String(block && block.text || '')
+        if (/^```/m.test(body)) features.fence += 1
+        if (/^\s*\|.+\|\s*$/m.test(body) && /^\s*\|[\s:-]+\|\s*$/m.test(body)) features.table += 1
+      }
+    }
+  }
+  // The panel only renders the last 600 rows (`buildRows` limit), so features
+  // that exist only early in a long session cannot be audited at all. Score the
+  // same features again over an approximate 600-row tail window.
+  const rowsIn = entry => {
+    if (!entry || typeof entry.type !== 'string') return 0
+    const data = entry.data || {}
+    if (entry.type === 'user/message') {
+      const blocks = Array.isArray(data.content) ? data.content : null
+      const raw = blocks === null ? asTextOf(data) : blocks.filter(block => !block || block.type !== 'image').map(asTextOf).join('\n')
+      return raw.trim() === '' ? 0 : 1
+    }
+    if (entry.type === 'assistant/message') {
+      const message = data.message || data
+      const blocks = Array.isArray(message.content) ? message.content : []
+      const reasoning = blocks.some(block => block && (block.type === 'reasoning' || block.type === 'thinking'))
+      const text = blocks.some(block => block && block.type !== 'reasoning' && block.type !== 'thinking' && String(block.text || '') !== '')
+      return Math.max(1, (reasoning ? 1 : 0) + (text ? 1 : 0))
+    }
+    if (entry.type === 'tool/call' || entry.type === 'tool/result' || entry.type === 'compaction/summary' || entry.type === 'llm/retry') return 1
+    if (entry.type === 'turn/end') {
+      const reason = data.reason
+      const kind = reason && typeof reason === 'object' ? String(reason.kind || '') : String(reason || '')
+      return /^(ok|done|complete|completed|success|succeeded|stop|end)$/i.test(kind) ? 0 : 1
+    }
+    return 0
+  }
+  let budget = 600
+  const tail = []
+  for (let i = entries.length - 1; i >= 0 && budget > 0; i -= 1) {
+    const cost = rowsIn(entries[i])
+    if (cost <= 0) continue
+    budget -= cost
+    tail.push(entries[i])
+  }
+  tail.reverse()
+  const windowFeatures = { write: 0, edit: 0, longOutput: 0, injections: 0, subagent: 0, fence: 0 }
+  const windowInjections = []
+  for (const entry of tail) {
+    const data = entry.data || {}
+    if (entry.type === 'tool/call') {
+      const name = String(data.name || '')
+      const args = (() => {
+        try { return JSON.parse(String(data.arguments || '{}')) || {} } catch { return {} }
+      })()
+      if (name === 'write' && String(args.content || '') !== '') windowFeatures.write += 1
+      if (/write|edit|patch|str_replace|create_file/.test(name)) windowFeatures.edit += 1
+      if (/subagent|task/i.test(name)) {
+        windowFeatures.subagent += 1
+      }
+    }
+    if (entry.type === 'tool/result') {
+      const message = data.message || data
+      const blocks = Array.isArray(message.content) ? message.content : null
+      const raw = blocks === null ? asTextOf(message) : blocks.map(asTextOf).join('\n')
+      if (countLinesOf(raw) > 3) windowFeatures.longOutput += 1
+    }
+    if (entry.type === 'user/message') {
+      const source = data.source ?? data.origin ?? data.kind
+      const kind = source && typeof source === 'object' ? String(source.kind || '') : (typeof source === 'string' ? source : '')
+      if (kind !== '' && kind !== 'user' && kind !== 'agent-message') {
+        windowFeatures.injections += 1
+        const blocks = Array.isArray(data.content) ? data.content : null
+        const raw = blocks === null ? asTextOf(data) : blocks.filter(block => !block || block.type !== 'image').map(asTextOf).join('\n')
+        const clean = cleanInjection(raw)
+        if (clean.split('\n').filter(line => line.trim() !== '').length > 3 && clean.length >= 24 && windowInjections.length < 8) {
+          const sample = clean.slice(0, 80)
+          if (!windowInjections.includes(sample)) windowInjections.push(sample)
+        }
+      }
+    }
+    if (entry.type === 'assistant/message') {
+      const message = data.message || data
+      for (const block of (Array.isArray(message.content) ? message.content : [])) {
+        if (/^```/m.test(String(block && block.text || ''))) windowFeatures.fence += 1
+      }
+    }
+  }
+  const score = features.subagent * 6 + windowFeatures.subagent * 3 + features.edit * 3 + features.write * 2
+    + Math.min(features.injection, 4) * 3 + Math.min(features.fence, 3) * 2
+    + Math.min(features.table, 2) * 2 + Math.min(features.bash, 4)
+    + Math.min(features.read, 2) + Math.min(features.todo, 2)
+    + Math.min(features.longOutput, 4) + (features.errorResult > 0 ? 1 : 0)
+  return {
+    ...file, cwd, title, score, features, subagentCalls, windowInjections,
+    window: windowFeatures, injections, longInjections, entries: entries.length,
+  }
+}
+
+function resolveSessionsRoot(explicit) {
+  if (explicit !== '') return explicit
+  const audit = '/tmp/dsh-audit/sessions'
+  if (existsSync(audit)) return audit
+  if (typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME !== '') return join(process.env.DSH_HOME, 'sessions')
+  return join(homedir(), '.dsh', 'sessions')
+}
+
+function pickFixture(args) {
+  const root = resolveSessionsRoot(args.sessions)
+  const files = sessionFiles(root)
+  if (files.length === 0) return { root, primary: null, log: null, injection: null, scanned: 0, reason: `no session files under ${root}` }
+  const base = args.session !== ''
+    ? files.filter(file => file.id.includes(args.session))
+    : files
+  // The picker lists only the current workspace, and the store is one folder
+  // per cwd (`--Users-name-repo--`): keep that folder before ranking, or the
+  // biggest sessions of other workspaces would win and could never be opened.
+  const podName = `--${args.cwd.replace(/^\/+/, '').replace(/\//g, '-')}--`
+  const inCwd = base.filter(file => file.path.includes(`/${podName}/`))
+  const candidates = inCwd.length > 0 ? inCwd : base
+  // Rich sessions are the big ones; newest first only breaks ties.
+  const ordered = candidates
+    .filter(file => args.session !== '' || file.size > 4096)
+    .sort((left, right) => (right.size - left.size) || (right.mtime - left.mtime))
+    .slice(0, 24)
+  let scanned = 0
+  const inspected = []
+  for (const file of ordered) {
+    const info = inspectSession(file)
+    scanned += 1
+    if (info !== null) inspected.push(info)
+  }
+  // The /resume picker only lists the current workspace, so the fixture must
+  // live under the audited cwd whenever one exists; otherwise the audit would
+  // pick a rich session it cannot open and every row check would read missing.
+  const sameCwd = inspected.filter(info => args.session !== '' || info.cwd === args.cwd)
+  const pool = sameCwd.length > 0 ? sameCwd : inspected
+  if (pool.length === 0) return { root, primary: null, log: null, injection: null, scanned, reason: `no usable session in ${root}` }
+  // Two different windows are needed: the native/card checks want subagent and
+  // injected rows, while the log baseline needs a Write body and a diff in the
+  // 600-row window. No single session in the store carries both.
+  const logScore = info => info.window.write * 6 + Math.min(info.window.edit, 6) * 3
+    + Math.min(info.window.longOutput, 4) + Math.min(info.features.fence, 2)
+  const primary = pool.reduce((best, info) => (best === null || info.score > best.score ? info : best), null)
+  const logBest = pool.reduce((best, info) => (best === null || logScore(info) > logScore(best) ? info : best), null)
+  // C3 needs a long (>3-line) host injection. Scan every inspected session for
+  // one instead of trusting the primary fixture, then fall back to the richest
+  // session as a second fixture when the primary window has none at all.
+  const injectionPool = []
+  for (const info of pool) {
+    for (const sample of info.longInjections) {
+      const key = sample.slice(0, 24)
+      if (key.length < 24 || injectionPool.some(item => item.text.slice(0, 24) === key)) continue
+      if (injectionPool.length >= 48) break
+      injectionPool.push({ session: info.id, text: sample })
+    }
+  }
+  const injectionBest = primary.longInjections.length > 0
+    ? primary
+    : pool.reduce((best, info) => (info.longInjections.length > 0
+      && (best === null || info.longInjections.length > best.longInjections.length) ? info : best), null)
+  return {
+    root,
+    primary,
+    // Only split fixtures when the log pick actually has a Write/Update; the
+    // primary fixture already covers the rest and a second open costs ~10s.
+    log: logBest !== null && (logBest.window.write > 0 || logBest.window.edit > 0) ? logBest : primary,
+    logBest,
+    logScore,
+    injection: injectionBest,
+    injectionPool,
+    poolSize: pool.length,
+    scanned,
+  }
+}
+
+/* ------------------------------------------------------------- browser ---- */
+
+class Missing extends Error {}
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+async function setMode(page, index) {
+  const buttons = page.locator('.dsh-cli-mode')
+  const count = await buttons.count()
+  if (count === 0) throw new Missing('no .dsh-cli-mode buttons: panel did not mount')
+  await buttons.nth(Math.min(index, count - 1)).click({ timeout: 5000 })
+  await page.waitForTimeout(350)
+  const active = await page.evaluate(() => {
+    const node = document.querySelector('.dsh-cli-mode.active')
+    const column = document.querySelector('.dsh-cli-column')
+    return {
+      label: node ? node.textContent : '',
+      dataMode: column && column.getAttribute ? column.getAttribute('data-mode') : null,
+    }
+  })
+  return active
+}
+
+/** Load the oldest rows the window holds by scrolling to the top a few times. */
+const transcriptCount = page => page.evaluate(() => {
+  const flow = document.querySelector('.dsh-cli-flow')
+  if (!flow) return 0
+  if (flow.querySelector('.dsh-cli-native')) return flow.querySelectorAll('.dsh-cli-native > *').length
+  return flow.querySelectorAll('.dsh-cli-row, .dsh-cli-card').length
+})
+
+async function loadWholeWindow(page) {
+  let previous = -1
+  for (let i = 0; i < 12; i += 1) {
+    const total = await transcriptCount(page)
+    if (total === previous) break
+    previous = total
+    await page.evaluate(() => {
+      const flow = document.querySelector('.dsh-cli-flow')
+      if (flow) flow.scrollTop = 0
+    })
+    await page.waitForTimeout(220)
+  }
+  await page.evaluate(() => {
+    const flow = document.querySelector('.dsh-cli-flow')
+    if (flow) flow.scrollTop = flow.scrollHeight
+  })
+  await page.waitForTimeout(150)
+  return previous
+}
+
+/**
+ * Open the fixture session through the panel's own /resume picker. The picker
+ * filters on displayTitle and cwd; the session id rides on the row's title
+ * attribute, so matching the id is exact even when two sessions share a title.
+ */
+async function openFixture(page, fixture) {
+  if (fixture === null) return { opened: false, reason: 'no fixture session' }
+  const input = page.locator('.dsh-cli-input textarea').first()
+  if (await input.count() === 0) return { opened: false, reason: 'no composer input' }
+  await input.click({ timeout: 5000 })
+  await input.fill('/resume')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(1500)
+  const search = page.locator('.dsh-cli-pick .dsh-cli-search')
+  if (await search.count() === 0) return { opened: false, reason: '/resume did not open the picker' }
+  for (let i = 0; i < 20; i += 1) {
+    const rows = await page.locator('.dsh-cli-session').count()
+    if (rows > 0) break
+    await page.waitForTimeout(500)
+  }
+  const filter = String(fixture.cwd || '').split('/').filter(Boolean).slice(-2).join('/') || basename(String(fixture.cwd || ''))
+  if (filter !== '') {
+    await search.fill(filter)
+    await page.waitForTimeout(700)
+  }
+  let target = page.locator(`.dsh-cli-session[title*="${fixture.id}"]`)
+  let matches = await target.count()
+  if (matches === 0 && filter !== '') {
+    // Some rows carry only the tail of a long cwd; fall back to the raw id.
+    await search.fill(fixture.id.slice(-12))
+    await page.waitForTimeout(600)
+    target = page.locator(`.dsh-cli-session[title*="${fixture.id}"]`)
+    matches = await target.count()
+  }
+  if (matches === 0) {
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(300)
+    const listed = await page.evaluate(() => Array.from(document.querySelectorAll('.dsh-cli-session')).map(node => node.title.split('\n').slice(-1)[0]))
+    return { opened: false, reason: `filter=${JSON.stringify(filter)} pickerRows=${listed.length} target=${fixture.id.slice(-12)} listed=${JSON.stringify(listed.slice(0, 3))}` }
+  }
+  if (matches > 0) {
+    await target.first().click({ timeout: 5000 })
+    for (let i = 0; i < 30; i += 1) {
+      const rows = await transcriptCount(page)
+      if (rows > 0) break
+      await page.waitForTimeout(400)
+    }
+    const rows = await transcriptCount(page)
+    return rows > 0
+      ? { opened: true, reason: `picked by id, ${rows} blocks` }
+      : { opened: false, reason: `session picked but transcript stayed empty after 12s` }
+  }
+  // Current session is better than none: close the picker and audit what is there.
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  return { opened: false, reason: `fixture ${fixture.id.slice(-8)} not in the picker window` }
+}
+
+/** One evaluation helper bundle installed in the page once. */
+async function installHelpers(page) {
+  await page.evaluate(hostNoticeSource => {
+    const flow = () => document.querySelector('.dsh-cli-flow')
+    const column = () => document.querySelector('.dsh-cli-column')
+    const notice = new RegExp(hostNoticeSource)
+    const colorOf = node => (node ? getComputedStyle(node).color : '')
+    const varColor = name => {
+      const probe = document.createElement('span')
+      probe.style.color = `var(${name})`
+      probe.style.position = 'absolute'
+      probe.style.visibility = 'hidden'
+      probe.textContent = 'x'
+      ;(column() || document.body).appendChild(probe)
+      const value = getComputedStyle(probe).color
+      probe.remove()
+      return value
+    }
+    const chWidth = node => {
+      const probe = document.createElement('span')
+      probe.textContent = '0000000000'
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre'
+      ;(node || column() || document.body).appendChild(probe)
+      const width = probe.getBoundingClientRect().width / 10
+      probe.remove()
+      return width
+    }
+    const textStartX = (node, index) => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+      let current = walker.nextNode()
+      let acc = 0
+      while (current) {
+        const length = current.textContent.length
+        if (index < acc + length) {
+          const range = document.createRange()
+          const at = index - acc
+          range.setStart(current, at)
+          range.setEnd(current, Math.min(at + 1, length))
+          const rect = range.getBoundingClientRect()
+          return rect.width > 0 ? rect.left : null
+        }
+        acc += length
+        current = walker.nextNode()
+      }
+      return null
+    }
+    const deepestStartingWith = prefix => {
+      const root = flow()
+      if (!root) return []
+      const out = []
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)
+      let node = walker.nextNode()
+      while (node) {
+        if (String(node.textContent || '').startsWith(prefix)) {
+          const child = Array.from(node.children || []).some(kid => String(kid.textContent || '').startsWith(prefix))
+          if (!child) out.push(node)
+        }
+        node = walker.nextNode()
+      }
+      return out
+    }
+    window.__RA = {
+      flow, column, notice, colorOf, varColor, chWidth, textStartX, deepestStartingWith,
+      visibleText: () => (flow() ? flow().innerText : ''),
+      rows: () => (flow() ? Array.from(flow().querySelectorAll('.dsh-cli-row')) : []),
+    }
+  }, HOST_NOTICE_SOURCE)
+}
+
+/* --------------------------------------------------------------- checks ---- */
+
+const CHECKS = []
+const check = (id, label, run) => CHECKS.push({ id, label, cat: id.charAt(0), run })
+
+/** A1 · the tool line starts with `⏺ ` and its body sits at column 3. */
+check('A1', 'tool prefix ⏺@col3', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const column = RA.column()
+    if (!column) return { missing: '.dsh-cli-column' }
+    const rows = Array.from((RA.flow() || document).querySelectorAll('.dsh-cli-row.tool, .dsh-cli-row.edit'))
+      .filter(node => String(node.textContent || '').startsWith('⏺ '))
+    if (rows.length === 0) return { missing: '.dsh-cli-row.tool with a ⏺ prefix' }
+    const row = rows[0]
+    const line = row.querySelector('.dsh-cli-log-toolline')
+    const ch = RA.chWidth(column)
+    // The row's own left edge is the terminal grid origin; the column's left is
+    // outside its 20px padding and would shift every column by ~2.5ch.
+    const left = row.getBoundingClientRect().left
+    const x = line
+      ? line.getBoundingClientRect().left
+      : RA.textStartX(row, 2)
+    return {
+      text: String(row.textContent || '').slice(0, 40),
+      col: x === null ? null : (x - left) / ch + 1,
+      ch,
+      rows: rows.length,
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.col !== null && Math.abs(out.col - 3) <= 0.75
+  return {
+    ok,
+    measured: `prefix=${JSON.stringify(out.text.slice(0, 2))} bodyCol=${out.col === null ? 'n/a' : out.col.toFixed(2)} ch=${out.ch.toFixed(2)} (want col 3±0.75)`,
+  }
+})
+
+/** A2 · result lines start with `  ⎿\u00A0`, body at column 5. */
+check('A2', 'result prefix "  ⎿  "@col5', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const column = RA.column()
+    if (!column) return { missing: '.dsh-cli-column' }
+    const lines = Array.from((RA.flow() || document).querySelectorAll('.dsh-cli-log-rline'))
+    if (lines.length === 0) return { missing: '.dsh-cli-log-rline' }
+    const line = lines[0]
+    const prefix = line.querySelector('.dsh-cli-log-prefix')
+    const body = line.querySelector('span:last-child')
+    const ch = RA.chWidth(column)
+    const left = line.getBoundingClientRect().left
+    const text = String(line.textContent || '')
+    const prefixText = prefix ? String(prefix.textContent || '') : text.slice(0, 4)
+    const x = body ? body.getBoundingClientRect().left : RA.textStartX(line, 4)
+    return {
+      prefixText,
+      okPrefix: prefixText === '  \u23BF\u00A0',
+      col: x === null ? null : (x - left) / ch + 1,
+      ch,
+      rows: lines.length,
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.okPrefix && out.col !== null && Math.abs(out.col - 5) <= 0.75
+  return {
+    ok,
+    measured: `prefix=${JSON.stringify(out.prefixText)} bodyCol=${out.col === null ? 'n/a' : out.col.toFixed(2)} ch=${out.ch.toFixed(2)} (want "  ⎿\\u00A0" @col5±0.75)`,
+  }
+})
+
+/** A3 · write/code body at column 9 (8ch), line numbers right aligned. */
+check('A3', 'write body col9 + line numbers right', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const column = RA.column()
+    if (!column) return { missing: '.dsh-cli-column' }
+    const lines = Array.from((RA.flow() || document).querySelectorAll('.dsh-cli-log-codeline'))
+    if (lines.length === 0) return { missing: '.dsh-cli-log-codeline (Write body)' }
+    const ch = RA.chWidth(column)
+    const block = lines[0].closest('.dsh-cli-log-block') || column
+    const left = block.getBoundingClientRect().left
+    const measured = lines.slice(0, 8).map(line => {
+      const number = line.querySelector('.dsh-cli-log-lineno')
+      const text = line.querySelector('.dsh-cli-log-codetext')
+      return {
+        number: number ? String(number.textContent || '') : '',
+        numberRight: number ? number.getBoundingClientRect().right : null,
+        bodyLeft: text ? text.getBoundingClientRect().left : null,
+      }
+    })
+    const bodyCols = measured.filter(item => item.bodyLeft !== null).map(item => (item.bodyLeft - left) / ch + 1)
+    const edges = measured.filter(item => item.numberRight !== null).map(item => item.numberRight)
+    const spread = edges.length > 1 ? Math.max(...edges) - Math.min(...edges) : 0
+    return {
+      count: lines.length,
+      bodyCol: bodyCols.length === 0 ? null : bodyCols[0],
+      spread,
+      sample: measured.slice(0, 3).map(item => `${JSON.stringify(item.number)}`).join(' '),
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.bodyCol !== null && Math.abs(out.bodyCol - 9) <= 1 && out.spread <= 1
+  return {
+    ok,
+    measured: `bodyCol=${out.bodyCol === null ? 'n/a' : out.bodyCol.toFixed(2)} (want 9±1) numberRightSpread=${out.spread.toFixed(2)}px (want ≤1) lines=${out.count} numbers=${out.sample}`,
+  }
+})
+
+/** A4 · the tool line is not painted with the warn token. */
+check('A4', 'tool color != warn yellow', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const rows = Array.from((RA.flow() || document).querySelectorAll('.dsh-cli-row.tool'))
+    if (rows.length === 0) return { missing: '.dsh-cli-row.tool' }
+    return {
+      color: RA.colorOf(rows[0]),
+      warn: RA.varColor('--dsw-alias-state-warn-primary'),
+      success: RA.varColor('--dsw-alias-state-success-primary'),
+      error: RA.varColor('--dsw-alias-state-error-primary'),
+      count: rows.length,
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.color !== out.warn && out.color !== out.success && out.color !== out.error
+  return {
+    ok,
+    measured: `color=${out.color} warn=${out.warn} (must differ; success=${out.success} error=${out.error})`,
+  }
+})
+
+/** A5 · `… +N lines` is a button/summary, not a string in the body. */
+check('A5', 'fold is clickable control', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const fold = /\u2026\s*\+\s*\d+\s*(?:lines?|\u884C)/
+    let node = null
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)
+    let current = walker.nextNode()
+    while (current) {
+      if (fold.test(String(current.textContent || ''))) {
+        const children = Array.from(current.children || [])
+        if (!children.some(kid => fold.test(String(kid.textContent || '')))) { node = current; break }
+      }
+      current = walker.nextNode()
+    }
+    if (node === null) return { missing: 'a "… +N lines" fold control' }
+    const control = node.closest('button, [role="button"], details > summary')
+    return {
+      tag: node.tagName,
+      text: String(node.textContent || '').slice(0, 50),
+      control: control ? `${control.tagName}${control.tagName === 'SUMMARY' ? '>details' : ''}` : null,
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.control !== null
+  return { ok, measured: `foldTag=${out.tag} control=${out.control || 'none'} text=${JSON.stringify(out.text)}` }
+})
+
+/** A6 · 3 result lines by default; the fold appears from the 4th line on. */
+check('A6', 'fold threshold 3 lines', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const results = Array.from(root.querySelectorAll('.dsh-cli-row.output, .dsh-cli-log-result'))
+    const lineCount = node => String(node.textContent || '').replace(/\r/g, '').split('\n').filter(line => line.trim() !== '').length
+    const folded = []
+    const unfolded = []
+    for (const result of results) {
+      const fold = result.querySelector('.dsh-cli-log-fold, details')
+      const summary = result.querySelector('summary')
+      if (fold !== null) {
+        // The 3 visible lines are siblings of the fold, not inside its summary.
+        const lines = result.querySelectorAll('.dsh-cli-log-rline').length
+        const shown = lines > 0 ? lines : lineCount(result) - 1
+        folded.push({ lines: shown, text: String(summary ? summary.textContent : result.textContent).trim().slice(0, 60) })
+      } else if (!result.classList.contains('error')) unfolded.push(lineCount(result))
+    }
+    if (folded.length === 0 && unfolded.length === 0) return { missing: '.dsh-cli-row.output' }
+    return { folded, unfolded: unfolded.slice(0, 6) }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const sample = out.folded[0]
+  const unfoldedLong = out.unfolded.filter(count => count >= 4)
+  const ok = sample !== undefined && sample.lines === 3 && unfoldedLong.length === 0
+  const measured = sample === undefined
+    ? `no folded result; unfolded line counts=${JSON.stringify(out.unfolded)} (want 3 then fold from 4)`
+    : `folded shows ${sample.lines} line(s) before "${sample.text}" (want 3); unfolded≥4=${unfoldedLong.length}`
+  return { ok, measured }
+})
+
+/** A7 · thinking is a single marker, `✻ 思考` (+ `· Ns` when known). */
+check('A7', 'think single marker', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const nodes = Array.from(root.querySelectorAll('.dsh-cli-log-think > summary, .dsh-cli-row.reason > summary'))
+      .concat(Array.from(root.querySelectorAll('.dsh-cli-row.reason')).filter(node => node.tagName !== 'DETAILS'))
+    if (nodes.length === 0) return { missing: '.dsh-cli-log-think > summary' }
+    const text = String(nodes[0].textContent || '').trim()
+    return {
+      text,
+      count: nodes.length,
+      doubleMarker: /\u22EF/.test(text) || /\u25B8/.test(text),
+      spinner: text.charAt(0),
+      charCountOnly: /\u00B7\s*\d{2,}$/.test(text) && !/\ds$/.test(text),
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = !out.doubleMarker && !out.charCountOnly && SPINNERS.includes(out.spinner)
+    && /^\u273B\s*(?:\u601D\u8003|\u601D\u8003\s*\u00B7\s*\d+(?:\.\d+)?s)$/.test(out.text)
+  return { ok, measured: `text=${JSON.stringify(out.text)} doubleMarker=${out.doubleMarker} charsOnly=${out.charCountOnly}` }
+})
+
+/** A8 · markdown in log mode: fences/table render, no raw ``` in the text. */
+check('A8', 'markdown rendered in log', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const text = root.innerText
+    return {
+      fences: (text.match(/```/g) || []).length,
+      codeBlocks: root.querySelectorAll('.dsh-cli-native-code').length,
+      pre: root.querySelectorAll('pre').length,
+      tables: root.querySelectorAll('table').length,
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.fences === 0 && (out.codeBlocks + out.pre) > 0
+  return { ok, measured: `rawFences=${out.fences} codeBlocks=${out.codeBlocks} pre=${out.pre} tables=${out.tables}` }
+})
+
+/** A9 · groups say `N 行`, never `N 步`. */
+check('A9', 'group term 行 not 步', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    // Only the grouping control is under audit: a transcript may legitimately
+    // quote the word 步 in a message body (that is data, not our label).
+    const toggles = Array.from(root.querySelectorAll('.dsh-cli-group-toggle, [class*="group-toggle"], [class*="group"] > summary'))
+    const labels = toggles.map(node => String(node.textContent || '').trim())
+    const wrong = labels.filter(label => /\d+\s*\u6B65/.test(label))
+    return { wrong: wrong.slice(0, 3), toggle: labels[0] || null, count: labels.length }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  if (out.count === 0) throw new Missing('a grouping toggle label (.dsh-cli-group-toggle)')
+  const ok = out.wrong.length === 0 && /\u884C/.test(String(out.toggle))
+  return { ok, measured: `group labels=${JSON.stringify(out.count)} toggle=${JSON.stringify(out.toggle)} "N 步" hits=${out.wrong.length}` }
+})
+
+/** A10 · added and removed diff lines use distinguishable colors. */
+check('A10', 'diff +/- distinguishable', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const add = root.querySelector('.dsh-cli-log-diffline.add, .dsh-cli-add')
+    const del = root.querySelector('.dsh-cli-log-diffline.del, .dsh-cli-del')
+    if (!add || !del) return { missing: '.dsh-cli-log-diffline.add/.del (expand a diff first)' }
+    const style = node => ({ color: getComputedStyle(node).color, background: getComputedStyle(node).backgroundColor })
+    return { add: style(add), del: style(del) }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.add.color !== out.del.color && out.add.background !== out.del.background
+  return {
+    ok,
+    measured: `add=${out.add.color}/${out.add.background} del=${out.del.color}/${out.del.background} (both must differ)`,
+  }
+})
+
+/** B1 · subagent call renders as a card: title + field grid + foldable block. */
+check('B1', 'subagent card title+fields+fold', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const rows = Array.from(root.querySelectorAll('.dsh-cli-native-tool, .dsh-cli-card, [class*="agent-card"], [class*="tool-card"]'))
+    const hit = rows.find(node => /\b(?:subagent|subagent_fork|Task)\b/.test(String(node.textContent || '')))
+    if (hit === undefined) return { missing: 'a subagent/Task tool card in native mode' }
+    const card = hit.closest('[class*="card"], .dsh-cli-native-tool') || hit
+    const fields = card.querySelectorAll('dl > dt, dl > dd, [class*="field"]')
+    const details = card.querySelectorAll('details')
+    const title = card.querySelector('h1,h2,h3,h4,h5,h6,[class*="title"],[class*="head"]')
+    return {
+      text: String(card.textContent || '').slice(0, 80),
+      fields: fields.length,
+      details: details.length,
+      title: title ? String(title.textContent || '').slice(0, 40) : null,
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.title !== null && out.fields >= 2 && out.details >= 1
+  return { ok, measured: `title=${JSON.stringify(out.title)} fieldNodes=${out.fields} details=${out.details} text=${JSON.stringify(out.text)}` }
+})
+
+/** B2 · a running subagent card shows state and elapsed time. */
+check('B2', 'running card status+elapsed', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const cards = Array.from(root.querySelectorAll('[class*="agent-card"], [class*="tool-card"], .dsh-cli-native-tool, .dsh-cli-card'))
+    const hit = cards.find(node => /subagent|subagent_fork|Task/.test(String(node.textContent || '')))
+    if (hit === undefined) return { missing: 'a subagent card' }
+    const text = String(hit.textContent || '')
+    return {
+      text: text.slice(0, 120),
+      status: /(?:\u5DF2\u542F\u52A8|\u8FD0\u884C\u4E2D|\u5DF2\u5B8C\u6210|\u2713\s*\u5B8C\u6210|\u2717\s*\u5931\u8D25|running|started|done)/.test(text),
+      // `2 行 · 0s` is a tool-result duration, not the card's elapsed field.
+      elapsed: /(?:\u7528\u65F6|\u5DF2\u7528)\s*\d+(?:\.\d+)?s/.test(text)
+        || /\b\d{1,2}:\d{2}\b/.test(text),
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.status && out.elapsed
+  return { ok, measured: `status=${out.status} elapsed=${out.elapsed} text=${JSON.stringify(out.text)}` }
+})
+
+/** B3 · field values come from this call's own arguments, not a JSON dump.
+ *  Anchored on the card's `data-call-id`, looked up in the session's `tool/call`
+ *  events: no "sample the last 600 rows for descriptions" window to miss. */
+check('B3', 'card fields from tool args', async ctx => {
+  await ctx.requireRows()
+  const calls = ctx.fixture && Array.isArray(ctx.fixture.subagentCalls) ? ctx.fixture.subagentCalls : []
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const cards = Array.from(root.querySelectorAll('[data-tool]'))
+      .filter(node => /subagent|fork|task/i.test(String(node.getAttribute('data-tool') || '')))
+    const card = cards.find(node => String(node.getAttribute('data-call-id') || '') !== '')
+    if (card === undefined) return { missing: `a subagent card carrying data-call-id (cards=${cards.length})` }
+    // The attribute lives on the `.dsh-cli-tool-field` wrapper, so the value is
+    // its `dd` (a `dd[data-field]` selector would never match this DOM).
+    const fields = Array.from(card.querySelectorAll('[data-field] dd'))
+      .map(node => ({
+        key: String(node.parentElement ? node.parentElement.getAttribute('data-field') || '' : ''),
+        text: String(node.textContent || '').trim(),
+      }))
+      .filter(item => item.text !== '')
+    return {
+      callId: String(card.getAttribute('data-call-id') || ''),
+      tool: String(card.getAttribute('data-tool') || ''),
+      fields,
+      cards: cards.length,
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const call = calls.find(item => item.callId === out.callId)
+  if (call === undefined) {
+    // The card is on screen but its call is not in the fixture we parsed: the
+    // fixture, not the implementation, is the thing that is missing.
+    throw new Missing(`tool/call ${out.callId.slice(0, 24)}… absent from fixture ${String(ctx.fixture && ctx.fixture.id || '?').slice(-8)} (${calls.length} subagent calls parsed)`)
+  }
+  const params = [
+    ['description', call.description],
+    ['prompt', call.prompt],
+    ['name', call.name],
+  ].filter(item => item[1] !== '')
+  if (params.length === 0) throw new Missing(`tool/call ${out.callId.slice(0, 24)}… carries no description/prompt/name argument`)
+  // A field must carry the argument text (first 24 chars, so a short value is
+  // compared whole); a raw JSON dump or `key=` form is a failure even if it
+  // happens to contain the text.
+  const fields = out.fields
+  const matched = fields.find(field => params.some(item => field.text.includes(item[1].slice(0, 24))))
+  const rawForm = /\{\s*"|(?:description|prompt)\s*=/.test(fields.map(field => field.text).join('\n'))
+  const ok = matched !== undefined && rawForm === false
+  return {
+    ok,
+    measured: `callId=${out.callId.slice(0, 22)}… tool=${out.tool} cards=${out.cards} `
+      + `fields=[${fields.map(field => field.key).join(',')}] `
+      + `matchedField=${matched === undefined ? 'none' : matched.key} `
+      + `matchedFieldText=${JSON.stringify(matched === undefined ? '' : matched.text.slice(0, 24))} `
+      + `rawJsonOrKeyValue=${rawForm} argLens=${params.map(item => `${item[0]}:${item[1].length}`).join(',')}`,
+  }
+})
+
+/** B4 · the card's result area says 调用结果 and exposes 查看. */
+check('B4', 'result 调用结果 + 查看', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const cards = Array.from(root.querySelectorAll('[class*="agent-card"], [class*="tool-card"], .dsh-cli-native-tool, .dsh-cli-card'))
+    const hit = cards.find(node => /subagent|subagent_fork|Task/.test(String(node.textContent || '')))
+    if (hit === undefined) return { missing: 'a subagent card' }
+    const text = String(hit.textContent || '')
+    const view = Array.from(hit.querySelectorAll('button, a, [role="button"]'))
+      .some(node => /\u67E5\u770B|view/i.test(String(node.textContent || '') + ' ' + String(node.getAttribute('title') || '')))
+    return { label: text.includes('\u8C03\u7528\u7ED3\u679C'), view, text: text.slice(0, 100) }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.label && out.view
+  return { ok, measured: `has 调用结果=${out.label} has 查看=${out.view} text=${JSON.stringify(out.text)}` }
+})
+
+/** C1 · injection text never lands in a right-aligned user bubble. */
+check('C1', 'injection not user bubble', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const bubbles = Array.from(root.querySelectorAll('.dsh-cli-native-user, .dsh-cli-card.user, .dsh-cli-row.user'))
+    const column = RA.column()
+    const offenders = []
+    for (const bubble of bubbles) {
+      const text = String(bubble.textContent || '').trim()
+      if (!RA.notice.test(text)) continue
+      const rect = bubble.getBoundingClientRect()
+      offenders.push({
+        text: text.slice(0, 60),
+        background: getComputedStyle(bubble).backgroundColor,
+        rightGap: column ? column.getBoundingClientRect().right - rect.right : null,
+      })
+    }
+    return { bubbles: bubbles.length, offenders: offenders.slice(0, 3), total: offenders.length }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.total === 0
+  const first = out.offenders[0]
+  return {
+    ok,
+    measured: `injection bubbles=${out.total}/${out.bubbles} first=${first ? `${JSON.stringify(first.text)} bg=${first.background} rightGap=${first.rightGap.toFixed(1)}px` : 'none'}`,
+  }
+})
+
+/** C2 · an injection row uses the secondary color and a smaller size. */
+check('C2', 'injection secondary+smaller', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const candidates = Array.from(root.querySelectorAll('[class*="note-inject"], [class*="inject"], .dsh-cli-native-meta, .dsh-cli-row.dim'))
+    const hit = candidates.find(node => RA.notice.test(String(node.textContent || '').trim()))
+    if (hit === undefined) return { missing: 'a rendered injection row (INFO-18)' }
+    const style = getComputedStyle(hit)
+    const prose = root.querySelector('.dsh-cli-native-answer, .dsh-cli-row.assistant, .dsh-cli-log-md, .dsh-cli-p')
+    return {
+      text: String(hit.textContent || '').trim().slice(0, 60),
+      color: style.color,
+      fontSize: parseFloat(style.fontSize),
+      primary: RA.varColor('--dsw-alias-label-primary'),
+      // "Smaller than the body" means smaller than the prose, which is 14px in
+      // native mode and 13px in log mode; the column's own 12.5px base is not it.
+      bodySize: prose ? parseFloat(getComputedStyle(prose).fontSize) : 14,
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.fontSize < out.bodySize && out.color !== out.primary
+  return {
+    ok,
+    measured: `fontSize=${out.fontSize}px body=${out.bodySize}px color=${out.color} primary=${out.primary} text=${JSON.stringify(out.text)}`,
+  }
+})
+
+/** C3 · a long injection is folded to 3 lines and offers an expand control.
+ *  A >3-line injection from the fixture is preferred, then every other scanned
+ *  session's long injections are tried; only when the screen has no foldable
+ *  notice at all is this `missing` (fixture gap, said out loud). */
+check('C3', 'long injection folded to 3 lines', async ctx => {
+  await ctx.requireRows()
+  const local = ctx.fixture && Array.isArray(ctx.fixture.longInjections) ? ctx.fixture.longInjections : []
+  const pool = Array.isArray(ctx.injectionPool) ? ctx.injectionPool : []
+  const fragments = local.concat(pool.map(item => item.text))
+    .filter((value, index, all) => value !== '' && all.indexOf(value) === index)
+    .slice(0, 48)
+  const out = await ctx.page.evaluate(samples => {
+    const RA = window.__RA
+    const root = RA.flow()
+    if (!root) return { missing: '.dsh-cli-flow' }
+    const controlOf = row => row.closest('details') || row.querySelector('details, button, [aria-expanded]')
+      || (row.parentElement ? row.parentElement.querySelector('button, details') : null)
+    // Deepest element per host notice: children carrying the same notice are
+    // the decoration, not the row.
+    const notices = []
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)
+    let node = walker.nextNode()
+    while (node) {
+      const text = String(node.textContent || '').trim()
+      if (text !== '' && RA.notice.test(text)) {
+        const deeper = Array.from(node.children || []).some(kid => RA.notice.test(String(kid.textContent || '').trim()))
+        if (!deeper) notices.push(node)
+      }
+      node = walker.nextNode()
+    }
+    if (notices.length === 0) return { missing: 'a rendered host notice (INFO-18)' }
+    const withControl = notices
+      .map(candidate => {
+        const row = candidate.closest('.dsh-cli-note-inject, [class*="note-inject"], [class*="inject"], .dsh-cli-row') || candidate
+        return { candidate, row, control: controlOf(row) }
+      })
+    let picked = null
+    let sample = ''
+    for (const item of withControl) {
+      const text = String(item.candidate.textContent || '')
+      const hit = samples.find(value => text.includes(value.slice(0, 24)))
+      if (hit !== undefined) { picked = item; sample = hit; break }
+    }
+    let source = picked === null ? '' : 'fixture-sample'
+    if (picked === null) {
+      // No fixture sample is on screen: the longest foldable notice is still a
+      // long injection (the control only exists when the block was clamped).
+      const foldable = withControl.filter(item => item.control !== null)
+      if (foldable.length > 0) {
+        picked = foldable.slice().sort((left, right) =>
+          String(right.candidate.textContent || '').length - String(left.candidate.textContent || '').length)[0]
+        source = 'structural'
+      }
+    }
+    if (picked === null) {
+      return {
+        missing: `no foldable host notice on screen (notices=${notices.length}, long-with-control=0)`,
+        notices: notices.length,
+      }
+    }
+    const style = getComputedStyle(picked.candidate)
+    const lineHeight = parseFloat(style.lineHeight) || 18
+    const control = picked.control
+    return {
+      source,
+      height: picked.candidate.getBoundingClientRect().height,
+      lineHeight,
+      limit: lineHeight * 3 + 2,
+      control: control === null || control === undefined
+        ? null
+        : `${control.tagName}${control.className ? `.${String(control.className).split(' ')[0]}` : ''}`,
+      text: String(picked.candidate.textContent || '').slice(0, 60),
+      sample: sample.slice(0, 40),
+      notices: notices.length,
+      foldable: withControl.filter(item => item.control !== null).length,
+    }
+  }, fragments)
+  if (out.missing) {
+    throw new Missing(`${out.missing} · fixture=${String(ctx.fixture && ctx.fixture.id || '?').slice(-8)}`
+      + ` localLongInjections=${local.length} sessionsScanned=${ctx.poolSize || 0} poolSamples=${pool.length}`)
+  }
+  const ok = out.control !== null && out.height <= out.limit
+  return {
+    ok,
+    measured: `source=${out.source} sample=${JSON.stringify(out.sample)} `
+      + `height=${out.height.toFixed(1)}px limit=${out.limit.toFixed(1)}px (3×${out.lineHeight}) `
+      + `control=${out.control} notices=${out.notices} foldable=${out.foldable} `
+      + `localLong=${local.length} sessionsScanned=${ctx.poolSize || 0} poolSamples=${pool.length}`,
+  }
+})
+
+/** D1 · the gap between two split pane contents is at most 12px. */
+check('D1', 'split gap <= 12px', async ctx => {
+  let panes = await ctx.page.evaluate(() => document.querySelectorAll('.dsh-cli-pane').length)
+  if (panes < 2) {
+    // The pane head's + adds a tab; a drag of that tab to the pane edge is the
+    // documented split gesture (the handler keys on text/dsh-session).
+    const sessionId = ctx.fixture && ctx.fixture.id ? ctx.fixture.id : ''
+    const dispatched = await ctx.page.evaluate(id => {
+      const tab = document.querySelector('.dsh-cli-pane-tab')
+      const pane = document.querySelector('.dsh-cli-pane')
+      if (!tab || !pane || id === '') return false
+      const rect = pane.getBoundingClientRect()
+      const transfer = new DataTransfer()
+      transfer.setData('text/dsh-session', id)
+      const fire = (node, type, x, y) => node.dispatchEvent(new DragEvent(type, {
+        bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: transfer,
+      }))
+      fire(tab, 'dragstart', rect.left + 10, rect.top + 10)
+      fire(pane, 'dragover', rect.right - 6, rect.top + rect.height / 2)
+      fire(pane, 'drop', rect.right - 6, rect.top + rect.height / 2)
+      return true
+    }, sessionId)
+    if (dispatched) await ctx.page.waitForTimeout(1200)
+    panes = await ctx.page.evaluate(() => document.querySelectorAll('.dsh-cli-pane').length)
+  }
+  const out = await ctx.page.evaluate(() => {
+    const nodes = Array.from(document.querySelectorAll('.dsh-cli-pane'))
+      .filter(node => node.getBoundingClientRect().width > 0)
+    if (nodes.length < 2) return { missing: `two .dsh-cli-pane nodes (split view); found ${nodes.length}` }
+    const rects = nodes.slice(0, 2).map(node => node.getBoundingClientRect())
+    return { gap: rects[1].left - rects[0].right, panes: nodes.length, widths: rects.map(rect => Math.round(rect.width)) }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.gap <= 12
+  return { ok, measured: `gap=${out.gap.toFixed(2)}px (want ≤12) panes=${out.panes} widths=${out.widths.join('/')}` }
+})
+
+/** D2 · the column is exactly as wide as the scroller's content box. */
+check('D2', 'column full width', async ctx => {
+  const out = await ctx.page.evaluate(() => {
+    const RA = window.__RA
+    const flow = RA.flow()
+    const column = RA.column()
+    if (!flow || !column) return { missing: '.dsh-cli-flow + .dsh-cli-column' }
+    const style = getComputedStyle(column)
+    return {
+      column: column.offsetWidth,
+      flow: flow.clientWidth,
+      maxWidth: style.maxWidth,
+      panes: document.querySelectorAll('.dsh-cli-pane').length,
+    }
+  })
+  if (out.missing) throw new Missing(out.missing)
+  const ok = Math.abs(out.column - out.flow) <= 1 && (out.maxWidth === 'none' || out.maxWidth === '100%')
+  return {
+    ok,
+    measured: `column=${out.column}px flowClient=${out.flow}px delta=${out.column - out.flow} maxWidth=${out.maxWidth} panes=${out.panes}`,
+  }
+})
+
+/** D3 · growing the composer from 1 to 6 rows leaves the flow height alone. */
+check('D3', 'composer grow keeps flow height', async ctx => {
+  const input = ctx.page.locator('.dsh-cli-input textarea').first()
+  if (await input.count() === 0) throw new Missing('.dsh-cli-input textarea')
+  await input.click({ timeout: 4000 })
+  await input.fill('')
+  await ctx.page.waitForTimeout(200)
+  const before = await ctx.page.evaluate(() => {
+    const flow = document.querySelector('.dsh-cli-flow')
+    const input = document.querySelector('.dsh-cli-input textarea')
+    return flow && input ? { flow: flow.clientHeight, input: input.clientHeight } : null
+  })
+  if (before === null) throw new Missing('.dsh-cli-flow')
+  await input.fill('1\n2\n3\n4\n5\n6')
+  await ctx.page.waitForTimeout(500)
+  const after = await ctx.page.evaluate(() => {
+    const flow = document.querySelector('.dsh-cli-flow')
+    const input = document.querySelector('.dsh-cli-input textarea')
+    return flow && input ? { flow: flow.clientHeight, input: input.clientHeight } : null
+  })
+  await input.fill('')
+  await ctx.page.waitForTimeout(200)
+  const grew = after !== null && after.input > before.input
+  const ok = after !== null && grew && Math.abs(after.flow - before.flow) <= 1
+  return {
+    ok,
+    measured: `flow ${before.flow}→${after === null ? 'n/a' : after.flow}px (delta ${after === null ? 'n/a' : after.flow - before.flow}) input ${before.input}→${after === null ? 'n/a' : after.input}px grew=${grew}`,
+  }
+})
+
+/** E1 · Opt+P: ↓ moves the highlight, → steps effort, Enter updates the chip. */
+check('E1', 'Opt+P model overlay', async ctx => {
+  const input = ctx.page.locator('.dsh-cli-input textarea').first()
+  if (await input.count() === 0) throw new Missing('.dsh-cli-input textarea')
+  await input.click()
+  await input.fill('')
+  const chipBefore = await ctx.page.evaluate(() => {
+    const chip = document.querySelector('.dsh-cli-cmodel .dsh-cli-cchip-label')
+    return chip ? String(chip.textContent || '') : ''
+  })
+  await ctx.page.keyboard.press('Alt+p')
+  await ctx.page.waitForTimeout(700)
+  const opened = await ctx.page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('.dsh-cli-menu-row'))
+    return { rows: rows.length, menu: document.querySelectorAll('.dsh-cli-menu').length }
+  })
+  if (opened.menu === 0) throw new Missing('.dsh-cli-menu (Opt+P overlay)')
+  if (opened.rows < 2) throw new Missing('two .dsh-cli-menu-row entries (model list empty in this copy)')
+  const activeIndex = async () => ctx.page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('.dsh-cli-menu-row'))
+    return rows.findIndex(node => node.classList.contains('is-active'))
+  })
+  const first = await activeIndex()
+  await ctx.page.keyboard.press('ArrowDown')
+  await ctx.page.waitForTimeout(250)
+  const second = await activeIndex()
+  const effortBefore = await ctx.page.evaluate(() => {
+    const node = document.querySelector('.dsh-cli-menu-effort-value')
+    return node ? String(node.getAttribute('data-effort') || node.textContent || '') : null
+  })
+  await ctx.page.keyboard.press('ArrowRight')
+  await ctx.page.waitForTimeout(250)
+  const effortAfter = await ctx.page.evaluate(() => {
+    const node = document.querySelector('.dsh-cli-menu-effort-value')
+    return node ? String(node.getAttribute('data-effort') || node.textContent || '') : null
+  })
+  const selectedLabel = await ctx.page.evaluate(() => {
+    const node = document.querySelector('.dsh-cli-menu-row.is-active .dsh-cli-menu-row-label')
+    return node ? String(node.textContent || '') : ''
+  })
+  await ctx.page.keyboard.press('Enter')
+  // The chip follows a Host round-trip, not a local state write; poll for it
+  // instead of trusting one arbitrary 700ms sleep (a cold profile answers later).
+  const readChip = () => ctx.page.evaluate(() => {
+    const chip = document.querySelector('.dsh-cli-cmodel .dsh-cli-cchip-label')
+    return chip ? String(chip.textContent || '') : ''
+  })
+  let chipAfter = chipBefore
+  let chipWaitMs = 0
+  for (let i = 0; i < 20 && chipAfter === chipBefore; i += 1) {
+    await ctx.page.waitForTimeout(250)
+    chipWaitMs += 250
+    chipAfter = await readChip()
+  }
+  const moved = first >= 0 && second >= 0 && first !== second
+  const stepped = effortBefore !== null && effortAfter !== null && effortBefore !== effortAfter
+  const committed = chipAfter !== chipBefore && selectedLabel !== '' && chipAfter.includes(selectedLabel.split(' / ').slice(-1)[0])
+  const ok = moved && stepped && committed
+  return {
+    ok,
+    measured: `active ${first}→${second} effort ${effortBefore}→${effortAfter} chip ${JSON.stringify(chipBefore)}→${JSON.stringify(chipAfter)} after ${chipWaitMs}ms selected=${JSON.stringify(selectedLabel)}`,
+  }
+})
+
+/** E2 · Ctrl+O opens then closes every details row, in all three modes. */
+check('E2', 'Ctrl+O details 0->n->0 (3 modes)', async ctx => {
+  await ctx.requireRows()
+  const counts = []
+  for (let mode = 0; mode < 3; mode += 1) {
+    const active = await setMode(ctx.page, mode)
+    await ctx.page.waitForTimeout(250)
+    const count = () => ctx.page.evaluate(() => document.querySelectorAll('.dsh-cli-flow details[open]').length)
+    const closed = await count()
+    await ctx.page.keyboard.press('Control+o')
+    await ctx.page.waitForTimeout(500)
+    const opened = await count()
+    await ctx.page.keyboard.press('Control+o')
+    await ctx.page.waitForTimeout(500)
+    const closedAgain = await count()
+    counts.push({ mode: active.label || active.dataMode || String(mode), closed, opened, closedAgain })
+  }
+  const ok = counts.length === 3 && counts.every(item => item.closed === 0 && item.opened > 0 && item.closedAgain === 0)
+  return {
+    ok,
+    measured: counts.map(item => `${item.mode}:${item.closed}->${item.opened}->${item.closedAgain}`).join(' '),
+  }
+})
+
+/** E3 · Ctrl+R: arrows move the highlight and the preview, the draft stays. */
+check('E3', 'Ctrl+R arrows + preview', async ctx => {
+  await ctx.requireRows()
+  const input = ctx.page.locator('.dsh-cli-input textarea').first()
+  if (await input.count() === 0) throw new Missing('.dsh-cli-input textarea')
+  await input.click()
+  await input.fill('')
+  await ctx.page.keyboard.press('Control+r')
+  await ctx.page.waitForTimeout(900)
+  const state = () => ctx.page.evaluate(() => {
+    const active = document.querySelector('.dsh-cli-match-active')
+    const preview = document.querySelector('.dsh-cli-hist-preview')
+    const input = document.querySelector('.dsh-cli-input textarea')
+    return {
+      overlay: document.querySelectorAll('.dsh-cli-hist').length,
+      active: active ? String(active.textContent || '') : '',
+      preview: preview ? String(preview.textContent || '') : '',
+      value: input ? String(input.value || '') : null,
+    }
+  })
+  const first = await state()
+  if (first.overlay === 0) throw new Missing('.dsh-cli-hist (Ctrl+R overlay)')
+  if (first.active === '') throw new Missing('a .dsh-cli-match-active history row')
+  await ctx.page.keyboard.press('ArrowDown')
+  await ctx.page.waitForTimeout(300)
+  const down = await state()
+  await ctx.page.keyboard.press('ArrowUp')
+  await ctx.page.waitForTimeout(300)
+  const up = await state()
+  const moved = down.active !== first.active && up.active !== down.active
+  const followed = down.preview !== first.preview && up.preview !== down.preview
+  const untouched = first.value === '' && down.value === '' && up.value === ''
+  const ok = moved && followed && untouched
+  return {
+    ok,
+    measured: `activeChanged=${moved} previewChanged=${followed} inputKept=${untouched} values=${JSON.stringify([first.value, down.value, up.value])} active=${JSON.stringify([first.active.slice(0, 24), down.active.slice(0, 24), up.active.slice(0, 24)])}`,
+  }
+})
+
+/* ---------------------------------------------------------------- main ---- */
+
+function summarize(fixture, fixtureState) {
+  if (fixture === null) return 'fixture: none (checks will report missing)'
+  const f = fixture.features
+  const w = fixture.window
+  return `fixture primary: ${fixture.id} cwd=${fixture.cwd || '?'} events=${fixture.entries} score=${fixture.score}`
+    + ` [subagent=${f.subagent} edit=${f.edit} write=${f.write} injections=${f.injection} fences=${f.fence} longOutput=${f.longOutput}]`
+    + ` window[subagent=${w.subagent} write=${w.write} edit=${w.edit} injections=${w.injections}]`
+    + (fixtureState === null ? '' : ` · open=${fixtureState.opened ? 'yes' : `no (${fixtureState.reason})`}`)
+}
+
+function selectedChecks(only) {
+  const spec = String(only || '').split(',').map(value => value.trim()).filter(Boolean)
+  if (spec.length === 0) return CHECKS.slice()
+  return CHECKS.filter(item => spec.some(token => item.id === token || item.cat === token))
+}
+
+function statusLabel(status) {
+  return status === 'pass' ? 'pass' : status === 'missing' ? 'missing' : 'FAIL'
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2))
+  if (args.help || (args.url === '' && (args.port === 0 || args.token === ''))) {
+    process.stdout.write('usage: node scripts/verify-render.mjs --port <port> --token <token> [--only A,B] [--headful]\n')
+    return args.help ? 0 : 2
+  }
+  const url = args.url !== '' ? args.url : `http://127.0.0.1:${args.port}/?token=${encodeURIComponent(args.token)}`
+  const checks = selectedChecks(args.only)
+  if (checks.length === 0) {
+    process.stdout.write(`render spec: 0/0 passed\nproblem: --only ${JSON.stringify(args.only)} matched no check\n`)
+    return 2
+  }
+  const fixtureInfo = pickFixture(args)
+  const primary = fixtureInfo.primary || null
+  const logFixture = fixtureInfo.log || primary
+  const injectionFixture = fixtureInfo.injection || primary
+  const logScoreOf = typeof fixtureInfo.logScore === 'function' ? fixtureInfo.logScore : () => 0
+  process.stdout.write(`${summarize(primary, null)}\n`)
+  // Say which session each family reads and why, so a 06:00 reader can check
+  // the pick without re-deriving the scoring. A3/A10 depend on a Write body and
+  // a diff inside the 600-row window, which the primary fixture may not carry.
+  if (primary !== null) {
+    const logWhy = `window.write=${logFixture.window.write} window.edit=${logFixture.window.edit} logScore=${logScoreOf(logFixture)}`
+    if (logFixture !== null && logFixture.id !== primary.id) {
+      process.stdout.write(`fixture log: ${logFixture.id} != primary — A3 (Write body col9) / A10 (diff +/- colors) read this one;`
+        + ` ${logWhy} vs primary logScore=${logScoreOf(primary)}\n`)
+    } else {
+      process.stdout.write(`fixture log: same as primary — no split: ${logWhy}; A3/A10 would report missing without a Write/diff\n`)
+    }
+    if (injectionFixture !== null && injectionFixture.id !== primary.id) {
+      process.stdout.write(`fixture injection: ${injectionFixture.id} != primary — primary has no >3-line injection, C3 reads this one`
+        + ` (longInjections=${injectionFixture.longInjections.length})\n`)
+    } else {
+      process.stdout.write(`fixture injection: same as primary (longInjections=${primary.longInjections.length}; C3 falls back to any foldable notice)\n`)
+    }
+    process.stdout.write(`fixture scan: ${fixtureInfo.poolSize || 0} sessions in pool, `
+      + `${Array.isArray(fixtureInfo.injectionPool) ? fixtureInfo.injectionPool.length : 0} long-injection samples across sessions\n`)
+  }
+
+  const { chromium } = loadPlaywright()
+  if (!existsSync(CHROME)) {
+    process.stdout.write(`render spec: 0/${checks.length} passed\nproblem: chrome not found at ${CHROME}\n`)
+    return 1
+  }
+  const browser = await chromium.launch({ executablePath: CHROME, headless: !args.headful })
+  const results = []
+  const pageErrors = []
+  const notes = []
+  const fixtureStates = new Map()
+  let fixtureState = { opened: false, reason: 'not attempted' }
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    page.setDefaultTimeout(8000)
+    page.on('pageerror', error => pageErrors.push(String(error && error.message ? error.message : error)))
+    await page.goto(url, { waitUntil: 'domcontentloaded' })
+    await page.waitForTimeout(Math.max(3000, args.wait))
+
+    // The shell opens on the chat surface; the CLI panel is a right-panel entry.
+    if (await page.locator('.dsh-cli-root').count() === 0) {
+      const entry = page.locator('div[class*="panelEntry"]', { hasText: 'CLI' }).first()
+      if (await entry.count() > 0) await entry.click({ timeout: 5000 }).catch(() => {})
+      await page.waitForTimeout(2500)
+    }
+    if (await page.locator('.dsh-cli-root').count() === 0) {
+      throw new Error('CLI panel did not mount (no .dsh-cli-root)')
+    }
+    await installHelpers(page)
+
+    // A checks measure the log baseline, B/C the native surface; E2 walks all
+    // three itself. Mode buttons are ordered native, cards, log.
+    const MODE_FOR_CATEGORY = { A: 2, B: 0, C: 0, D: 0, E: 0 }
+    let currentMode = 0
+    let openedId = null
+    const ctx = {
+      page,
+      fixture: primary,
+      url,
+      /** Long-injection samples gathered from every inspected session (C3). */
+      injectionPool: Array.isArray(fixtureInfo.injectionPool) ? fixtureInfo.injectionPool : [],
+      poolSize: fixtureInfo.poolSize || 0,
+      /** Row-dependent checks must not pass on an empty transcript. */
+      requireRows: async (min = 5) => {
+        const rows = await transcriptCount(page)
+        if (rows < min) throw new Missing(`transcript has ${rows} rows (fixture session not open)`)
+        return rows
+      },
+    }
+
+    /**
+     * A reads the log fixture (Write body + diff), C3 the injection fixture
+     * (only when the primary window has no long injection), everything else
+     * the primary. `notes` records which session each switch actually opened.
+     */
+    const fixtureFor = item => (item.id === 'C3' ? injectionFixture : item.cat === 'A' ? logFixture : primary)
+    // D1 splits the view, so it must run after the keyboard/chip checks.
+    const ORDER = ['A', 'B', 'C', 'E', 'D']
+    const queue = ORDER.flatMap(cat => checks.filter(item => item.cat === cat))
+      .concat(checks.filter(item => ORDER.indexOf(item.cat) < 0))
+
+    let clearedOverlays = false
+    for (const item of queue) {
+      const desired = fixtureFor(item)
+      let status = 'FAIL'
+      let measured = ''
+      try {
+        // E3 leaves the history overlay open; a later click would land on it.
+        if (item.cat === 'D' && !clearedOverlays) {
+          clearedOverlays = true
+          await page.keyboard.press('Escape')
+          await page.waitForTimeout(200)
+          await page.keyboard.press('Escape')
+          await page.waitForTimeout(300)
+        }
+        if (desired !== null && desired.id !== openedId) {
+          fixtureState = await openFixture(page, desired)
+          fixtureStates.set(desired.id, fixtureState)
+          await loadWholeWindow(page)
+          openedId = desired.id
+          currentMode = -1
+          ctx.fixture = desired
+          notes.push(`${item.id}: opened ${desired.id} → ${fixtureState.opened ? 'yes' : 'no'} (${fixtureState.reason})`)
+          if (!fixtureState.opened) {
+            // Keep auditing what is on screen: row checks turn missing rather
+            // than pretending the fixture rendered.
+            openedId = null
+          }
+        }
+        const wanted = MODE_FOR_CATEGORY[item.cat]
+        if (wanted !== undefined && wanted !== currentMode) {
+          await setMode(page, wanted)
+          currentMode = wanted
+        }
+        const result = await item.run(ctx)
+        status = result.ok ? 'pass' : 'FAIL'
+        measured = result.measured || ''
+      } catch (error) {
+        if (error instanceof Missing) {
+          status = 'missing'
+          measured = `missing: ${error.message}`
+        } else {
+          status = 'FAIL'
+          measured = `error: ${error && error.message ? error.message : String(error)}`
+        }
+      }
+      results.push({ id: item.id, label: item.label, status, measured })
+    }
+    await page.screenshot({ path: '/tmp/verify-render.png' }).catch(() => {})
+  } catch (error) {
+    // The panel never came up: every check is missing, never a crash.
+    for (const item of checks) {
+      if (results.some(result => result.id === item.id)) continue
+      results.push({ id: item.id, label: item.label, status: 'missing', measured: `missing: ${error && error.message ? error.message : String(error)}` })
+    }
+  } finally {
+    await browser.close().catch(() => {})
+  }
+
+  // Print in the checklist order regardless of execution order (D runs last).
+  const ordered = CHECKS.filter(item => results.some(result => result.id === item.id))
+    .map(item => results.find(result => result.id === item.id))
+  /** Evidence is a single line even when it quotes multi-line DOM text. */
+  const oneLine = (text, max = 340) => String(text === undefined || text === null ? '' : text)
+    .replace(/\s+/g, ' ').trim().slice(0, max)
+  if (notes.length > 0) {
+    process.stdout.write(`fixture switches:\n`)
+    for (const note of notes) process.stdout.write(`  ${oneLine(note)}\n`)
+  }
+  for (const result of ordered) {
+    const head = `${result.id} ${result.label}`.padEnd(42)
+    process.stdout.write(`${head}${statusLabel(result.status).padEnd(8)}evidence: ${oneLine(result.measured)}\n`)
+  }
+  results.length = 0
+  results.push(...ordered)
+
+  const passed = results.filter(result => result.status === 'pass').length
+  const failed = results.filter(result => result.status !== 'pass')
+  process.stdout.write(`\nrender spec: ${passed}/${results.length} passed\n`)
+  if (failed.length > 0) {
+    process.stdout.write('failed:\n')
+    for (const result of failed) {
+      process.stdout.write(`  ${result.id} ${result.status}  ${oneLine(result.measured)}\n`)
+    }
+  }
+  if (pageErrors.length > 0) {
+    const unique = Array.from(new Set(pageErrors))
+    process.stdout.write(`page errors: ${pageErrors.length} (${unique.slice(0, 2).join(' | ')})\n`)
+  }
+  const states = []
+  if (primary !== null) states.push(`${primary.id.slice(-12)} open=${fixtureStates.get(primary.id) && fixtureStates.get(primary.id).opened ? 'yes' : 'no'}`)
+  if (logFixture !== null && primary !== null && logFixture.id !== primary.id) states.push(`log:${logFixture.id.slice(-12)} open=${fixtureStates.get(logFixture.id) && fixtureStates.get(logFixture.id).opened ? 'yes' : 'no'}`)
+  if (injectionFixture !== null && primary !== null && injectionFixture.id !== (logFixture || primary).id && injectionFixture.id !== primary.id) states.push(`injection:${injectionFixture.id.slice(-12)} open=${fixtureStates.get(injectionFixture.id) && fixtureStates.get(injectionFixture.id).opened ? 'yes' : 'no'}`)
+  process.stdout.write(`fixture: ${states.length === 0 ? 'none' : states.join(' · ')}\n`)
+  return failed.length === 0 ? 0 : 1
+}
+
+main().then(code => { process.exitCode = code }).catch(error => {
+  process.stdout.write(`render spec: 0/0 passed\nproblem: ${error && error.message ? error.message : error}\n`)
+  process.exitCode = 1
+})
