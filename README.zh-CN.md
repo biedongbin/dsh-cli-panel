@@ -222,6 +222,14 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | 长粘贴的原文只在内存 | 页面重载后会提示重新粘贴，而不是把占位符发给模型 |
 | 改客户端必须完全重启应用 | bundle 在启动时读取，刷新页面不会重新加载 |
 
+## 检查
+
+```bash
+npm run check                                              # 语法 + 冒烟 + 宿主 + 纯核心 + 注册表 + 渲染
+scripts/audit.sh 52050                                     # 起隔离实例，打印带 token 的 URL
+node scripts/verify-history.mjs --port 52050 --token <tok>  # 真浏览器：Ctrl+R 保留真人输入、滤掉宿主通知
+```
+
 ## 架构
 
 ```

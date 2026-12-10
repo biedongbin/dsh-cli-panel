@@ -222,6 +222,14 @@ These are host boundaries, not open bugs. They are listed so nobody promises oth
 | A long paste lives in memory only | After a page reload the panel asks for the paste again instead of sending the placeholder |
 | A client change needs a full app restart | The bundle is read at startup; page reloads do not reload it |
 
+## Checks
+
+```bash
+npm run check                                              # syntax + smoke + host + core + registry + render
+scripts/audit.sh 52050                                     # isolated instance, prints a token URL
+node scripts/verify-history.mjs --port 52050 --token <tok>  # real browser: Ctrl+R keeps human prompts, drops host notices
+```
+
 ## Architecture
 
 ```

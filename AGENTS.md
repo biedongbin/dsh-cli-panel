@@ -70,6 +70,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 ```bash
 npm run check          # 语法 + 冒烟 + Host 冒烟 + 纯核心 + 注册表 + 渲染断言，全绿才算完
 scripts/audit.sh 52050 # 隔离实例真机验证，打印带 token 的 URL
+node scripts/verify-history.mjs --port 52050 --token <token>  # 真浏览器验 Ctrl+R 历史过滤（13 项断言，失败非零退出）
 ```
 
 ## 文档地图
