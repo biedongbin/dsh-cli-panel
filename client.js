@@ -6658,6 +6658,31 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const lastRow = renderRows.length > 0 ? renderRows[renderRows.length - 1] : null
         const rowSignal = `${renderRows.length}:${lastRow && typeof lastRow.text === 'string' ? lastRow.text.length : 0}`
         const scrollBottom = useScrollToBottom(flowRef, rowSignal, pinned)
+        // A restore owns the position, so the layout follow above stays out of
+        // the way until it finishes. A batch that prepends rows therefore used
+        // to paint once with the previous scrollTop: the passive restore could
+        // land one frame late, showing the top of the transcript for a frame
+        // (measured 2 of 5 mounts of a 318-row session). While a restore is
+        // pending and its target is the bottom, re-glue in the layout phase so
+        // the first painted frame is already the newest content. A saved middle
+        // is left to the restore loop, and a reader who scrolled away is never
+        // pulled back.
+        const savedForRestore = React.useMemo(() => readSavedScroll(scrollStoreKey), [scrollStoreKey])
+        const paintSafe = typeof React.useLayoutEffect === 'function' ? React.useLayoutEffect : React.useEffect
+        paintSafe(() => {
+          if (scrollStoreKey === null) return
+          const epoch = scrollEpochRef.current
+          if (epoch.key !== scrollStoreKey || !epoch.pending) return
+          if (savedForRestore !== null && savedForRestore.pinned !== true) return
+          if (pinned.current !== true) return
+          const node = flowRef.current
+          if (!node) return
+          const client = node.clientHeight
+          if (client <= 0) return
+          const max = Math.max(0, node.scrollHeight - client)
+          if (max <= 0) return
+          if (Math.abs(node.scrollTop - max) > 1) writeScrollTop(node, max)
+        }, [scrollStoreKey, renderRows.length, savedForRestore])
         // The view path is a fresh mount every switch. Restore once the host
         // has measured its height and the transcript has stopped growing:
         // an early write would be reset to 0 by the late layout, and a write
