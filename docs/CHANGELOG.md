@@ -1,3 +1,52 @@
+## 1.0.9 · transcript 铺满窗格，不再居中限宽（2026-12-10）
+
+### 现象
+
+1.0.5 为了对齐原生对话把正文做成了 742 px 居中列：`.dsh-cli-column { max-width: var(--dcli-column); margin: 0 auto }`，`--dcli-column` 取宿主 token `--dsh-chat-content-width`、回退 `742px`。在 1440×900 下单窗格实测列宽 742 px、左右各留 198 px 空白，与「满屏、不要左右大面积空白」的最初诉求相反。
+
+### 修法
+
+- `.dsh-cli-column`：`max-width: var(--dcli-column); margin: 0 auto; padding: 16px 16px 24px` → `width: 100%; max-width: none; margin: 0; padding: 16px 20px 24px`。列宽 = 所在窗格宽度，文本从左侧 20 px 起排；`padding-bottom` 的 composer 预留不变。
+- 删除 `--dcli-column` 变量及注释（`client.js` 内已无任何引用）。
+- 用户气泡：`max-width: min(calc(var(--dcli-column) * 0.702), 82%)` → `max-width: min(100%, 82%)`，随满宽缩放，仍右对齐。
+- 表格：基础 `.dsh-cli-table` 增加 `width: 100%`（卡片/日志模式原本按内容宽收缩）；`markdownBlocks` 把 `<table>` 包进 `.dsh-cli-table-wrap { width: 100%; overflow-x: auto }`，原生模式原有的 `width:100%` 与 0.5 px 行线、10/16 单元格内距不变。
+- composer 本来就是 `left: 10px; right: 10px` 的绝对定位卡片，未改，实测已铺满。
+- 分屏：每个窗格各自的 `.dsh-cli-column` 宽度 = 该窗格宽度（`width:100%`），随 splitter 拖动实时变化。
+
+### 真机读数（隔离实例 52050，1440×900，`getBoundingClientRect`）
+
+单窗格（窗格 `x=290 w=1140`，flow `x=291 w=1138`）：
+
+| 读数 | 1.0.8 | 1.0.9 |
+| --- | --- | --- |
+| `.dsh-cli-column` rect | x **489** / w **742** | x **291** / w **1138** |
+| column 计算样式 | max-width 742 px，margin 0 auto（左右各 198 px） | max-width none，margin 0 |
+| 正文内容左边界（含 padding） | **505** | **311** |
+| 表格 width | **710** | **1098** |
+| 代码块 width | **710** | **1098** |
+| 气泡 max-width（计算值 / 生效值） | `min(520.884px, 82%)` / **520.88 px** | `82%` / **900.36 px**（0.82×1098） |
+| composer rect | x 301 / w **1118** | x 301 / w **1118** |
+| 文档 scrollWidth | 1440 | 1440（无横向溢出） |
+
+分屏 2 格（每格窗格 `w=556`，flow/column `w=554`）：
+
+| 读数 | 1.0.8 | 1.0.9 |
+| --- | --- | --- |
+| 左侧 column w / 内容 w | 554 / **522** | 554 / **514** |
+| 右侧 column w / 内容 w | 554 / **522** | 554 / **514** |
+| 表格 width | **522** | **514** |
+| 代码块 width | **522** | **514** |
+| 气泡 max-width 生效值 | **428.04**（82%×522） | **421.48**（82%×514） |
+| composer w（两格） | **534 / 534** | **534 / 534** |
+
+分屏拖动 splitter 后（1.0.9）：左窗格 `w=708.8` → column **706.8**；右窗格 `w=403.2` → column **401.2**、表格/代码块 **361.2**（=401.2−2×20），每格内容宽各自等于该格宽度。
+
+### 断言
+
+- `test/render.mjs`：原「the column is capped by --dcli-column」改为「the column fills the pane instead of a centred cap」（断言 `width:100%; max-width:none; margin:0`、`padding:16px 20px 24px`、无 `--dcli-column`、无 `margin: 0 auto`）；原「centred column」标题改为「full-width column」；新增「the table fills the column and scrolls inside its own box」与「the user bubble is capped relative to the full width」两条。
+- render **235 → 237**，合计 **927**（core 234 / registry 456 / render 237）；`client.js` **8,514** 行；`node scripts/check-docs.mjs` → `docs numbers: ok (30 checks)`。
+- 按约束只动隔离实例 52050，未触碰桌面实例；1.0.5–1.0.8 的内容/输入分离、滚动单一写入者、`Ctrl+O` 三模式、历史过滤代码与断言未改。
+
 ## 1.0.8 · 跨会话搜索按会话保留真实提示词（2026-12-10）
 
 ### 现象

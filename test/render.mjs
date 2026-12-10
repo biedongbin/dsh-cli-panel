@@ -1485,8 +1485,10 @@ expect('choosing a model writes the transcript line', modelAfter.includes('model
 // --- 1.0.5: layout contract ------------------------------------------------
 expect('the root is a two-row grid', /\.dsh-cli-root \{[^}]*display: grid/.test(SRC) && SRC.includes('grid-template-rows: auto minmax(0, 1fr)'))
 expect('the content region is grid row 2', SRC.includes('.dsh-cli-content { grid-row: 2;'))
-expect('the transcript is wrapped in the centred column', /class="dsh-cli-flow"[^>]*><div class="dsh-cli-column"/.test(parityHtml.native) || parityHtml.native.includes('class="dsh-cli-column"'))
-expect('the column is capped by --dcli-column', SRC.includes('--dcli-column: var(--dsh-chat-content-width, 742px)') && SRC.includes('max-width: var(--dcli-column)'))
+expect('the transcript is wrapped in the full-width column', /class="dsh-cli-flow"[^>]*><div class="dsh-cli-column"/.test(parityHtml.native) || parityHtml.native.includes('class="dsh-cli-column"'))
+expect('the column fills the pane instead of a centred cap', SRC.includes('.dsh-cli-column { width: 100%; max-width: none; margin: 0;') && SRC.includes('padding: 16px 20px 24px;') && !SRC.includes('--dcli-column') && !SRC.includes('margin: 0 auto'))
+expect('the table fills the column and scrolls inside its own box', SRC.includes('.dsh-cli-table-wrap { width: 100%; overflow-x: auto; }') && SRC.includes('.dsh-cli-table { width: 100%;'))
+expect('the user bubble is capped relative to the full width', SRC.includes('.dsh-cli-native-bubble { max-width: min(100%, 82%);'))
 expect('the code surfaces read the host markdown tokens', SRC.includes('--dcli-code-bg: var(--dsw-alias-markdown-code-block, #F9FAFB)') && SRC.includes('--dcli-code-inline: var(--dsw-alias-markdown-inline-code, #FAFAFA)'))
 expect('inline code uses the measured .5px ring', SRC.includes('border: 0.5px solid var(--dcli-rule); border-radius: 8px; padding: 0 5px;'))
 expect('table rows use a .5px rule, not a 1px frame', SRC.includes('border-bottom: 0.5px solid var(--dsw-alias-border-l2, #0000001a)') && !SRC.includes('border-bottom: 1px solid var(--dcli-rule)'))

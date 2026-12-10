@@ -733,11 +733,11 @@ const CORE = (() => {
           i += 2
           const body = []
           while (i < lines.length && /^\s*\|/.test(lines[i])) { body.push(split(lines[i])); i += 1 }
-          blocks.push(h('table', { key: key(), className: 'dsh-cli-table' },
+          const table = h('table', { className: 'dsh-cli-table' },
             h('thead', null, h('tr', null, head.map((cell, index) => h('th', { key: index }, inlineNodes(h, cell, links))))),
             h('tbody', null, body.map((row, rowIndex) => h('tr', { key: rowIndex },
               row.map((cell, cellIndex) => h('td', { key: cellIndex }, inlineNodes(h, cell, links)))))))
-          )
+          blocks.push(h('div', { key: key(), className: 'dsh-cli-table-wrap' }, table))
           continue
         }
 
@@ -3007,7 +3007,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.8'
+    const VERSION = '1.0.9'
 
     // ---------------------------------------------------------------------- css
 
@@ -3031,10 +3031,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
   --dcli-pad-x: 10px;
   --dcli-card-pad: 6px 10px;
   --dcli-radius: 8px;
-  /* Chat column: inherited from the host chat surface inside conversation.view,
-     measured value in the isolated instance at 1440x900. The sidebar panel has
-     no host chat tokens, so the fallback is the same measured width. */
-  --dcli-column: var(--dsh-chat-content-width, 742px);
+  /* No chat-column cap: the transcript is as wide as the pane it lives in. */
   /* One self-growth cap for the textarea: CSS max-height and the JS clamp both
      read this value, so there is exactly one number to change. */
   --dcli-input-max: 168px;
@@ -3187,8 +3184,9 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
    neither the composer nor an overlay can resize it. */
 .dsh-cli-flow { flex: 1; height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   padding: 0; white-space: pre-wrap; word-break: break-word; }
-/* Centred reading column, the shape of the native chat surface. */
-.dsh-cli-column { max-width: var(--dcli-column); margin: 0 auto; padding: 16px 16px 24px;
+/* The transcript fills its pane: the column is the flow's width and the text
+   starts at the left padding, never centred. */
+.dsh-cli-column { width: 100%; max-width: none; margin: 0; padding: 16px 20px 24px;
   padding-bottom: calc(24px + var(--dcli-composer-h, 96px)); min-height: 100%; box-sizing: border-box; }
 .dsh-cli-scroll-bottom { position: absolute; right: 14px; bottom: calc(var(--dcli-composer-h, 96px) + 12px); z-index: 5;
   border: 1px solid var(--dcli-border); border-radius: 999px; background: var(--dcli-surface);
@@ -3382,7 +3380,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-del { color: var(--dsw-alias-state-error-primary); }
 .dsh-cli-hunk { color: var(--dsw-alias-label-secondary); }
 .dsh-cli-code { background: var(--dsw-alias-bg-base); border-radius: 3px; padding: 0 3px; font-size: .95em; }
-.dsh-cli-table { border-collapse: collapse; margin: 4px 0; font-size: 12.5px; }
+.dsh-cli-table-wrap { width: 100%; overflow-x: auto; }
+.dsh-cli-table { width: 100%; border-collapse: collapse; margin: 4px 0; font-size: 12.5px; }
 .dsh-cli-table th, .dsh-cli-table td { border: 1px solid var(--dsw-alias-border-l1); padding: 3px 10px; text-align: left; }
 .dsh-cli-table th { background: var(--dsw-alias-bg-layer-2); font-weight: 600; }
 .dsh-cli-list { margin: 0 0 4px 16px; padding: 0; }
@@ -3405,9 +3404,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
   font-family: -apple-system, "system-ui", "Segoe UI", "PingFang SC", "Helvetica Neue", sans-serif;
   font-size: 14px; line-height: 24px; color: var(--dsw-alias-label-primary); }
 .dsh-cli-native-user { display: flex; justify-content: flex-end; margin: 16px 0 0; }
-/* measured: #EDF3FE, radius 20, padding 10/16, no border, 14/22, max 521px of
-   the 742px column (0.702 of the column, capped at 82%) */
-.dsh-cli-native-bubble { max-width: min(calc(var(--dcli-column) * 0.702), 82%); padding: 10px 16px;
+/* measured: #EDF3FE, radius 20, padding 10/16, no border, 14/22. The cap is
+   relative to the full-width column: 82% of whatever the pane gives us. */
+.dsh-cli-native-bubble { max-width: min(100%, 82%); padding: 10px 16px;
   border: 0; border-radius: 20px; background: var(--dcli-bubble);
   white-space: pre-wrap; font-size: 14px; line-height: 22px; word-break: break-word; }
 .dsh-cli-native-answer { margin: 16px 0 0; }
