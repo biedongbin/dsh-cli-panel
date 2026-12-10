@@ -44,6 +44,93 @@ const CORE = (() => {
       return ''
     }
 
+    /** Source strings older logs used for injections the human did not type. */
+    const LEGACY_SYNTHETIC = /inject|system|goal|cron|reminder|schedule|team|subagent|continuation/i
+
+    /**
+     * Prefixes the Host writes on user-role turns it injects. The first three
+     * are the families the report named (`tool-jobs` notices,
+     * `subagent-settled` in both "finished" and "failed before it finished"
+     * shapes, and `agent-message` relay); the rest are the other injection
+     * kinds that reach the text-only search route (`time-context`,
+     * `runtime-context`, `goal`, `skill-invocation`, `model-selection`,
+     * `user-approval`, `compact-checkpoint`, `repeat-tool-reminder`, …).
+     * Every alternative is anchored at the first non-space character.
+     */
+    const HOST_NOTICE = /^(?:background job \S+ \(|Background subagent \S+ (?:finished|failed before it finished)\b|Agent \S+ sent a message:|Time sampled while preparing turn\b|Current runtime context\.|<goal_(?:round|blocked|complete)>|<skill_content name=|\[model changed:|\[SCHEDULE REMINDER|The user changed the approval policy|The approval policy changed from|The working directory changed from|This is an automatically generated check|You are repeating the exact same tool call|Repeated tool call detected:)/
+
+    /**
+     * True when a `user/message` was written by the human.
+     *
+     * Structural rule first: the log stamps `data.source` on every user-role
+     * turn. A real prompt carries `{ kind: 'user', rpcId, clientTimeZone }`;
+     * host-injected turns carry another kind — `tool-jobs` (background-job
+     * notices), `subagent-settled` (a child finished), `agent-message` (relay
+     * between agents), `time-context`, `runtime-context`, `skill-catalog`,
+     * `goal`, `user-approval`, … (verified against 6,375 notices in 615 real
+     * sessions). `source` may still be a bare string in older logs, so both
+     * shapes are read.
+     *
+     * Content fallback last: the cross-session search route returns `{ text }`
+     * only — no source object — so the notice families the Host writes must
+     * also be recognised by the exact prefixes it generates (see HOST_NOTICE).
+     * Prefixes are anchored to the first non-space character, so a prompt that
+     * merely quotes a notice mid-sentence is kept. Measured over 615 real
+     * sessions: 0 real prompts start with one of them.
+     *
+     * @param value - an event, its `data`, or a bare prompt/hit string.
+     * @returns false only for material the human did not type.
+     */
+    function isUserAuthored(value) {
+      if (typeof value === 'string') return !HOST_NOTICE.test(value.trimStart())
+      if (!value || typeof value !== 'object') return true
+      const data = value.data && typeof value.data === 'object' ? value.data : value
+      const source = data.source ?? data.origin ?? data.kind
+      if (typeof source === 'string') return !LEGACY_SYNTHETIC.test(source)
+      if (source && typeof source === 'object' && typeof source.kind === 'string') return source.kind === 'user'
+      const blocks = Array.isArray(data.content) ? data.content : null
+      const text = blocks === null ? asText(data) : asText(blocks)
+      return !HOST_NOTICE.test(text.trimStart())
+    }
+
+    /** Session-scoped local prompt history key. */
+    function historyKey(sessionId) {
+      return `dsh-cli.history.${sessionId}`
+    }
+
+    /**
+     * Keep a stored prompt list to human lines only, newest 200.
+     * The input box is the only writer, but a list saved by an older build (or
+     * a foreign tab) can still carry host notices, so both the read and the
+     * write path run through this one filter.
+     * @param lines - whatever was stored.
+     * @returns string[] the entries worth keeping.
+     */
+    function trimPromptHistory(lines) {
+      if (!Array.isArray(lines)) return []
+      return lines.filter(line => typeof line === 'string' && isUserAuthored(line)).slice(-200)
+    }
+
+    /** Read `dsh-cli.history.<id>` through the one filter. */
+    function readPromptHistory(store, sessionId) {
+      try {
+        return trimPromptHistory(JSON.parse(store.getItem(historyKey(sessionId)) || '[]'))
+      } catch {
+        return []
+      }
+    }
+
+    /** Persist a prompt list through the one filter; returns what was stored. */
+    function writePromptHistory(store, sessionId, lines) {
+      const kept = trimPromptHistory(lines)
+      try {
+        store.setItem(historyKey(sessionId), JSON.stringify(kept))
+      } catch {
+        // localStorage may be full or disabled; the list is best-effort.
+      }
+      return kept
+    }
+
     /** Turn-end reasons are unions of strings and objects; only a real problem deserves a row. */
     function describeEnd(reason) {
       const normal = /^(ok|done|complete|completed|success|succeeded|stop|end)$/i
@@ -148,10 +235,12 @@ const CORE = (() => {
       switch (event.type) {
         case 'user/message': {
           const source = data.source ?? data.origin ?? data.kind
-          // Synthetic turns (reminders, context injections) are not "the user's
-          // own instructions" and must not pollute the transcript or Ctrl+R.
-          const synthetic = typeof source === 'string' && /inject|system|goal|cron|reminder|schedule|team|subagent|continuation/i.test(source)
-          if (synthetic) return []
+          // Legacy string markers still hide their rows exactly as before.
+          // Object markers (`tool-jobs`, `subagent-settled`, `agent-message`, …)
+          // keep the transcript row unchanged; only the provenance bit tells
+          // Ctrl+R that the human did not type it.
+          if (typeof source === 'string' && LEGACY_SYNTHETIC.test(source)) return []
+          const authored = isUserAuthored(event)
           const blocks = Array.isArray(data.content) ? data.content : null
           const rows = []
           if (blocks !== null) {
@@ -171,6 +260,7 @@ const CORE = (() => {
               tone: 'user',
               text: `❯ ${text}`,
               at: typeof entry.event.time === 'number' ? entry.event.time : undefined,
+              authored,
             })
           }
           const shaMatch = /sha256:([0-9a-fA-F]{64})/.exec(String(raw))
@@ -716,6 +806,10 @@ const CORE = (() => {
     previewArguments,
     editSummaryOf,
     rowsOfEntry,
+    isUserAuthored,
+    trimPromptHistory,
+    readPromptHistory,
+    writePromptHistory,
     buildRows,
     focusRows,
     ansiSegments,
@@ -2856,6 +2950,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
     // Same function objects as CORE, not a second definition.
     const {
       asText, describeEnd, clip, previewArguments, editSummaryOf, rowsOfEntry,
+      isUserAuthored, trimPromptHistory, readPromptHistory, writePromptHistory,
       buildRows, focusRows, groupRows, shortNumber, ansiSegments, stripAnsi,
       linkify, markdownBlocks,
     } = CORE
@@ -2866,7 +2961,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.6'
+    const VERSION = '1.0.7'
 
     // ---------------------------------------------------------------------- css
 
@@ -5846,11 +5941,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const mine = historyFor(sessionId)
           mine.push(text)
           if (mine.length > 200) mine.shift()
-          try {
-            localStorage.setItem(`dsh-cli.history.${sessionId}`, JSON.stringify(mine.slice(-200)))
-          } catch {
-            // optional
-          }
+          // One filter guards the durable list: host notices can never enter it.
+          try { writePromptHistory(localStorage, sessionId, mine) } catch { /* optional */ }
 
           const pasteById = new Map(pasteStash.entries().map(([id, text]) => [String(id), text]))
           const missing = [...referencedPasteIds(text)].filter(id => !pasteById.has(String(id)))
@@ -5946,7 +6038,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         function historyMatches() {
           const needle = query.trim().toLowerCase()
           const source = historyFor(sessionId).slice().reverse()
-            .concat(rows.filter(row => row.tone === 'user').map(row => row.text.replace(/^❯ /, '')).reverse())
+            .concat(rows.filter(row => row.tone === 'user' && row.authored !== false).map(row => row.text.replace(/^❯ /, '')).reverse())
           const seen = new Set()
           const out = []
           for (const candidate of source) {
@@ -5981,8 +6073,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           for (const hit of remoteHits) {
             if (!hit || typeof hit !== 'object') continue
             const text = String(hit.text || '')
-            // Client-side guard: the Host reply may still be the previous query's
-            // list while its scan runs, so the keyword must narrow it here too.
+            // Search hits carry text only (the Host route drops `source`), so the
+            // shared predicate falls back to the notice prefixes.
+            if (!isUserAuthored(text)) continue
             if (needle !== '' && !text.toLowerCase().includes(needle)) continue
             if (histScope === 'session' && String(hit.sessionId) !== String(sessionId)) continue
             if (histScope === 'project') {
@@ -6147,16 +6240,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }, [setNotice, life])
         React.useEffect(() => {
           if (sessionId === null) return
-          try {
-            const saved = JSON.parse(localStorage.getItem(`dsh-cli.history.${sessionId}`) || '[]')
-            if (Array.isArray(saved)) {
-              const restore = historyFor(sessionId)
-              restore.length = 0
-              restore.push(...saved.filter(line => typeof line === 'string').slice(-200))
-            }
-          } catch {
-            // optional
-          }
+          let saved = []
+          try { saved = readPromptHistory(localStorage, sessionId) } catch { saved = [] }
+          const restore = historyFor(sessionId)
+          restore.length = 0
+          restore.push(...saved)
         }, [sessionId])
         const historyWalk = React.useRef(-1)
         const historyDraft = React.useRef('')

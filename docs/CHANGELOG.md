@@ -1,3 +1,33 @@
+## 1.0.7 · 历史搜索过滤非用户消息（2026-12-10）
+
+### 现象
+
+`Ctrl+R` 历史列表把宿主写进会话的 `user` 角色消息当成用户输入展示。隔离实例复现到的条目：
+
+```
+2h ago 7ff472 · background job bash-ae443a8ea4c04a97 (bash: cd /Users/biedongbin/w…
+```
+
+同类还有 `Background subagent … finished …`、`Agent … sent a message: …`、`Time sampled while preparing turn …`、`<goal_round> …`。`transcript` 显示不变，只修搜索。
+
+### 判定依据
+
+- 结构性字段：会话日志的每条 `user/message` 都带 `data.source`。真实输入是 `{"kind":"user","rpcId":"…","clientTimeZone":"…"}`；宿主注入的是 `{"kind":"tool-jobs","form":"notice",…}`、`{"kind":"subagent-settled","form":"notice",…}`、`{"kind":"agent-message","form":"relay","senderSessionId":"…"}` 等。615 个真实会话、13,050 条 `user/message` 中，1,830 条 `kind=user`，其余 kind 全部非用户。
+- 内容兜底：跨会话搜索路由只回 `{text}`（`search.js` 丢弃 `source`），所以同一个函数还要按宿主固定前缀识别三类通知（以及 `time-context`/`goal`/`model-selection` 等会漏进文本搜索的注入种类）。前缀锚定在首个非空白字符；用真实函数回扫 615 个会话，1,830 条真实输入 **0 条**误判。
+
+### 修法
+
+- `CORE.isUserAuthored(event|data|text)` 是唯一判定：有结构字段看 `source.kind === 'user'`；没有（老日志、纯文本命中）才走内容前缀，注释写明原因。`rowsOfEntry` 给每行打 `authored` 标记但**不移除行**，transcript 显示不变；`historyMatches` 只收 `authored !== false` 的行。
+- 跨会话列表在 `historyEntries` 里用 `isUserAuthored(hit.text)` 过滤。
+- 持久化历史新增 `CORE.trimPromptHistory` / `readPromptHistory` / `writePromptHistory`，读和写都过同一个过滤器；旧版本写进去的通知在读取时被清掉，新提交也不会写进去。
+
+### 读数
+
+- 隔离实例 52050，绑同一会话（Terminal shortcuts with bash example），改前 / 改后：查询 `bash` **3 → 2**（其中非用户 1 → 0）；查询 `Users` **6 → 4**（非用户 2 → 0）；查询 `e` **12 → 10**（非用户 2 → 0）。保留的条目全部是真实用户输入。
+- 同会话发送真实提示词「本地历史过滤验证 2026-12-10 20:08」后再开 `Ctrl+R`，该条出现在「本会话」分组（标题 12+1=13），未被过滤。
+- 本版本验收读数：`npm run check` → core **220** / registry **456** / render **235**，合计 **911**；`client.js` **8,467** 行。
+- 无接口变化；未改 `index.js` / `search.js`。
+
 ## 1.0.6 · 首屏分批不再闪到顶部（2026-12-10）
 
 ### 首屏分批贴底

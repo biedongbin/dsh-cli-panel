@@ -68,11 +68,12 @@ const translate = (key, params) => {
 // ------------------------------------------------------------ export surface
 equal('core export surface', Object.keys(CORE).sort(), [
   'asText', 'describeEnd', 'clip', 'previewArguments', 'editSummaryOf', 'rowsOfEntry',
+  'isUserAuthored', 'trimPromptHistory', 'readPromptHistory', 'writePromptHistory',
   'buildRows', 'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
   'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
   'scrollSnapshot', 'resolveInitialScroll',
 ].sort())
-check('countLines is exposed as a normal 18th function', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 18)
+check('countLines stays a normal function beside the 22 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 22)
 check('the new pure helpers live on the registry beside createPasteStash',
   typeof REGISTRY.stripSystemReminders === 'function'
   && typeof REGISTRY.followBottom === 'function'
@@ -212,6 +213,130 @@ const tailRows = CORE.buildRows(manyEntries, 600, translate)
 equal('buildRows caps the transcript at 600 rows', tailRows.length, 600)
 equal('buildRows keeps the tail, not the head', tailRows[0].text, '❯ p100')
 equal('buildRows last row is the newest', tailRows[tailRows.length - 1].text, '❯ p699')
+
+// ------------------------------------------------------- user authorship
+// Raw entries copied from a real session log (bodies clipped). The marker is
+// `data.source.kind`, not the text: only `user` means the human typed it.
+const hostJobNotice = {
+  type: 'user/message',
+  seq: 306,
+  time: 1793518981759,
+  data: {
+    content: [{ type: 'text', text: "background job bash-f0b02db629104b56 (bash: ls -lah '/Volumes/系统U盘'…" }],
+    source: { kind: 'tool-jobs', form: 'notice', summary: "bash ls -lah '/Volumes/系统U盘'…" },
+    role: 'user',
+    id: 'f456f15a-360f-491b-ba27-220116fcfaa8',
+  },
+  surfaceOp: 'append',
+}
+const hostSubagent = {
+  type: 'user/message',
+  seq: 386,
+  time: 1793519252292,
+  data: {
+    content: [
+      { type: 'text', text: 'Background subagent 176c45ff-33b9-4955-bd22-4db167d9c386 finished and will do no further work unless you send it more.' },
+      { type: 'text', text: 'Its closing message:' },
+      { type: 'text', text: '**日志记录的恢复尝试…[body clipped]**' },
+    ],
+    source: { kind: 'subagent-settled', form: 'notice', summary: 'Background subagent 176c45ff…', senderSessionId: '176c45ff-33b9-4955-bd22-4db167d9c386' },
+    role: 'user',
+    id: 'e7f02fcc-2b6b-4628-bf3c-509705a05bc1',
+  },
+  surfaceOp: 'append',
+}
+const hostAgentRelay = {
+  type: 'user/message',
+  seq: 367,
+  time: 1793519223920,
+  data: {
+    content: [
+      { type: 'text', text: 'Agent 176c45ff-33b9-4955-bd22-4db167d9c386 sent a message: ' },
+      { type: 'text', text: '已仅用 read 完整读取指定三文件…[body clipped]' },
+    ],
+    source: { kind: 'agent-message', form: 'relay', senderSessionId: '176c45ff-33b9-4955-bd22-4db167d9c386' },
+    role: 'user',
+    id: '57fc989c-d617-4a73-bd69-bafbec91ff3f',
+  },
+  surfaceOp: 'append',
+}
+const realPrompt = {
+  type: 'user/message',
+  seq: 10,
+  time: 1793502221959,
+  data: {
+    content: [{ type: 'text', text: '我的windows 系统 现在好像损坏了， 始终蓝屏，无法启动。\n只能进入PE。\n帮我看看怎么修' }],
+    source: { kind: 'user', rpcId: '00411d93-2c14-4a9e-871c-66f6f53b0fc2', clientTimeZone: 'Asia/Taipei' },
+    role: 'user',
+    id: 'da486199-8d1b-4dc8-b283-8fda12d5be1b',
+  },
+  surfaceOp: 'append',
+}
+const longPaste = {
+  type: 'user/message',
+  seq: 11,
+  time: 1793502221960,
+  data: {
+    content: [{ type: 'text', text: `${'长文本段落，含换行。\n'.repeat(40)}/not-a-command` }],
+    source: { kind: 'user', rpcId: '00411d93-2c14-4a9e-871c-66f6f53b0fc3', clientTimeZone: 'Asia/Taipei' },
+    role: 'user',
+    id: 'da486199-8d1b-4dc8-b283-8fda12d5be1c',
+  },
+  surfaceOp: 'append',
+}
+
+check('a background-job notice is not user-authored', CORE.isUserAuthored(hostJobNotice) === false)
+check('a subagent-settled notice is not user-authored', CORE.isUserAuthored(hostSubagent) === false)
+check('an agent relay message is not user-authored', CORE.isUserAuthored(hostAgentRelay) === false)
+check('the same notice as a text-only search hit is rejected',
+  CORE.isUserAuthored('background job bash-411e4b212ebf40d9 (bash: cd /Users/… ) finished [status: completed].') === false)
+check('a failed subagent notice is rejected',
+  CORE.isUserAuthored('Background subagent fix-ui failed before it finished.It left no closing message.') === false)
+check('a time-context snapshot hit is rejected',
+  CORE.isUserAuthored('Time sampled while preparing turn 1, step 1: 2026-12-10T15:40:49+08:00[Asia/Taipei] Browser time zone for this request: Asia/Taipei.') === false)
+check('a goal-round hit is rejected', CORE.isUserAuthored('<goal_round>\nObjective: "ship it"') === false)
+check('a real Chinese prompt is user-authored', CORE.isUserAuthored(realPrompt) === true)
+check('a slash command is user-authored', CORE.isUserAuthored({ type: 'user/message', data: { content: [{ type: 'text', text: '/compact' }] } }) === true)
+check('a long paste with newlines is user-authored', CORE.isUserAuthored(longPaste) === true)
+check('a prompt that quotes a notice mid-sentence is kept',
+  CORE.isUserAuthored('看这条日志：background job bash-1 (bash: ls) finished，帮我分析') === true)
+check('a legacy string source still reads as synthetic',
+  CORE.isUserAuthored({ type: 'user/message', data: { source: 'goal.inject', content: [{ type: 'text', text: 'SYSTEM INJECTION' }] } }) === false)
+
+// The transcript display must not change: the notice row is still built, it
+// only carries `authored: false` for the history list to skip.
+const noticeRows = CORE.rowsOfEntry({ type: 'event', event: hostJobNotice }, translate)
+equal('the transcript still renders the notice row', noticeRows.length, 1)
+equal('the notice row is tagged as not authored', noticeRows[0].authored, false)
+const promptRows = CORE.rowsOfEntry({ type: 'event', event: realPrompt }, translate)
+equal('the real prompt row keeps authored true', promptRows[0].authored, true)
+equal('buildRows keeps the notice visible', CORE.buildRows([{ type: 'event', event: hostJobNotice }], 600, translate).length, 1)
+
+// Durable history: a polluted list saved by an older build is pruned on read,
+// and a write never stores the notices.
+const fakeStorage = () => {
+  const map = new Map()
+  return {
+    getItem: key => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => { map.set(key, String(value)) },
+    removeItem: key => { map.delete(key) },
+  }
+}
+const jobText = hostJobNotice.data.content[0].text
+const subText = hostSubagent.data.content[0].text
+const relayText = hostAgentRelay.data.content[0].text
+const realText = realPrompt.data.content[0].text
+const store = fakeStorage()
+store.setItem('dsh-cli.history.s1', JSON.stringify([jobText, realText, subText, '/compact', relayText]))
+equal('readPromptHistory drops the host notices', CORE.readPromptHistory(store, 's1'), [realText, '/compact'])
+const written = CORE.writePromptHistory(store, 's1', [jobText, realText, subText, '/compact', relayText])
+equal('writePromptHistory keeps only human lines', written, [realText, '/compact'])
+equal('localStorage holds only human lines', JSON.parse(store.getItem('dsh-cli.history.s1')), [realText, '/compact'])
+equal('a corrupt stored list reads as empty', CORE.readPromptHistory(fakeStorage(), 'none'), [])
+check('historyMatches skips rows the predicate rejected', SRC.includes("rows.filter(row => row.tone === 'user' && row.authored !== false)"))
+check('the remote history loop filters through isUserAuthored', SRC.includes('if (!isUserAuthored(text)) continue'))
+check('the durable history uses the one filter on read and write',
+  SRC.includes('writePromptHistory(localStorage, sessionId, mine)') && SRC.includes('readPromptHistory(localStorage, sessionId)'))
 
 // --------------------------------------------------------------- markdown
 const linkCalls = []
