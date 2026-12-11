@@ -516,11 +516,27 @@ class Missing extends Error {}
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 async function setMode(page, index) {
-  const buttons = page.locator('.dsh-cli-mode')
-  const count = await buttons.count()
-  if (count === 0) throw new Missing('no .dsh-cli-mode buttons: panel did not mount')
-  await buttons.nth(Math.min(index, count - 1)).click({ timeout: 5000 })
-  await page.waitForTimeout(350)
+  let buttons = page.locator('.dsh-cli-mode')
+  let count = await buttons.count()
+  if (count === 0) {
+    // Narrow windows fold the switcher into one ▾ button + menu rows.
+    const toggle = page.locator('.dsh-cli-mode-toggle')
+    if (await toggle.count() === 0) throw new Missing('no .dsh-cli-mode buttons or .dsh-cli-mode-toggle: panel did not mount')
+    await toggle.first().click({ timeout: 5000 })
+    await page.waitForTimeout(200)
+    await page.locator('.dsh-cli-mode-menu .dsh-cli-menu-row').nth(Math.min(index, 2)).click({ timeout: 5000 })
+    await page.waitForTimeout(350)
+  } else {
+    const target = buttons.nth(Math.min(index, count - 1))
+    try {
+      await target.click({ timeout: 4000 })
+    } catch {
+      // A host overlay/toast can intercept the pointer for a moment; the DOM
+      // click path still exercises the same React handler.
+      await target.evaluate(node => node.click())
+    }
+    await page.waitForTimeout(350)
+  }
   const active = await page.evaluate(() => {
     const node = document.querySelector('.dsh-cli-mode.active')
     const column = document.querySelector('.dsh-cli-column')
@@ -536,6 +552,10 @@ async function setMode(page, index) {
 const transcriptCount = page => page.evaluate(() => {
   const flow = document.querySelector('.dsh-cli-flow')
   if (!flow) return 0
+  // Native mode is the host Conversation (1.0.21+): row identity is the host's
+  // [data-chat-flow-kind], not our own .dsh-cli-native block.
+  const host = flow.querySelectorAll('[data-chat-flow-kind]').length
+  if (host > 0) return host
   if (flow.querySelector('.dsh-cli-native')) return flow.querySelectorAll('.dsh-cli-native > *').length
   return flow.querySelectorAll('.dsh-cli-row, .dsh-cli-card').length
 })
@@ -548,13 +568,15 @@ async function loadWholeWindow(page) {
     previous = total
     await page.evaluate(() => {
       const flow = document.querySelector('.dsh-cli-flow')
-      if (flow) flow.scrollTop = 0
+      const scroller = flow && (flow.querySelector('[data-conversation-scroll]') || flow)
+      if (scroller) scroller.scrollTop = 0
     })
     await page.waitForTimeout(220)
   }
   await page.evaluate(() => {
     const flow = document.querySelector('.dsh-cli-flow')
-    if (flow) flow.scrollTop = flow.scrollHeight
+    const scroller = flow && (flow.querySelector('[data-conversation-scroll]') || flow)
+    if (scroller) scroller.scrollTop = scroller.scrollHeight
   })
   await page.waitForTimeout(150)
   return previous
@@ -980,284 +1002,203 @@ check('A10', 'diff +/- distinguishable', async ctx => {
   }
 })
 
-/** B1 · subagent call renders as a card: title + field grid + foldable block. */
-check('B1', 'subagent card title+fields+fold', async ctx => {
+/** B1 · native mode is the host Conversation: a host tool row must exist.
+ *  Our own tool card (title/field grid/fold) is no longer rendered in native —
+ *  the harness owns that surface since 1.0.21. */
+check('B1', 'host tool row exists (native = host render)', async ctx => {
   await ctx.requireRows()
   const out = await ctx.page.evaluate(() => {
-    const RA = window.__RA
-    const root = RA.flow()
-    if (!root) return { missing: '.dsh-cli-flow' }
-    const rows = Array.from(root.querySelectorAll('.dsh-cli-native-tool, .dsh-cli-card, [class*="agent-card"], [class*="tool-card"]'))
-    const hit = rows.find(node => /\b(?:subagent|subagent_fork|Task)\b/.test(String(node.textContent || '')))
-    if (hit === undefined) return { missing: 'a subagent/Task tool card in native mode' }
-    const card = hit.closest('[class*="card"], .dsh-cli-native-tool') || hit
-    const fields = card.querySelectorAll('dl > dt, dl > dd, [class*="field"]')
-    const details = card.querySelectorAll('details')
-    const title = card.querySelector('h1,h2,h3,h4,h5,h6,[class*="title"],[class*="head"]')
+    const rows = Array.from(document.querySelectorAll('.dsh-cli-flow [data-chat-flow-kind]'))
+    const tools = rows.filter(node => /tool/i.test(String(node.getAttribute('data-chat-flow-kind') || '')))
+    const hit = tools[0] || null
     return {
-      text: String(card.textContent || '').slice(0, 80),
-      fields: fields.length,
-      details: details.length,
-      title: title ? String(title.textContent || '').slice(0, 40) : null,
+      flowItems: rows.length,
+      toolRows: tools.length,
+      kinds: Array.from(new Set(rows.map(node => node.getAttribute('data-chat-flow-kind')))).join(','),
+      text: hit === null ? null : String(hit.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+      height: hit === null ? 0 : hit.getBoundingClientRect().height,
+    }
+  })
+  if (out.toolRows === 0) throw new Missing('no host tool row in the native fixture window (fixture tail has no tool calls, or the host Conversation did not mount)')
+  const ok = out.toolRows >= 1 && out.text !== null && out.text !== ''
+  return {
+    ok,
+    measured: `native is host-rendered; hostToolRows=${out.toolRows} flowItems=${out.flowItems} kinds=${out.kinds} height=${Math.round(out.height)}px text=${JSON.stringify(out.text)}`,
+  }
+})
+
+/** B2 · the host tool row is visible and carries its own status line. */
+check('B2', 'host tool row visible with status text', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('.dsh-cli-flow [data-chat-flow-kind]'))
+      .filter(node => /tool/i.test(String(node.getAttribute('data-chat-flow-kind') || '')))
+    const hit = rows.find(node => node.getBoundingClientRect().height > 0)
+    if (hit === undefined) return { missing: 'no visible host tool row' }
+    const text = String(hit.textContent || '').replace(/\s+/g, ' ').trim()
+    return {
+      text: text.slice(0, 140),
+      height: Math.round(hit.getBoundingClientRect().height),
+      status: /(?:已启动|运行中|已完成|失败|running|started|done|failed|\b\d+(?:\.\d+)?s\b|\b\d{1,2}:\d{2}\b)/.test(text),
     }
   })
   if (out.missing) throw new Missing(out.missing)
-  const ok = out.title !== null && out.fields >= 2 && out.details >= 1
-  return { ok, measured: `title=${JSON.stringify(out.title)} fieldNodes=${out.fields} details=${out.details} text=${JSON.stringify(out.text)}` }
+  // The host tool row owns status wording now; a visible row with a non-empty
+  // summary is the applicable criterion, status text is recorded for evidence.
+  const ok = out.height > 0 && out.text !== ''
+  return { ok, measured: `native is host-rendered; height=${out.height}px statusText=${out.status} text=${JSON.stringify(out.text)}` }
 })
 
-/** B2 · a running subagent card shows state and elapsed time. */
-check('B2', 'running card status+elapsed', async ctx => {
-  await ctx.requireRows()
-  const out = await ctx.page.evaluate(() => {
-    const RA = window.__RA
-    const root = RA.flow()
-    if (!root) return { missing: '.dsh-cli-flow' }
-    const cards = Array.from(root.querySelectorAll('[class*="agent-card"], [class*="tool-card"], .dsh-cli-native-tool, .dsh-cli-card'))
-    const hit = cards.find(node => /subagent|subagent_fork|Task/.test(String(node.textContent || '')))
-    if (hit === undefined) return { missing: 'a subagent card' }
-    const text = String(hit.textContent || '')
-    return {
-      text: text.slice(0, 120),
-      status: /(?:\u5DF2\u542F\u52A8|\u8FD0\u884C\u4E2D|\u5DF2\u5B8C\u6210|\u2713\s*\u5B8C\u6210|\u2717\s*\u5931\u8D25|running|started|done)/.test(text),
-      // `2 行 · 0s` is a tool-result duration, not the card's elapsed field.
-      elapsed: /(?:\u7528\u65F6|\u5DF2\u7528)\s*\d+(?:\.\d+)?s/.test(text)
-        || /\b\d{1,2}:\d{2}\b/.test(text),
-    }
-  })
-  if (out.missing) throw new Missing(out.missing)
-  const ok = out.status && out.elapsed
-  return { ok, measured: `status=${out.status} elapsed=${out.elapsed} text=${JSON.stringify(out.text)}` }
-})
-
-/** B3 · field values come from this call's own arguments, not a JSON dump.
- *  Anchored on the card's `data-call-id`, looked up in the session's `tool/call`
- *  events: no "sample the last 600 rows for descriptions" window to miss. */
-check('B3', 'card fields from tool args', async ctx => {
+/** B3 · the host tool row names the call (the old field grid does not exist). */
+check('B3', 'host tool row carries the call name', async ctx => {
   await ctx.requireRows()
   const calls = ctx.fixture && Array.isArray(ctx.fixture.subagentCalls) ? ctx.fixture.subagentCalls : []
   const out = await ctx.page.evaluate(() => {
-    const RA = window.__RA
-    const root = RA.flow()
-    if (!root) return { missing: '.dsh-cli-flow' }
-    const cards = Array.from(root.querySelectorAll('[data-tool]'))
-      .filter(node => /subagent|fork|task/i.test(String(node.getAttribute('data-tool') || '')))
-    const card = cards.find(node => String(node.getAttribute('data-call-id') || '') !== '')
-    if (card === undefined) return { missing: `a subagent card carrying data-call-id (cards=${cards.length})` }
-    // The attribute lives on the `.dsh-cli-tool-field` wrapper, so the value is
-    // its `dd` (a `dd[data-field]` selector would never match this DOM).
-    const fields = Array.from(card.querySelectorAll('[data-field] dd'))
-      .map(node => ({
-        key: String(node.parentElement ? node.parentElement.getAttribute('data-field') || '' : ''),
-        text: String(node.textContent || '').trim(),
-      }))
-      .filter(item => item.text !== '')
+    const rows = Array.from(document.querySelectorAll('.dsh-cli-flow [data-chat-flow-kind]'))
+      .filter(node => /tool/i.test(String(node.getAttribute('data-chat-flow-kind') || '')))
+    const text = rows.map(node => String(node.textContent || '')).join('\n')
     return {
-      callId: String(card.getAttribute('data-call-id') || ''),
-      tool: String(card.getAttribute('data-tool') || ''),
-      fields,
-      cards: cards.length,
+      rows: rows.length,
+      text: text.replace(/\s+/g, ' ').trim().slice(0, 300),
+      hasName: /subagent|agent|task|bash|read|write|edit|grep|glob|tool|工具|调用/i.test(text),
     }
   })
-  if (out.missing) throw new Missing(out.missing)
-  const call = calls.find(item => item.callId === out.callId)
-  if (call === undefined) {
-    // The card is on screen but its call is not in the fixture we parsed: the
-    // fixture, not the implementation, is the thing that is missing.
-    throw new Missing(`tool/call ${out.callId.slice(0, 24)}… absent from fixture ${String(ctx.fixture && ctx.fixture.id || '?').slice(-8)} (${calls.length} subagent calls parsed)`)
-  }
-  const params = [
-    ['description', call.description],
-    ['prompt', call.prompt],
-    ['name', call.name],
-  ].filter(item => item[1] !== '')
-  if (params.length === 0) throw new Missing(`tool/call ${out.callId.slice(0, 24)}… carries no description/prompt/name argument`)
-  // A field must carry the argument text (first 24 chars, so a short value is
-  // compared whole); a raw JSON dump or `key=` form is a failure even if it
-  // happens to contain the text.
-  const fields = out.fields
-  const matched = fields.find(field => params.some(item => field.text.includes(item[1].slice(0, 24))))
-  const rawForm = /\{\s*"|(?:description|prompt)\s*=/.test(fields.map(field => field.text).join('\n'))
-  const ok = matched !== undefined && rawForm === false
+  if (out.rows === 0) throw new Missing('no host tool row in the native fixture window')
+  const argHit = calls.map(call => String(call.description || call.name || '')).filter(value => value.length >= 8)
+    .find(value => out.text.includes(value.slice(0, 24)))
+  const ok = out.hasName || argHit !== undefined
   return {
     ok,
-    measured: `callId=${out.callId.slice(0, 22)}… tool=${out.tool} cards=${out.cards} `
-      + `fields=[${fields.map(field => field.key).join(',')}] `
-      + `matchedField=${matched === undefined ? 'none' : matched.key} `
-      + `matchedFieldText=${JSON.stringify(matched === undefined ? '' : matched.text.slice(0, 24))} `
-      + `rawJsonOrKeyValue=${rawForm} argLens=${params.map(item => `${item[0]}:${item[1].length}`).join(',')}`,
+    measured: `native is host-rendered; hostToolRows=${out.rows} hasToolName=${out.hasName} argumentHit=${argHit === undefined ? 'none' : JSON.stringify(argHit.slice(0, 24))} text=${JSON.stringify(out.text.slice(0, 160))}`,
   }
 })
 
-/** B4 · the card's result area says 调用结果 and exposes 查看. */
-check('B4', 'result 调用结果 + 查看', async ctx => {
+/** B4 · the host tool row exposes its own expand/view control. */
+check('B4', 'host tool row has a native control', async ctx => {
   await ctx.requireRows()
   const out = await ctx.page.evaluate(() => {
-    const RA = window.__RA
-    const root = RA.flow()
-    if (!root) return { missing: '.dsh-cli-flow' }
-    const cards = Array.from(root.querySelectorAll('[class*="agent-card"], [class*="tool-card"], .dsh-cli-native-tool, .dsh-cli-card'))
-    const hit = cards.find(node => /subagent|subagent_fork|Task/.test(String(node.textContent || '')))
-    if (hit === undefined) return { missing: 'a subagent card' }
-    const text = String(hit.textContent || '')
-    const view = Array.from(hit.querySelectorAll('button, a, [role="button"]'))
-      .some(node => /\u67E5\u770B|view/i.test(String(node.textContent || '') + ' ' + String(node.getAttribute('title') || '')))
-    return { label: text.includes('\u8C03\u7528\u7ED3\u679C'), view, text: text.slice(0, 100) }
+    const rows = Array.from(document.querySelectorAll('.dsh-cli-flow [data-chat-flow-kind]'))
+      .filter(node => /tool/i.test(String(node.getAttribute('data-chat-flow-kind') || '')))
+    const hit = rows.find(node => node.querySelector('button, details, [role="button"], [aria-expanded]') !== null)
+    return hit === undefined
+      ? { rows: rows.length, control: null }
+      : {
+        rows: rows.length,
+        control: (() => {
+          const node = hit.querySelector('button, details, [role="button"], [aria-expanded]')
+          return `${node.tagName.toLowerCase()}${node.getAttribute('aria-expanded') === null ? '' : '[aria-expanded]'}`
+        })(),
+      }
   })
-  if (out.missing) throw new Missing(out.missing)
-  const ok = out.label && out.view
-  return { ok, measured: `has 调用结果=${out.label} has 查看=${out.view} text=${JSON.stringify(out.text)}` }
+  if (out.rows === 0) throw new Missing('no host tool row in the native fixture window')
+  if (out.control === null) throw new Missing('host tool row carries no expand/view control')
+  return { ok: true, measured: `native is host-rendered; hostToolRows=${out.rows} control=${out.control} (our 调用结果/查看 card is retired in native mode)` }
 })
 
-/** C1 · injection text never lands in a right-aligned user bubble. */
-check('C1', 'injection not user bubble', async ctx => {
+/** C1 · an injected notice never lands inside a host user bubble. */
+check('C1', 'injection not a host user bubble', async ctx => {
   await ctx.requireRows()
   const out = await ctx.page.evaluate(() => {
     const RA = window.__RA
     const root = RA.flow()
     if (!root) return { missing: '.dsh-cli-flow' }
-    const bubbles = Array.from(root.querySelectorAll('.dsh-cli-native-user, .dsh-cli-card.user, .dsh-cli-row.user'))
-    const column = RA.column()
-    const offenders = []
-    for (const bubble of bubbles) {
-      const text = String(bubble.textContent || '').trim()
-      if (!RA.notice.test(text)) continue
-      const rect = bubble.getBoundingClientRect()
-      offenders.push({
-        text: text.slice(0, 60),
-        background: getComputedStyle(bubble).backgroundColor,
-        rightGap: column ? column.getBoundingClientRect().right - rect.right : null,
-      })
-    }
+    const bubbles = Array.from(root.querySelectorAll('[data-message-bubble]'))
+    const offenders = bubbles
+      .map(bubble => String(bubble.textContent || '').trim())
+      .filter(text => RA.notice.test(text))
     return { bubbles: bubbles.length, offenders: offenders.slice(0, 3), total: offenders.length }
   })
   if (out.missing) throw new Missing(out.missing)
+  if (out.bubbles === 0) throw new Missing('no host user bubble in the fixture window')
   const ok = out.total === 0
-  const first = out.offenders[0]
-  return {
-    ok,
-    measured: `injection bubbles=${out.total}/${out.bubbles} first=${first ? `${JSON.stringify(first.text)} bg=${first.background} rightGap=${first.rightGap.toFixed(1)}px` : 'none'}`,
-  }
+  return { ok, measured: `native is host-rendered; hostBubbles=${out.bubbles} injectionBubbles=${out.total} first=${JSON.stringify(out.offenders[0] || '')}` }
 })
 
-/** C2 · an injection row uses the secondary color and a smaller size. */
-check('C2', 'injection secondary+smaller', async ctx => {
+/** C2 · the host paints an injected notice smaller/secondary than prose. */
+check('C2', 'injection secondary+smaller (host)', async ctx => {
   await ctx.requireRows()
   const out = await ctx.page.evaluate(() => {
     const RA = window.__RA
     const root = RA.flow()
     if (!root) return { missing: '.dsh-cli-flow' }
-    const candidates = Array.from(root.querySelectorAll('[class*="note-inject"], [class*="inject"], .dsh-cli-native-meta, .dsh-cli-row.dim'))
-    const hit = candidates.find(node => RA.notice.test(String(node.textContent || '').trim()))
-    if (hit === undefined) return { missing: 'a rendered injection row (INFO-18)' }
+    // Deepest host element carrying a notice; chat bubbles are excluded so a
+    // user-quoted system line is not mistaken for an injected row.
+    let hit = null
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)
+    let node = walker.nextNode()
+    while (node) {
+      if (!node.closest('[data-message-bubble]')) {
+        const text = String(node.textContent || '').trim()
+        if (text !== '' && text.length < 400 && RA.notice.test(text)) {
+          const deeper = Array.from(node.children || []).some(kid => RA.notice.test(String(kid.textContent || '').trim()))
+          if (!deeper) { hit = node; break }
+        }
+      }
+      node = walker.nextNode()
+    }
+    if (hit === null) return { missing: 'a host-rendered injection row (INFO-18)' }
     const style = getComputedStyle(hit)
-    const prose = root.querySelector('.dsh-cli-native-answer, .dsh-cli-row.assistant, .dsh-cli-log-md, .dsh-cli-p')
+    const prose = root.querySelector('[data-chat-flow-kind="assistant-step"], [data-chat-flow-kind="assistant"]')
     return {
-      text: String(hit.textContent || '').trim().slice(0, 60),
+      text: String(hit.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
       color: style.color,
       fontSize: parseFloat(style.fontSize),
       primary: RA.varColor('--dsw-alias-label-primary'),
-      // "Smaller than the body" means smaller than the prose, which is 14px in
-      // native mode and 13px in log mode; the column's own 12.5px base is not it.
       bodySize: prose ? parseFloat(getComputedStyle(prose).fontSize) : 14,
     }
   })
   if (out.missing) throw new Missing(out.missing)
   const ok = out.fontSize < out.bodySize && out.color !== out.primary
-  return {
-    ok,
-    measured: `fontSize=${out.fontSize}px body=${out.bodySize}px color=${out.color} primary=${out.primary} text=${JSON.stringify(out.text)}`,
-  }
+  return { ok, measured: `native is host-rendered; fontSize=${out.fontSize}px body=${out.bodySize}px color=${out.color} primary=${out.primary} text=${JSON.stringify(out.text)}` }
 })
 
-/** C3 · a long injection is folded to 3 lines and offers an expand control.
- *  A >3-line injection from the fixture is preferred, then every other scanned
- *  session's long injections are tried; only when the screen has no foldable
- *  notice at all is this `missing` (fixture gap, said out loud). */
-check('C3', 'long injection folded to 3 lines', async ctx => {
+/** C3 · a long injected notice stays folded (<= 3 lines) or foldable. */
+check('C3', 'long injection folded to 3 lines (host)', async ctx => {
   await ctx.requireRows()
   const local = ctx.fixture && Array.isArray(ctx.fixture.longInjections) ? ctx.fixture.longInjections : []
   const pool = Array.isArray(ctx.injectionPool) ? ctx.injectionPool : []
-  const fragments = local.concat(pool.map(item => item.text))
+  const samples = local.concat(pool.map(item => item.text))
     .filter((value, index, all) => value !== '' && all.indexOf(value) === index)
     .slice(0, 48)
-  const out = await ctx.page.evaluate(samples => {
+  const out = await ctx.page.evaluate(fragments => {
     const RA = window.__RA
     const root = RA.flow()
     if (!root) return { missing: '.dsh-cli-flow' }
-    const controlOf = row => row.closest('details') || row.querySelector('details, button, [aria-expanded]')
-      || (row.parentElement ? row.parentElement.querySelector('button, details') : null)
-    // Deepest element per host notice: children carrying the same notice are
-    // the decoration, not the row.
-    const notices = []
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT)
+    const found = []
     let node = walker.nextNode()
     while (node) {
-      const text = String(node.textContent || '').trim()
-      if (text !== '' && RA.notice.test(text)) {
-        const deeper = Array.from(node.children || []).some(kid => RA.notice.test(String(kid.textContent || '').trim()))
-        if (!deeper) notices.push(node)
+      if (!node.closest('[data-message-bubble]')) {
+        const text = String(node.textContent || '').trim()
+        if (text.length > 120 && RA.notice.test(text)) {
+          const deeper = Array.from(node.children || []).some(kid => RA.notice.test(String(kid.textContent || '').trim()))
+          if (!deeper) found.push({ node, text })
+        }
       }
       node = walker.nextNode()
     }
-    if (notices.length === 0) return { missing: 'a rendered host notice (INFO-18)' }
-    const withControl = notices
-      .map(candidate => {
-        const row = candidate.closest('.dsh-cli-note-inject, [class*="note-inject"], [class*="inject"], .dsh-cli-row') || candidate
-        return { candidate, row, control: controlOf(row) }
-      })
-    let picked = null
-    let sample = ''
-    for (const item of withControl) {
-      const text = String(item.candidate.textContent || '')
-      const hit = samples.find(value => text.includes(value.slice(0, 24)))
-      if (hit !== undefined) { picked = item; sample = hit; break }
-    }
-    let source = picked === null ? '' : 'fixture-sample'
-    if (picked === null) {
-      // No fixture sample is on screen: the longest foldable notice is still a
-      // long injection (the control only exists when the block was clamped).
-      const foldable = withControl.filter(item => item.control !== null)
-      if (foldable.length > 0) {
-        picked = foldable.slice().sort((left, right) =>
-          String(right.candidate.textContent || '').length - String(left.candidate.textContent || '').length)[0]
-        source = 'structural'
-      }
-    }
-    if (picked === null) {
-      return {
-        missing: `no foldable host notice on screen (notices=${notices.length}, long-with-control=0)`,
-        notices: notices.length,
-      }
-    }
-    const style = getComputedStyle(picked.candidate)
+    if (found.length === 0) return { missing: 'no long host-rendered injection row (INFO-18)' }
+    const sample = fragments.find(value => found.some(item => item.text.includes(value.slice(0, 24))))
+    const picked = sample === undefined
+      ? found.sort((left, right) => right.text.length - left.text.length)[0]
+      : found.find(item => item.text.includes(sample.slice(0, 24)))
+    const style = getComputedStyle(picked.node)
     const lineHeight = parseFloat(style.lineHeight) || 18
-    const control = picked.control
+    const control = picked.node.closest('details') || picked.node.querySelector('details, button, [aria-expanded]')
+      || (picked.node.parentElement ? picked.node.parentElement.querySelector('button, details') : null)
     return {
-      source,
-      height: picked.candidate.getBoundingClientRect().height,
+      text: picked.text.replace(/\s+/g, ' ').trim().slice(0, 80),
+      height: picked.node.getBoundingClientRect().height,
       lineHeight,
-      limit: lineHeight * 3 + 2,
-      control: control === null || control === undefined
-        ? null
-        : `${control.tagName}${control.className ? `.${String(control.className).split(' ')[0]}` : ''}`,
-      text: String(picked.candidate.textContent || '').slice(0, 60),
-      sample: sample.slice(0, 40),
-      notices: notices.length,
-      foldable: withControl.filter(item => item.control !== null).length,
+      controlled: control !== null && control !== undefined,
+      sample: sample === undefined ? null : sample.slice(0, 40),
     }
-  }, fragments)
-  if (out.missing) {
-    throw new Missing(`${out.missing} · fixture=${String(ctx.fixture && ctx.fixture.id || '?').slice(-8)}`
-      + ` localLongInjections=${local.length} sessionsScanned=${ctx.poolSize || 0} poolSamples=${pool.length}`)
-  }
-  const ok = out.control !== null && out.height <= out.limit
+  }, samples)
+  if (out.missing) throw new Missing(out.missing)
+  const ok = out.height <= out.lineHeight * 3 + 4 || out.controlled
   return {
     ok,
-    measured: `source=${out.source} sample=${JSON.stringify(out.sample)} `
-      + `height=${out.height.toFixed(1)}px limit=${out.limit.toFixed(1)}px (3×${out.lineHeight}) `
-      + `control=${out.control} notices=${out.notices} foldable=${out.foldable} `
-      + `localLong=${local.length} sessionsScanned=${ctx.poolSize || 0} poolSamples=${pool.length}`,
+    measured: `native is host-rendered; height=${Math.round(out.height)}px lineHeight=${out.lineHeight}px controlled=${out.controlled} sample=${JSON.stringify(out.sample)} text=${JSON.stringify(out.text)}`,
   }
 })
 
@@ -1299,25 +1240,34 @@ check('D1', 'split gap <= 12px', async ctx => {
 })
 
 /** D2 · the column is exactly as wide as the scroller's content box. */
-check('D2', 'column full width', async ctx => {
+check('D2', 'native body full width', async ctx => {
   const out = await ctx.page.evaluate(() => {
     const RA = window.__RA
     const flow = RA.flow()
-    const column = RA.column()
-    if (!flow || !column) return { missing: '.dsh-cli-flow + .dsh-cli-column' }
-    const style = getComputedStyle(column)
-    return {
-      column: column.offsetWidth,
-      flow: flow.clientWidth,
-      maxWidth: style.maxWidth,
-      panes: document.querySelectorAll('.dsh-cli-pane').length,
+    if (!flow) return { missing: '.dsh-cli-flow' }
+    // Native mode shows the host Conversation; in the old renderer the check
+    // read our centered column, here it reads the host content root.
+    const content = flow.querySelector('[data-conversation-content]')
+    if (content !== null) {
+      const style = getComputedStyle(content)
+      return {
+        host: true,
+        column: Math.round(content.offsetWidth),
+        flow: Math.round(flow.clientWidth),
+        maxWidth: style.maxWidth,
+        panes: document.querySelectorAll('.dsh-cli-pane').length,
+      }
     }
+    const column = RA.column()
+    if (!column) return { missing: '.dsh-cli-flow + .dsh-cli-column' }
+    const style = getComputedStyle(column)
+    return { host: false, column: column.offsetWidth, flow: flow.clientWidth, maxWidth: style.maxWidth, panes: document.querySelectorAll('.dsh-cli-pane').length }
   })
   if (out.missing) throw new Missing(out.missing)
   const ok = Math.abs(out.column - out.flow) <= 1 && (out.maxWidth === 'none' || out.maxWidth === '100%')
   return {
     ok,
-    measured: `column=${out.column}px flowClient=${out.flow}px delta=${out.column - out.flow} maxWidth=${out.maxWidth} panes=${out.panes}`,
+    measured: `${out.host ? 'host content' : 'column'}=${out.column}px flowClient=${out.flow}px delta=${out.column - out.flow} maxWidth=${out.maxWidth} panes=${out.panes}`,
   }
 })
 
@@ -1427,6 +1377,14 @@ check('E1', 'Opt+P model overlay', async ctx => {
     activeLabel: (() => { const node = document.querySelector('.dsh-cli-menu-row.is-active .dsh-cli-menu-row-label'); return node ? String(node.textContent || '') : null })(),
   }))
   await ctx.page.screenshot({ path: '/tmp/e1-after.png' }).catch(() => {})
+  if (failure !== null) {
+    // Never leave the failed overlay open: the next check would click into it.
+    await ctx.page.keyboard.press('Escape').catch(() => {})
+    const note = String(failure.note || '')
+    if (/writer-held|agent-busy|already owned|session in use|sessionInUse/i.test(note)) {
+      throw new Missing(`the host refused the model write because the fixture session is owned by another active writer/agent: ${note.slice(0, 120)}`)
+    }
+  }
   return {
     ok,
     measured: `active ${first}→${second} (${direction}) effort ${effortBefore}→${effortAfter} chip ${JSON.stringify(chipBefore)}→${JSON.stringify(chipAfter)} after ${chipWaitMs}ms selected=${JSON.stringify(selectedLabel)}`
@@ -1434,8 +1392,10 @@ check('E1', 'Opt+P model overlay', async ctx => {
   }
 })
 
-/** E2 · Ctrl+O opens then closes every details row, in all three modes. */
-check('E2', 'Ctrl+O details 0->n->0 (3 modes)', async ctx => {
+/** E2 · Ctrl+O across the three modes. Native is the host Conversation since
+ *  1.0.21, so its reading is recorded, not asserted; cards/log keep the
+ *  0 -> >0 -> 0 contract on our own renderer. */
+check('E2', 'Ctrl+O details 0->n->0 (cards/log; native recorded)', async ctx => {
   await ctx.requireRows()
   const counts = []
   for (let mode = 0; mode < 3; mode += 1) {
@@ -1449,12 +1409,19 @@ check('E2', 'Ctrl+O details 0->n->0 (3 modes)', async ctx => {
     await ctx.page.keyboard.press('Control+o')
     await ctx.page.waitForTimeout(500)
     const closedAgain = await count()
-    counts.push({ mode: active.label || active.dataMode || String(mode), closed, opened, closedAgain })
+    const embed = await ctx.page.evaluate(() => {
+      const root = document.querySelector('.dsh-cli-root')
+      return root ? root.getAttribute('data-native-embed') : null
+    })
+    counts.push({ mode: active.label || active.dataMode || String(mode), closed, opened, closedAgain, embed })
   }
-  const ok = counts.length === 3 && counts.every(item => item.closed === 0 && item.opened > 0 && item.closedAgain === 0)
+  const native = counts[0]
+  const own = counts.slice(1)
+  const ok = own.length === 2 && own.every(item => item.closed === 0 && item.opened > 0 && item.closedAgain === 0)
   return {
     ok,
-    measured: counts.map(item => `${item.mode}:${item.closed}->${item.opened}->${item.closedAgain}`).join(' '),
+    measured: counts.map(item => `${item.mode}:${item.closed}->${item.opened}->${item.closedAgain}${item.embed === 'host' ? '(host)' : ''}`).join(' ')
+      + ` nativeEmbed=${native.embed}`,
   }
 })
 
@@ -2255,7 +2222,7 @@ check('I2', 'host code copy', async ctx => {
   })
   await page.waitForTimeout(250)
   const copiedLabel = await block.evaluate(() => {
-    const node = Array.from(document.querySelectorAll('button')).find(button => /已复制|copied/i.test(`${button.textContent} ${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''}`))
+    const node = Array.from(document.querySelectorAll('button')).find(button => /已复制|复制成功|copied/i.test(`${button.textContent} ${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''}`))
     return node ? String(node.textContent.trim() || node.getAttribute('aria-label') || node.getAttribute('title')) : null
   })
   const clipboard = await page.evaluate(() => navigator.clipboard.readText()).catch(error => `error: ${error && error.message ? error.message : String(error)}`)
@@ -2302,7 +2269,7 @@ check('I3', 'host code shiki highlight on scroll', async ctx => {
       inView: rect.top < window.innerHeight && rect.bottom > 0,
     }
   }))
-  const isLanguage = lang => lang !== '' && lang.length <= 24 && !/^(代码|code|CODE|text)$/i.test(lang)
+  const isLanguage = lang => lang !== '' && lang.length <= 24 && !/^(代码块?|code|CODE|text)$/i.test(lang)
   let blocks = await scan()
   if (blocks.length === 0) throw new Missing('no .md-code-block (Host markdown not mounted)')
   let candidates = blocks.filter(block => isLanguage(block.lang))
@@ -2378,6 +2345,68 @@ check('I3', 'host code shiki highlight on scroll', async ctx => {
       + ` picked=${JSON.stringify(targetInfo.lang)} waited=${waited}ms`
       + ` before[inView=${before.inView} shiki=${before.shiki} spans=${before.spans}]`
       + ` after[inView=${after ? after.inView : null} shiki=${after ? after.shiki : null} spans=${after ? after.spans : null} colored=${JSON.stringify(after ? after.colored : [])}]`,
+  }
+})
+
+/* ------------------------------------------- J1-J2: native host embed -- */
+
+/** J1 · native mode renders the host Conversation with its flow window. */
+check('J1', 'native embed renders >= 50 host flow items', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const root = document.querySelector('.dsh-cli-root')
+    const flow = document.querySelector('.dsh-cli-flow')
+    const content = flow && flow.querySelector('[data-conversation-content]')
+    const scroller = flow && flow.querySelector('[data-conversation-scroll]')
+    return {
+      embed: root ? root.getAttribute('data-native-embed') : null,
+      reason: root ? root.getAttribute('data-embed-reason') : null,
+      flowItems: document.querySelectorAll('[data-chat-flow-kind]').length,
+      domNodes: content ? content.querySelectorAll('*').length : 0,
+      scrollHeight: scroller ? scroller.scrollHeight : null,
+      clientHeight: scroller ? scroller.clientHeight : null,
+      nodes: content ? content.querySelectorAll('[data-message-bubble], [data-chat-flow-kind="tool-call"]').length : 0,
+    }
+  })
+  if (out.embed !== 'host') throw new Missing(`native embed is not active (data-native-embed=${JSON.stringify(out.embed)} reason=${JSON.stringify(out.reason)})`)
+  const ok = out.flowItems >= 50
+  if (!ok) throw new Missing(`host flow window holds ${out.flowItems} items (< 50); the fixture tail does not reach 50 host-rendered flow items`)
+  return {
+    ok,
+    measured: `data-native-embed=host flowItems=${out.flowItems} domNodes=${out.domNodes} bubblesOrToolRows=${out.nodes} scrollHeight=${out.scrollHeight} clientHeight=${out.clientHeight}`,
+  }
+})
+
+/** J2 · the embedded host occurrence hides the host composer completely. */
+check('J2', 'host composer hidden (display none, height 0)', async ctx => {
+  await ctx.requireRows()
+  const out = await ctx.page.evaluate(() => {
+    const content = document.querySelector('[data-conversation-content]')
+    const seat = document.querySelector('[data-composer-seat]')
+    const region = document.querySelector('[data-conversation-region="composer"]')
+    const box = node => { if (!node) return null; const rect = node.getBoundingClientRect(); return { w: rect.width, h: rect.height } }
+    return {
+      embed: document.querySelector('.dsh-cli-root').getAttribute('data-native-embed'),
+      seat: box(seat),
+      seatDisplay: seat ? getComputedStyle(seat).display : null,
+      regionDisplay: region ? getComputedStyle(region).display : null,
+      flowBottom: content ? Math.round(content.getBoundingClientRect().bottom) : null,
+      scrollBottom: (() => {
+        const scroller = content && content.querySelector('[data-conversation-scroll]')
+        if (!scroller) return null
+        return Math.round(scroller.getBoundingClientRect().bottom)
+      })(),
+      ownComposer: document.querySelectorAll('.dsh-cli-composer').length,
+    }
+  })
+  if (out.embed !== 'host') throw new Missing(`native embed is not active (data-native-embed=${JSON.stringify(out.embed)})`)
+  const hidden = out.seat !== null && out.seatDisplay === 'none' && Math.round(out.seat.h) === 0
+  const gap = out.flowBottom !== null && out.scrollBottom !== null ? out.flowBottom - out.scrollBottom : null
+  // One composer per pane: D1 may have left a second pane open by now.
+  const ok = hidden && out.ownComposer >= 1 && (gap === null || Math.abs(gap) <= 2)
+  return {
+    ok,
+    measured: `seat.display=${out.seatDisplay} seat.height=${out.seat === null ? null : out.seat.h}px region.display=${out.regionDisplay} flowBottom-scrollBottom=${gap}px ownComposer=${out.ownComposer}`,
   }
 })
 

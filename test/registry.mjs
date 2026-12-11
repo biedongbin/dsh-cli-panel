@@ -297,7 +297,10 @@ check('queue persists per session', SRC.includes('dsh-cli.queue.${sessionId}'))
 check('queue has an expanded list with delete', SRC.includes('dsh-cli-queue-list') && SRC.includes('input.expand') && SRC.includes('input.queueDeleteTitle'))
 check('mode switcher is segmented', SRC.includes('MODE_ORDER.map(id => h(\'button\'') && SRC.includes("'aria-pressed': id === current"))
 check('the view bar is hidden', SRC.includes('hidden: props.hideTabs || fixedSessionId !== null') && SRC.includes('if (hidden || fixedSessionId !== null) return null'))
-check('the view keeps the mode switcher in the HUD', SRC.includes("className: 'dsh-cli-view-mode'") && SRC.includes('viewMode ? h(') && !SRC.includes("className: 'dsh-cli-hud-mode'"))
+check('the mode switcher lives in the composer bar', SRC.includes("className: 'dsh-cli-composer-mode'")
+  && SRC.includes('dsh-cli-mode-switch') && SRC.includes("className: 'dsh-cli-mode-menu'")
+  && !SRC.includes("className: 'dsh-cli-view-mode'") && !SRC.includes("className: 'dsh-cli-pane-mode'"))
+check('the top mode row is gone', !SRC.includes('dsh-cli-view-mode') && !SRC.includes('dsh-cli-pane-mode'))
 check('hidden editable targets do not block shortcuts', SRC.includes('isVisibleEditable') && SRC.includes(".dsh-cli-hide-composer") && SRC.includes('offsetParent === null'))
 check('status has diagnostic sections', SRC.includes('快捷键注册') && SRC.includes('按键诊断') && SRC.includes('dsh-cli-status-pre') && SRC.includes('KEY_EVENTS') && SRC.includes('SHORTCUT_DIAG'))
 check('queue uses local state while running', SRC.includes("if (running) {") && SRC.includes('list.concat({') && SRC.includes("setNotice(t('input.queued'))"))
@@ -408,6 +411,36 @@ check('the four tables are file-scope', SRC.includes('var MODES = {')
   && SRC.includes('var KEY_SPECS = ['))
 check('the panel has a single textarea dispatcher', SRC.includes("dispatchKeys(KEY_SPECS, keyContext, event, 'textarea')"))
 check('shortcuts are registered from the table', SRC.includes('for (const spec of KEY_SPECS)') && SRC.includes('if (!spec.shortcut) continue'))
-check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 62)
+check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 64)
+
+// ---------------------------------------------- native host embed (1.0.21)
+const embedKit = { renderFactorySlot: () => null, SessionProvider: () => null }
+check('embed fallback: missing kit', CORE.embedFallbackReason(null, 's1', {}) === 'no-kit')
+check('embed fallback: missing renderFactorySlot', CORE.embedFallbackReason({ SessionProvider: () => null }, 's1', {}) === 'no-render-factory')
+check('embed fallback: missing SessionProvider', CORE.embedFallbackReason({ renderFactorySlot: () => null }, 's1', {}) === 'no-session-provider')
+check('embed fallback: missing session or reference', CORE.embedFallbackReason(embedKit, null, {}) === 'no-session'
+  && CORE.embedFallbackReason(embedKit, 's1', null) === 'no-reference')
+check('embed fallback: a complete kit is accepted', CORE.embedFallbackReason(embedKit, 's1', {}) === '')
+
+const embedLog = []
+const embedRegistry = CORE.createEmbedReferenceRegistry(id => {
+  embedLog.push(`retain:${id}`)
+  return { release: () => embedLog.push(`release:${id}`) }
+})
+const paneA = {}
+const paneB = {}
+embedRegistry.acquire('s1', paneA)
+check('embed retain: a pane acquires one reference', embedLog.join(',') === 'retain:s1' && embedRegistry.owners('s1') === 1)
+embedRegistry.acquire('s1', paneB)
+check('embed retain: a move keeps the live reference', embedLog.join(',') === 'retain:s1' && embedRegistry.owners('s1') === 2)
+embedRegistry.release('s1', paneA)
+check('embed retain: a move releases nothing', embedLog.join(',') === 'retain:s1' && embedRegistry.owners('s1') === 1)
+embedRegistry.acquire('s2', paneB)
+embedRegistry.release('s1', paneB)
+check('embed retain: the new session is retained before the old one is released',
+  embedLog.indexOf('retain:s2') >= 0 && embedLog.indexOf('retain:s2') < embedLog.indexOf('release:s1'))
+embedRegistry.releaseOwner(paneB)
+check('embed retain: pane unmount releases the rest', embedLog.join(',') === 'retain:s1,retain:s2,release:s1,release:s2'
+  && embedRegistry.stats().releases === 2)
 
 console.log(`registry assertions: ${passed} passed`)

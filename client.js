@@ -1851,6 +1851,8 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     draftRecordOf,
     parseDraftRecord,
     normalizePromptEntry,
+    embedFallbackReason,
+    createEmbedReferenceRegistry,
   }
   return api
 })()
@@ -2023,6 +2025,102 @@ function normalizeMode(id, fallback = DEFAULT_MODE) {
 function nextMode(id) {
   const current = normalizeMode(id)
   return MODE_ORDER[(MODE_ORDER.indexOf(current) + 1) % MODE_ORDER.length]
+}
+
+/**
+ * Why the host Conversation view cannot stand in for the native transcript.
+ *
+ * Native mode renders the host's own Conversation body. That seat only exists
+ * when the main slot entry declares a Session-scoped child (which is what adds
+ * `SessionProvider` to its kit) and a Session reference could be retained.
+ * Anything else must fall back to `renderNative`, which is still the shipped
+ * renderer for this release.
+ *
+ * @param kit - kit props handed to the main slot entry.
+ * @param sessionId - the Session the pane shows, or null.
+ * @param reference - the retained Session reference, or null.
+ * @returns '' when the host view can render, otherwise a stable reason code.
+ */
+function embedFallbackReason(kit, sessionId, reference) {
+  if (sessionId === null || sessionId === undefined) return 'no-session'
+  if (!kit || typeof kit !== 'object') return 'no-kit'
+  if (typeof kit.renderFactorySlot !== 'function') return 'no-render-factory'
+  if (typeof kit.SessionProvider !== 'function') return 'no-session-provider'
+  if (reference === null || reference === undefined) return 'no-reference'
+  return ''
+}
+
+/**
+ * One retained Session reference per Session id, owned by the panes showing it.
+ *
+ * The lifetime belongs to panes, never to the embedded Conversation component:
+ * moving a Session from pane A to pane B acquires the (already live) reference
+ * before A's cleanup runs, so the move never releases; only the last owner
+ * releases, and only when that pane unmounts or switches Session.
+ *
+ * @param retain - acquires one reference for a Session id (may throw).
+ * @returns acquire/release/logging seats used by the panel.
+ */
+function createEmbedReferenceRegistry(retain) {
+  const entries = new Map()
+  const counters = { retains: 0, releases: 0 }
+  const drop = reference => { try { reference.release() } catch { /* already released */ } }
+  return {
+    acquire(id, owner) {
+      if (id === null || id === undefined || owner === null || owner === undefined) return null
+      let entry = entries.get(id)
+      if (entry === undefined) {
+        let reference = null
+        try { reference = typeof retain === 'function' ? retain(id) : null } catch { reference = null }
+        if (reference === null || reference === undefined) return null
+        // The embedded host view waits on `ready` itself; an acquisition that
+        // fails after the caller stops looking must not become an unhandled
+        // rejection in the pane that retained it.
+        try {
+          if (reference.ready && typeof reference.ready.then === 'function') reference.ready.catch(() => {})
+        } catch { /* no readiness seat */ }
+        counters.retains += 1
+        entry = { reference, owners: new Set() }
+        entries.set(id, entry)
+      }
+      entry.owners.add(owner)
+      return entry.reference
+    },
+    release(id, owner) {
+      const entry = entries.get(id)
+      if (entry === undefined || !entry.owners.has(owner)) return false
+      entry.owners.delete(owner)
+      if (entry.owners.size > 0) return false
+      entries.delete(id)
+      counters.releases += 1
+      drop(entry.reference)
+      return true
+    },
+    releaseOwner(owner) {
+      let released = 0
+      for (const [id, entry] of Array.from(entries)) {
+        if (!entry.owners.has(owner)) continue
+        entry.owners.delete(owner)
+        if (entry.owners.size > 0) continue
+        entries.delete(id)
+        counters.releases += 1
+        drop(entry.reference)
+        released += 1
+      }
+      return released
+    },
+    reference(id) {
+      const entry = entries.get(id)
+      return entry === undefined ? null : entry.reference
+    },
+    owners(id) {
+      const entry = entries.get(id)
+      return entry === undefined ? 0 : entry.owners.size
+    },
+    stats() {
+      return { retains: counters.retains, releases: counters.releases, size: entries.size }
+    },
+  }
 }
 
 var HELP_GROUPS = [
@@ -2605,7 +2703,7 @@ var KEY_SHEET = [
   ['@', 'for file paths'],
   ['/btw', 'for side question'],
   ['esc esc', 'to clear input'],
-  ['shift+tab', 'to cycle modes'],
+  ['ctrl+shift+m', 'to cycle modes'],
   ['ctrl+o', 'to see full transcript'],
   ['ctrl+t', 'to toggle tasks'],
   ['opt+p', 'to switch model'],
@@ -3889,6 +3987,17 @@ var MODEL_SHORTCUT = {
     'desktop:linux': { code: 'KeyP', modifiers: ['alt'] },
   },
 }
+/** Cycles native -> cards -> log from the input box and from the page. */
+var MODE_SHORTCUT = {
+  id: 'dsh-cli.mode',
+  labelKey: 'shortcut.mode',
+  intent: 'mode',
+  defaults: {
+    'desktop:macos': { code: 'KeyM', modifiers: ['control', 'shift'] },
+    'desktop:windows': { code: 'KeyM', modifiers: ['control', 'shift'] },
+    'desktop:linux': { code: 'KeyM', modifiers: ['control', 'shift'] },
+  },
+}
 
 var KEY_SPECS = [
   {
@@ -3972,6 +4081,25 @@ var KEY_SPECS = [
       // the intent channel when it owns the key outside the textarea.
       ctx.setCursor(typeof ctx.modelCursor === 'function' ? ctx.modelCursor() : 0)
       ctx.setOverlay('model')
+    },
+  },
+  {
+    id: 'modeCycle',
+    surface: ['textarea', 'window'],
+    beforeComposition: true,
+    code: 'KeyM',
+    mods: ['ctrl', 'shift'],
+    shortcut: MODE_SHORTCUT,
+    // Ctrl/Cmd+Shift+M: a real chord on every desktop profile, no text input
+    // conflict, and it fires inside the composer's textarea like on the page.
+    when: (ctx, event, surface) => (event.ctrlKey || event.metaKey) && event.shiftKey === true
+      && (event.code === 'KeyM' || event.key === 'M' || event.key === 'm')
+      && (surface === 'textarea' || (event.target !== ctx.inputRef.current && ownsWindow(ctx, event))),
+    run: (ctx, event, surface) => {
+      event.preventDefault()
+      if (surface === 'window' && typeof event.stopPropagation === 'function') event.stopPropagation()
+      const next = typeof ctx.nextMode === 'function' ? ctx.nextMode(ctx.mode) : ctx.mode
+      if (typeof ctx.setMode === 'function') ctx.setMode(next)
     },
   },
   {
@@ -4516,6 +4644,15 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
   factory(require) {
     const React = require('react')
     const h = React.createElement
+    /** Kit props of the main slot entry, reused by the embedded host Conversation. */
+    const EMBED_KIT = typeof React.createContext === 'function'
+      ? React.createContext(null)
+      : { Provider: props => props.children, Consumer: () => null }
+    /** Read the kit; the Node test doubles ship no context runtime. */
+    const readEmbedKit = () => {
+      if (typeof React.useContext !== 'function') return null
+      try { return React.useContext(EMBED_KIT) } catch { return null }
+    }
 
     // Same function objects as CORE, not a second definition.
     const {
@@ -4538,7 +4675,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.20'
+    const VERSION = '1.0.21'
 
     // ---------------------------------------------------------------------- css
 
@@ -4675,9 +4812,8 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-pane-tab-label { overflow: hidden; text-overflow: ellipsis; }
 .dsh-cli-pane-tab-x { border: 0; background: none; color: inherit; cursor: pointer; opacity: 0; font: inherit; padding: 0 1px; }
 .dsh-cli-pane-tab:hover .dsh-cli-pane-tab-x { opacity: 0.7; }
-.dsh-cli-pane-mode { position: static; margin-left: auto; flex: none; max-width: 60%; display: flex; }
 .dsh-cli-bar .dsh-cli-bar-mode { margin-left: 0; }
-.dsh-cli-pane-add { border: 0; background: none; color: var(--dsw-alias-label-secondary); cursor: pointer; font: inherit; padding: 2px 6px; }
+.dsh-cli-pane-add { margin-left: auto; border: 0; background: none; color: var(--dsw-alias-label-secondary); cursor: pointer; font: inherit; padding: 2px 6px; }
 .dsh-cli-pane-menu { position: absolute; top: 38px; right: 8px; z-index: 20; width: 260px; background: var(--dcli-surface); border: 1px solid var(--dcli-border); border-radius: 9px; padding: 6px; display: flex; flex-direction: column; max-height: 260px; overflow: auto; box-shadow: 0 8px 24px var(--dcli-shadow-2); }
 .dsh-cli-pane-menu-filter { width: 100%; box-sizing: border-box; border: 1px solid var(--dcli-border); border-radius: 7px; padding: 5px 8px; font: inherit; font-size: 12px; margin-bottom: 6px; outline: none; }
 .dsh-cli-pane-menu-group-title { font-size: 11px; color: var(--dcli-muted); padding: 4px 8px 2px; }
@@ -4853,6 +4989,21 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-hud-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .55; }
 .dsh-cli-pick-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .7; margin-left: auto; }
 body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !important; }
+/* Native mode embeds the host Conversation body. The outer flow stops
+   scrolling itself: the host's own [data-conversation-scroll] body owns the
+   scrollport, so wheel/keyboard/scroll-to-bottom are the host's behaviour. */
+.dsh-cli-flow[data-embed="1"] { display: block; overflow: hidden; }
+.dsh-cli-embed-host { height: 100%; min-height: 240px; display: flex; flex-direction: column; }
+.dsh-cli-embed { flex: 1; min-height: 0; display: flex; flex-direction: column;
+  /* Do not leak the panel's terminal typography into the host Conversation:
+     the host components size against the host app's own inherited values. */
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 16px; line-height: normal; white-space: normal; word-break: normal; }
+.dsh-cli-embed > [data-conversation-content] { flex: 1; min-height: 0; }
+.dsh-cli-embed-note { padding: 16px; color: var(--dsw-alias-state-warn-primary, #b7791f); font-size: 12px; }
+/* The embedded occurrence carries the host composer; the CLI owns input, so
+   hide it by its stable seat attribute. Measured gap after hiding: 0px. */
+.dsh-cli-embed:not(.dsh-cli-embed-show-composer) [data-conversation-region="composer"] { display: none !important; }
 .dsh-cli-kbd { font-size: 10.5px; opacity: 0.6; margin-left: 6px; }
 .dsh-cli-pastes { display: flex; gap: 8px; flex-wrap: wrap; }
 .dsh-cli-paste-chip { position: relative; display: inline-flex; align-items: center; justify-content: center;
@@ -5025,23 +5176,27 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-h4 { font-size: 13px; }
 .dsh-cli-h5 { font-size: 12px; }
 .dsh-cli-h6 { font-size: 11px; }
-.dsh-cli-modes { display: inline-flex; align-items: center; flex: none; max-width: 100%;
-  white-space: nowrap; overflow-x: auto; overflow-y: hidden; border: 1px solid var(--dcli-border);
-  border-radius: 6px; background: transparent; }
-.dsh-cli-modes button.dsh-cli-mode { flex: 0 0 auto; margin: 0; border: 0; border-radius: 0;
-  background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px;
-  line-height: 1.5; padding: 2px 8px; opacity: .65; cursor: pointer; white-space: nowrap; }
-.dsh-cli-modes button.dsh-cli-mode + button.dsh-cli-mode { border-left: 1px solid var(--dcli-border); }
-.dsh-cli-modes button.dsh-cli-mode.active { background: var(--dcli-surface-2); color: var(--dsw-alias-label-primary);
-  opacity: 1; box-shadow: inset 0 0 0 1px var(--dcli-border); }
-.dsh-cli-modes button.dsh-cli-mode:hover { color: var(--dsw-alias-label-primary); opacity: 1; }
-.dsh-cli-hud .dsh-cli-modes { flex: none; max-width: 100%; }
-.dsh-cli-hud .dsh-cli-modes button.dsh-cli-mode { font-size: 11px; }
-/* Row 1 of the root (or the pane head): the mode switcher is a normal flex
-   item now, never an absolute box over the transcript. */
-.dsh-cli-view-mode { display: flex; justify-content: flex-end; padding: 2px var(--dcli-pad-x) 4px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1); }
-.dsh-cli-view-mode .dsh-cli-modes { border: 0; background: transparent; }
+/* The mode switcher lives in the composer bar, right of the input and left of
+   the model chip. One metric set, taken from the menu row it opens: 24px line,
+   12px type, 8px side padding, a 6px highlight on the active label. */
+.dsh-cli-mode-switch { display: inline-flex; align-items: center; gap: 2px; flex: none;
+  height: 24px; max-width: 100%; white-space: nowrap; }
+.dsh-cli-mode-switch button.dsh-cli-mode { flex: 0 0 auto; height: 24px; margin: 0; padding: 0 8px;
+  border: 0; border-radius: 6px; background: transparent; cursor: pointer;
+  color: var(--dsw-alias-label-tertiary, #81858c); font-family: var(--dcli-ui-font);
+  font-size: 12px; line-height: 24px; font-weight: 400; opacity: .9; }
+.dsh-cli-mode-switch button.dsh-cli-mode:hover { background: #f5f6f8; color: var(--dsw-alias-label-primary); opacity: 1; }
+.dsh-cli-mode-switch button.dsh-cli-mode.active { background: #eceef1; color: var(--dsw-alias-label-primary); opacity: 1; }
+.dsh-cli-mode-pick { position: relative; flex: none; display: inline-flex; }
+.dsh-cli-mode-toggle { height: 24px; min-width: 24px; padding: 0 6px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--dsw-alias-label-secondary); font-family: var(--dcli-ui-font);
+  font-size: 12px; line-height: 24px; cursor: pointer; }
+.dsh-cli-mode-toggle:hover, .dsh-cli-mode-toggle[aria-expanded="true"] { background: #eceef1; color: var(--dsw-alias-label-primary); }
+.dsh-cli-mode-menu { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 22;
+  width: 152px; box-sizing: border-box; padding: 0; border: 1px solid var(--dcli-border);
+  border-radius: 12px; overflow: hidden; background: var(--dcli-surface);
+  box-shadow: 0 -8px 28px var(--dcli-shadow-2), 0 0 0 0.5px var(--dcli-rule); }
+.dsh-cli-mode-menu .dsh-cli-menu-list { max-height: 220px; }
 .dsh-cli-bar-version { opacity: 0.55; margin-left: 4px; flex: none; }
 .dsh-cli-bar-vim { color: inherit; }
 .dsh-cli-bar-vim.is-normal { color: var(--dsw-alias-state-warn-primary); }
@@ -5405,13 +5560,79 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       return `${Math.round(hours / 24)}d`
     }
 
-    /** One mode switcher for the pane header and the in-column view bar. */
+    /**
+     * The mode switcher: three small labels in the composer bar, right of the
+     * input and left of the model chip. Under 700px of window width it folds
+     * into one `▾` button that opens the same three rows in a menu (the row
+     * markup is the shared `renderMenuList`, so the metrics cannot drift).
+     */
+    const MODE_NARROW_AT = 700
+
+    function useWindowNarrow(limit) {
+      const [narrow, setNarrow] = React.useState(() => (typeof window !== 'undefined' ? window.innerWidth < limit : false))
+      React.useEffect(() => {
+        if (typeof window === 'undefined') return undefined
+        const measure = () => setNarrow(previous => {
+          const next = window.innerWidth < limit
+          return previous === next ? previous : next
+        })
+        measure()
+        window.addEventListener('resize', measure)
+        return () => window.removeEventListener('resize', measure)
+      }, [limit])
+      return narrow
+    }
+
     function ModeSwitcher(props) {
       const current = normalizeMode(props.mode)
+      const narrow = useWindowNarrow(MODE_NARROW_AT)
+      const [open, setOpen] = React.useState(false)
+      React.useEffect(() => { if (!narrow && open) setOpen(false) }, [narrow, open])
+      // A click anywhere outside the picker closes it; Escape does too.
+      React.useEffect(() => {
+        if (!open || typeof document === 'undefined') return undefined
+        const close = event => {
+          const root = event.target && event.target.closest ? event.target.closest('.dsh-cli-mode-pick') : null
+          if (root === null) setOpen(false)
+        }
+        const escape = event => { if (event.key === 'Escape') setOpen(false) }
+        document.addEventListener('mousedown', close, true)
+        document.addEventListener('keydown', escape, true)
+        return () => {
+          document.removeEventListener('mousedown', close, true)
+          document.removeEventListener('keydown', escape, true)
+        }
+      }, [open])
+      if (narrow) {
+        return h('div', {
+          className: `dsh-cli-mode-pick ${props.className || ''}`.trim(),
+          'data-narrow': '1',
+        }, [
+          h('button', {
+            key: 'toggle',
+            type: 'button',
+            className: 'dsh-cli-mode-toggle',
+            title: props.title,
+            'aria-label': props.title,
+            'aria-haspopup': 'menu',
+            'aria-expanded': open ? 'true' : 'false',
+            onClick: () => setOpen(previous => !previous),
+          }, '\u25BE'),
+          open ? h('div', { key: 'menu', className: 'dsh-cli-mode-menu' }, renderMenuList({ h }, {
+            items: MODE_ORDER.map(id => ({
+              label: props.t(MODES[id].labelKey),
+              onClick: () => { props.onSelect(id); setOpen(false) },
+            })),
+            active: MODE_ORDER.indexOf(current),
+            id: 'mode',
+          })) : null,
+        ])
+      }
       return h('div', {
-        className: `dsh-cli-modes ${props.className || ''}`.trim(),
+        className: `dsh-cli-mode-switch ${props.className || ''}`.trim(),
         role: 'group',
         'aria-label': props.title,
+        'data-narrow': '0',
       }, MODE_ORDER.map(id => h('button', {
         key: id,
         type: 'button',
@@ -5745,6 +5966,34 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       return ref.current
     }
 
+    /**
+     * Retain the Session this pane embeds, with the pane as the owner.
+     *
+     * Acquisition happens during render on purpose: a move renders the new
+     * pane before the old pane's effect cleanup runs, so the new pane holds the
+     * (shared) reference before the old pane releases it. The react effect then
+     * releases only the Sessions this pane no longer shows, and unmounting the
+     * pane releases its remaining ownership.
+     */
+    function useEmbedReference(registry, sessionId) {
+      const owner = React.useRef(null)
+      if (owner.current === null) owner.current = {}
+      const held = React.useRef([])
+      const id = sessionId === null || sessionId === undefined ? null : sessionId
+      if (id !== null && !held.current.some(item => item.id === id)) {
+        const reference = registry.acquire(id, owner.current)
+        if (reference !== null) held.current = held.current.concat([{ id, reference }])
+      }
+      React.useEffect(() => {
+        const stale = held.current.filter(item => item.id !== id)
+        held.current = held.current.filter(item => item.id === id)
+        for (const item of stale) registry.release(item.id, owner.current)
+      })
+      React.useEffect(() => () => { registry.releaseOwner(owner.current); held.current = [] }, [registry])
+      const current = id === null ? undefined : held.current.find(item => item.id === id)
+      return current === undefined ? null : current.reference
+    }
+
     const PANEL_SINKS = new Map()
     /** Activity order; the last entry is the current panel for link/open routing. */
     const PANEL_STACK = []
@@ -6029,6 +6278,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         t, mode, displayRows, nativeRows, cardGroups, logRows, segments, expanded, setExpanded, groups, setGroups,
         flowRef, pinned, setNotice, markdownCache, openImage,
       } = props
+      const embed = props.embed
       // Expansion state is per mode: the same stable rowId can be folded in log
       // while it stays open in cards, and Ctrl+O only touches the live mode.
       const scope = mode === 'cards' ? 'cards' : mode === 'log' ? 'log' : 'native'
@@ -6912,6 +7162,21 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return nodes
         }
 
+      if (embed) {
+        return h('div', {
+          className: 'dsh-cli-flow',
+          ref: flowRef,
+          'data-embed': '1',
+          onScroll: event => {
+            // The inner host scroll body owns scrolling; this outer node never
+            // scrolls, so the scroll writer only has to keep "pinned" truthful.
+            if (SCROLL_WRITER.programmatic > 0) return
+            const node = event.currentTarget
+            pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32
+          },
+        }, embed)
+      }
+
       return h(
         'div',
         {
@@ -6996,7 +7261,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      * same picker as Opt+P.
      */
     function ComposerBar(props) {
-      const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onPickFiles, fileRef } = props
+      const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onPickFiles, fileRef, mode, onSelectMode } = props
       const described = modelLabel || describeModel(face)
       // A panel without a bound Session (the main view before a session is
       // picked) has no modelSelection projection. Keep the chip visible and
@@ -7039,6 +7304,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           h(LineIcon, { key: 'c', paths: [ICON_CHEVRON.d], size: 14 }),
         ]),
         h('span', { key: 'spacer', className: 'dsh-cli-cspacer' }),
+        h(ModeSwitcher, {
+          key: 'mode',
+          className: 'dsh-cli-composer-mode',
+          title: t('panel.modeHint'),
+          t,
+          mode,
+          onSelect: onSelectMode,
+        }),
         h('button', {
           key: 'model',
           type: 'button',
@@ -7170,7 +7443,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
     function PaneBar(props) {
       const {
-        hidden, t, title, vim, vimNormal, modelLabel, faceRef, mode, setMode,
+        hidden, t, title, vim, vimNormal, modelLabel, faceRef,
         PROBLEMS, summary, fixedSessionId, openNewSession, setAutoPick, setSessionId,
       } = props
       if (hidden || fixedSessionId !== null) return null
@@ -7182,14 +7455,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         h('span', { className: 'dsh-cli-bar-version' }, `v${VERSION}`),
         vim ? h('span', { key: 'vim', className: `dsh-cli-bar-model dsh-cli-bar-vim${vimNormal ? ' is-normal' : ''}` }, vimNormal ? 'NORMAL' : 'INSERT') : null,
         h('span', { key: 'model', className: 'dsh-cli-bar-model', title: modelText }, modelText),
-        h(ModeSwitcher, {
-          key: 'mode',
-          className: 'dsh-cli-bar-mode',
-          title: t('panel.modeHint'),
-          t,
-          mode,
-          onSelect: next => setMode(next),
-        }),
         PROBLEMS.length === 0 ? null : h('span', {
           title: PROBLEMS.join('\n'),
           className: 'dsh-cli-bar-notice',
@@ -8800,8 +9065,33 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
     }
 
+    /**
+     * Native mode renders the host Conversation by default. `?cliEmbed=0`
+     * (or `localStorage['dsh-cli.embed'] = '0'`) keeps the 1.0.20 renderer so a
+     * host-side regression can be isolated without reverting the release.
+     */
+    const EMBED_DEFAULT = true
+
+    function embedRequested() {
+      try {
+        if (typeof location !== 'undefined' && location.search) {
+          const value = new URLSearchParams(location.search).get('cliEmbed')
+          if (value === '0' || value === 'off') return false
+          if (value === '1' || value === 'on') return true
+        }
+      } catch { /* no location */ }
+      try {
+        const stored = localStorage.getItem('dsh-cli.embed')
+        if (stored === '0' || stored === 'off') return false
+        if (stored === '1' || stored === 'on') return true
+      } catch { /* storage is optional */ }
+      return EMBED_DEFAULT
+    }
+
     function createPanel(ctx, t) {
       const sessions = serviceOf(ctx, 'sessions')
+      // One reference registry per panel factory: the pane owns the lifetime.
+      const embedRegistry = createEmbedReferenceRegistry(id => (sessions ? sessions.retain(id, { source: 'cliEmbed' }) : null))
 
       function CliPanel(props) {
         const life = useAlive()
@@ -9095,6 +9385,25 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           MODE_LISTENERS.add(listener)
           return () => { MODE_LISTENERS.delete(listener) }
         }, [sessionId])
+        /** A switch made from the composer must reach the pane owner too. */
+        const selectMode = next => {
+          const value = normalizeMode(next, DEFAULT_MODE)
+          setMode(value)
+          if (typeof props.onModeSelect === 'function') props.onModeSelect(value)
+        }
+        // Native mode's host Conversation. The reference is retained by this
+        // pane (see useEmbedReference); a missing kit, a throw, a host variant
+        // change or an explicit switch falls back to renderNative below.
+        const embedKit = readEmbedKit()
+        const embedReference = useEmbedReference(embedRegistry, sessionId)
+        const [embedBroken, setEmbedBroken] = React.useState('')
+        React.useEffect(() => { setEmbedBroken('') }, [sessionId])
+        const embedReason = embedBroken !== ''
+          ? embedBroken
+          : embedRequested() ? embedFallbackReason(embedKit, sessionId, embedReference) : 'switch-off'
+        const embedActive = embedReason === ''
+        const modeRef = React.useRef({ mode, selectMode })
+        modeRef.current = { mode, selectMode }
 
         // A shorter filtered command list must never leave the cursor pointing
         // past the end (which looked like "nothing is selected").
@@ -9130,6 +9439,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           } else if (intent.kind === 'model') {
             setCursor(modelCursor())
             setOverlay('model')
+          } else if (intent.kind === 'mode') {
+            modeRef.current.selectMode(nextMode(modeRef.current.mode))
           }
           INTENT.kind = null
         }, [intent.seq])
@@ -9817,7 +10128,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           setAutoPick,
         })
 
-        const viewMode = fixedSessionId !== null && props.hideTabs !== true
         const bar = h(PaneBar, {
           hidden: props.hideTabs || fixedSessionId !== null,
           t,
@@ -9960,6 +10270,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // Keyboard context: the table stays pure; the panel supplies live state.
         const keyCtx = {
           t, overlay, picking, vim, vimNormal, sessionId, paneKey, mode,
+          setMode: selectMode, nextMode,
           get draft() { return draft.get() },
           inputRef, faceRef, rowsRef, lastEscapeRef, historyWalk, historyDraft,
           historyFor, stashFor, allRows, expanded, setExpanded, setDraft: draft.set,
@@ -10063,6 +10374,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             className: 'dsh-cli-root',
             ref: rootRef,
             'data-panel-id': String(panelIdRef.current),
+            'data-native-embed': mode === 'native' ? (embedActive ? 'host' : 'fallback') : undefined,
+            'data-embed-reason': mode === 'native' && !embedActive ? embedReason : undefined,
             onMouseDownCapture: () => activatePanel(panelIdRef.current),
             onFocusCapture: () => activatePanel(panelIdRef.current),
             onDragOver: event => { event.preventDefault() },
@@ -10107,13 +10420,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           h('div', { key: 'top', className: 'dsh-cli-top' }, [
             bar,
             tabs,
-            viewMode ? h('div', { key: 'viewmode', className: 'dsh-cli-view-mode' }, h(ModeSwitcher, {
-              className: 'dsh-cli-view-mode-switcher',
-              title: t('panel.modeHint'),
-              t,
-              mode,
-              onSelect: next => setMode(next),
-            })) : null,
           ]),
           h('div', { key: 'content', className: 'dsh-cli-content' }, [
             h('div', { key: 'flowwrap', className: 'dsh-cli-flow-wrap' }, [
@@ -10121,6 +10427,18 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 key: 'flow',
                 t,
                 mode,
+                embed: embedActive && mode === 'native'
+                  ? h(EmbeddedConversation, {
+                    key: 'embed',
+                    autoFocus: false,
+                    kit: embedKit,
+                    t,
+                    sessionId,
+                    reference: embedReference,
+                    expectRows: renderRows.length > 0,
+                    onFail: reason => setEmbedBroken(reason),
+                  })
+                  : null,
                 displayRows: renderRows,
                 nativeRows,
                 cardGroups,
@@ -10193,6 +10511,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               face: faceRef.current,
               modelLabel: modelTitle || modelLabel,
               permissionValue: permissionNow,
+              mode,
+              onSelectMode: selectMode,
               onOpenModel: () => { setCursor(modelCursor()); setOverlay('model') },
               onOpenPermission: () => { setOverlay(overlay === 'permission' ? null : 'permission') },
               onPickFiles: files => handleDroppedFiles(files),
@@ -10212,6 +10532,85 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         )
       }
 
+      /** Caller-selected Conversation local slot: fixed Chat view, never the host view roster. */
+      function FixedChatView(props) {
+        return props.renderSlot('conversation.session', { view: 'chat' })
+      }
+
+      /**
+       * Keep the CLI alive when the host Conversation throws: the boundary
+       * reports the failure, the panel switches native back to renderNative,
+       * so a host-side regression can never blank the pane.
+       */
+      class EmbedBoundary extends React.Component {
+        constructor(props) {
+          super(props)
+          this.state = { failed: false }
+        }
+
+        static getDerivedStateFromError() { return { failed: true } }
+
+        componentDidCatch(error) {
+          if (typeof this.props.onFail === 'function') this.props.onFail('slot-error')
+        }
+
+        render() {
+          if (this.state.failed) return h('div', { className: 'dsh-cli-embed-note' }, this.props.t('panel.embedFailed'))
+          return this.props.children
+        }
+      }
+
+      /**
+       * The host's own Conversation body, embedded under the CLI panel.
+       *
+       * `conversation.content` is a factory slot: the CLI pins the local view
+       * to the plain Chat view, passes the embedded variant and wraps the
+       * occurrence in the host `SessionProvider` for the retained reference.
+       * Every failure path reports a reason through `onFail`, and the caller
+       * falls back to `renderNative`.
+       */
+      function EmbeddedConversation(props) {
+        const { kit, sessionId, reference, t, onFail, expectRows } = props
+        const hostRef = React.useRef(null)
+        React.useEffect(() => {
+          if (typeof onFail !== 'function') return undefined
+          // The host may take a moment to mount the occurrence; after that a
+          // content root with no flow items while our own model has rows means
+          // the host variant no longer renders this seat: fall back.
+          const timer = setTimeout(() => {
+            const node = hostRef.current
+            const content = node && node.querySelector ? node.querySelector('[data-conversation-content]') : null
+            if (!content) { onFail('no-content'); return }
+            if (expectRows === true
+              && content.querySelectorAll('[data-chat-flow-kind]').length === 0
+              && content.getAttribute('data-content-phase') !== 'hero') onFail('no-flow')
+          }, 4000)
+          return () => clearTimeout(timer)
+        }, [reference, sessionId, expectRows, onFail])
+        if (!kit || typeof kit.renderFactorySlot !== 'function' || typeof kit.SessionProvider !== 'function') {
+          return h('div', { className: 'dsh-cli-embed-note' }, t('panel.embedFailed'))
+        }
+        let body
+        try {
+          body = kit.renderFactorySlot('conversation.content', {
+            variant: 'embedded',
+            phase: reference === null ? 'hero' : 'active',
+            hero: reference === null,
+          }, { slots: { views: FixedChatView } })
+        } catch (error) {
+          if (typeof onFail === 'function') setTimeout(() => onFail('slot-threw'), 0)
+          return h('div', { className: 'dsh-cli-embed-note' }, t('panel.embedFailed'))
+        }
+        if (body === null || body === undefined) {
+          if (typeof onFail === 'function') setTimeout(() => onFail('empty-slot'), 0)
+          return h('div', { className: 'dsh-cli-embed-note' }, t('panel.embedFailed'))
+        }
+        const inner = h('div', { className: 'dsh-cli-embed' }, body)
+        return h('div', { ref: hostRef, className: 'dsh-cli-embed-host' },
+          h(EmbedBoundary, { t, onFail },
+            reference === null ? inner : h(kit.SessionProvider, { session: reference }, inner)))
+      }
+
       return CliPanel
     }
 
@@ -10228,6 +10627,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.addSession': 'add a session to this pane',
         'panel.pickSession': '＋ choose a session',
         'panel.modeHint': 'switch this session between native, cards and log',
+        'panel.embedFailed': 'host conversation view unavailable — showing the built-in native renderer',
         'mode.log': 'log',
         'mode.cards': 'cards',
         'mode.native': 'native',
@@ -10337,6 +10737,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'overlay.modelPick': 'no model in the catalogue',
         'shortcut.history': 'CLI: search prompt history',
         'shortcut.model': 'CLI: show the current model',
+        'shortcut.mode': 'CLI: cycle native, cards and log',
         'mode.toCards': 'cards',
         'mode.toLog': 'log',
         'overlay.commands': 'commands · /',
@@ -10558,6 +10959,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.addSession': '把会话加入这一格',
         'panel.pickSession': '＋ 选择一个会话',
         'panel.modeHint': '切换该会话的原生/卡片/日志显示',
+        'panel.embedFailed': '宿主会话视图不可用 — 已回落到内置 native 渲染',
         'mode.log': '日志',
         'mode.cards': '卡片',
         'mode.native': '原生',
@@ -10666,6 +11068,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'overlay.modelPick': '目录里没有可用模型',
         'shortcut.history': 'CLI：搜索历史输入',
         'shortcut.model': 'CLI：查看当前模型',
+        'shortcut.mode': 'CLI：循环切换 native / cards / log',
         'mode.toCards': '卡片',
         'mode.toLog': '日志',
         'overlay.commands': '命令 · /',
@@ -10919,6 +11322,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     function apply(ctx) {
       // One line per apply, so a reader can tell which renderer is live.
       console.info(`[dsh-cli-panel] host markdown: ${HOST_UI === null ? 'fallback' : 'on'}`)
+      console.info(`[dsh-cli-panel] native embed: ${embedRequested() ? 'host view' : 'renderNative (switch off)'}`)
       migrateStorage()
       installKeyDiagnostics()
       const locale = serviceOf(ctx, 'locale')
@@ -11189,14 +11593,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               key: 'add', type: 'button', className: 'dsh-cli-pane-add', title: t('panel.addSession'),
               onClick: () => setMenuFor(menuFor === pane.key ? null : pane.key),
             }, '＋'),
-            h(ModeSwitcher, {
-              key: 'mode',
-              className: 'dsh-cli-pane-mode',
-              title: t('panel.modeHint'),
-              t,
-              mode: normalizeMode(paneMode),
-              onSelect: next => setModes(map => ({ ...map, [pane.active]: next })),
-            }),
           ]),
           menuFor === pane.key
             ? h(CliBoundary, { key: 'picker', t }, h(CliPanel, {
@@ -11218,6 +11614,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               hideTabs: true,
               paneKey: pane.key,
               mode: paneMode === undefined ? undefined : normalizeMode(paneMode),
+              onModeSelect: next => setModes(map => ({ ...map, [pane.active]: normalizeMode(next) })),
               onSplit: (id, side) => splitPane(id, side, pane.key),
               onSession: id => update(pane.key, p => (p.tabs.length === 0 ? { tabs: [id], active: id } : {})),
               onSwitch: id => update(pane.key, p => ({
@@ -11231,7 +11628,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }, nodes)
       }
 
-      const GuardedPanel = props => h(CliBoundary, { t }, h(CliMulti, props))
+      const GuardedPanel = props => h(EMBED_KIT.Provider, { value: props }, h(CliBoundary, { t }, h(CliMulti, props)))
 
       function OpenCliButton() {
         // The header button renders outside any panel, so the panel stylesheet is
@@ -11472,7 +11869,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         { name: 'conversation.view', id: 'cli', order: 20, label: 'CLI' },
         CliView,
       ))
-      ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'cli' }, GuardedPanel))
+      // The Session-scoped child is declared for its kit effect: only an entry
+      // with a non-root child receives the SessionProvider seat, and native
+      // mode embeds the host Conversation through it.
+      ctx.slots.inject('main', () => ctx.slots.register({
+        name: 'main',
+        key: 'cli',
+        children: { 'cli.embed.scope': { kind: 'single', scope: 'session' } },
+      }, GuardedPanel))
       ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
         { name: 'conversation.session.header.actions', id: 'cli-open', order: 0 },
         OpenCliButton,

@@ -86,9 +86,9 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'imageSlotBefore', 'imageSlotAfter', 'imageSlotsRemoved', 'legacyImageText',
   'imagePreviewSrc', 'imageNameOf', 'imageDataOf', 'imagePartOf',
   'imageRecordOf', 'imageRecordsForStorage', 'draftRecordOf', 'parseDraftRecord',
-  'normalizePromptEntry',
+  'normalizePromptEntry', 'embedFallbackReason', 'createEmbedReferenceRegistry',
 ].sort())
-check('countLines stays a normal function beside the 62 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 62)
+check('countLines stays a normal function beside the 64 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 64)
 
 // The optional Host markdown facade: a module with MarkdownText wins, and
 // every failure mode (no loader, throw, renamed export) returns null.

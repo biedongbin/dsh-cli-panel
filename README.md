@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.20" src="https://img.shields.io/badge/release-v1.0.20-blue?style=flat-square">
+  <img alt="release v1.0.21" src="https://img.shields.io/badge/release-v1.0.21-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="1,191 test assertions" src="https://img.shields.io/badge/tests-1191%20assertions-brightgreen?style=flat-square">
+  <img alt="1,209 test assertions" src="https://img.shields.io/badge/tests-1209%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@ It is a real, iterated plugin: 1.0.0 is the first public release and corresponds
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel demo: prompt, markdown table and code copy, Ctrl+R history search, / palette, ? key sheet, cards/log/native modes" width="900">
 </p>
 
-A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.20`.
+A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.21`.
 
 | Cards mode | Log mode |
 | --- | --- |
@@ -54,11 +54,11 @@ A prompt answered with a markdown table and a framed code block, `Ctrl+R` revers
 
 The same session can be read three ways; the chips in the pane header switch modes per session, and the choice is persisted.
 
-- **`native`** (default) — a chat surface rather than a terminal: right-aligned user bubbles, markdown headings and `<table>`s, framed code blocks with a copy button, inline images and `html` previews, reasoning folded into a `<details>` row, and tool calls as compact cards with a collapsible output (no `⏺`/`⎿` prefixes).
+- **`native`** (default) — the harness's own Conversation, embedded in the panel through the `conversation.content` factory slot (variant `embedded`): the same bubbles, markdown, code blocks, tool cards and timestamps as the chat surface, rendered by the host rather than by this plugin. When that seat is unavailable, throws, or the host variant changes, the panel falls back to its own native renderer (still shipped); `?cliEmbed=0` or `localStorage['dsh-cli.embed'] = '0'` forces the fallback.
 - **`cards`** — each message or tool call is a card; ANSI colour, diff numbers and anchors survive.
 - **`log`** — the classic terminal log: `❯` prompt prefix, ANSI colour, tool bursts folded into one row.
 
-All three modes are projections of one row model (`buildRows`), so switching never drops content: the same prompt, heading, table cell, path and code token appear in every mode, and the user prompt appears exactly once.
+Cards and log are projections of one row model (`buildRows`); native is the host Conversation and is owned by the harness. Switching never drops the session, and the user prompt appears exactly once. The switcher sits in the composer bar, right of the input and left of the model chip (`原生 / 卡片 / 日志`); under 700px it folds into a `▾` menu, and `Ctrl+Shift+M` cycles the three modes from the input box or the page.
 
 ### Panes and splits, up to 3×3
 
@@ -127,7 +127,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **Reloading the page is not enough.** The client plugin is read once at app start, so a changed `client.js` only appears after a full quit-and-relaunch. If a code change seems to have no effect, this is why.
 
-**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.20` in this release.
+**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.21` in this release.
 
 ## Usage
 
@@ -240,27 +240,27 @@ search.js   host-side cross-session search (8 MB cap per file)
 ```
 
 - **`CORE`** — a top-level IIFE with no React, DOM or host access: text/clip helpers, the neutral `buildRows` cells and the three view-model builders, `ansiSegments`, markdown rendering. Node can `import('./client.js')` and read `globalThis.__DSH_CLI_CORE__`, so the tests exercise the same functions the panel runs.
-- **Four registries** — `MODES` (3), `COMMAND_SPECS` (24), `OVERLAY_SPECS` (10), `KEY_SPECS` (19). They hold no panel state; every runner receives an explicit context built per render.
+- **Four registries** — `MODES` (3), `COMMAND_SPECS` (24), `OVERLAY_SPECS` (11), `KEY_SPECS` (20). They hold no panel state; every runner receives an explicit context built per render.
 - **`useAlive`** — one lifecycle gate; async paths (`openResource`, model catalog, session create/fork, `/commands`, `/catalog`) check it before `setState`, so an unmounted pane cannot write.
-- **`rowsOfEntry` / `buildRows`** — the shared data layer: neutral cells plus a stable `rowId`. Each mode then builds its own rows (`buildNativeRows` / `buildCardRows` / `buildLogRows`) and renders them; expansion state is one Set per mode.
+- **`rowsOfEntry` / `buildRows`** — the shared data layer: neutral cells plus a stable `rowId`. Cards and log build their own rows (`buildCardRows` / `buildLogRows`) and render them; expansion state is one Set per mode. Native embeds the host Conversation (`renderFactorySlot('conversation.content', { variant: 'embedded' })` under a pane-owned `SessionProvider`) and keeps `renderNative` as the fallback.
 - **Single file, no dependencies, no build step** — the manifest contract; React is injected by the host. The module has dual exits so the same file serves the browser and Node tests.
 
 ## Project stats
 
 | Metric | Value | Source |
 | --- | --- | --- |
-| Release | 1.0.20 | this release |
-| Test assertions | **1,191** — core 340, registry 463, render 388 | `npm run check`; render count per `test/render.mjs` |
+| Release | 1.0.21 | this release |
+| Test assertions | **1,209** — core 340, registry 478, render 391 | `npm run check`; render count per `test/render.mjs` |
 | Claude Code parity, slash commands | **65.7 %** (23 of 35 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Claude Code parity, shortcuts | **84.6 %** (11 of 13 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Transcript modes | 3 — native, cards, log | `MODES` |
 | Panes per window | up to 9 (3×3) | `client.js` split limit |
 | Host routes | 5 | `index.js` |
 | Built-in slash commands | 24 | `COMMAND_SPECS` |
-| Overlays | 10 | `OVERLAY_SPECS` |
-| Keyboard bindings | 19 | `KEY_SPECS` |
-| `client.js` | 11,492 lines | `wc -l` |
-| Translation keys | 210 | `test/smoke.mjs` |
+| Overlays | 11 | `OVERLAY_SPECS` |
+| Keyboard bindings | 20 | `KEY_SPECS` |
+| `client.js` | 11,896 lines | `wc -l` |
+| Translation keys | 243 | `test/smoke.mjs` |
 
 Counts live in the table above, are updated by hand with each release, and are verified in CI; run `npm run check` for what this checkout actually produces.
 
@@ -272,7 +272,7 @@ Reproduce the numbers:
 npm run check
 ```
 
-It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 1,191 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
+It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 1,209 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
 
 ## Community
 
