@@ -3261,6 +3261,95 @@ check('O3', 'switching back to host restores the native list', async ctx => {
   }
 })
 
+/* --------------------------------------------------- P1: the status sheet -- */
+
+/** Everything the P1 check reads: the scrollport, its content, the tail row. */
+const readStatusDialog = page => page.evaluate(() => {
+  const body = document.querySelector('.dsh-cli-overlay.dsh-cli-dialog .dsh-cli-status')
+  if (!body) return { missing: '.dsh-cli-overlay.dsh-cli-dialog .dsh-cli-status' }
+  const shell = body.closest('.dsh-cli-dialog')
+  const rect = shell.getBoundingClientRect()
+  const sections = Array.from(shell.querySelectorAll('.dsh-cli-status-section'))
+  const last = sections.length === 0 ? null : sections[sections.length - 1].getBoundingClientRect()
+  return {
+    overflowY: getComputedStyle(shell).overflowY,
+    overflowX: getComputedStyle(shell).overflowX,
+    scrollHeight: shell.scrollHeight,
+    clientHeight: shell.clientHeight,
+    scrollTop: Math.round(shell.scrollTop),
+    dialog: { top: +rect.top.toFixed(1), bottom: +rect.bottom.toFixed(1), height: +rect.height.toFixed(1) },
+    last: last === null ? null : { top: +last.top.toFixed(1), bottom: +last.bottom.toFixed(1) },
+    viewport: window.innerHeight,
+    sections: sections.length,
+  }
+})
+
+/** Open `/status` through the panel's own command path. */
+async function openStatusOverlay(page) {
+  const input = page.locator('.dsh-cli-input textarea').first()
+  if (await input.count() === 0) throw new Missing('.dsh-cli-input textarea')
+  await input.focus({ timeout: 5000 }).catch(() => {})
+  await input.fill('/status')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(700)
+  return page.locator('.dsh-cli-overlay.dsh-cli-dialog .dsh-cli-status').count()
+}
+
+/**
+ * P1 · the /status sheet scrolls inside the layer in a short window.
+ *
+ * The defect: the dialog painted with `overflow: hidden`, so on a 600px-high
+ * window the bottom section (shortcut registration) was cut off with no
+ * scrollbar. The dialog is `inset: 0`, so it is already capped by the layer;
+ * it must be the scrollport now, its content must not be clamped by a vh cap,
+ * and End must bring the last section fully above the dialog's bottom edge.
+ */
+check('P1', 'status overlay scrolls in a 600px window', async ctx => {
+  const page = ctx.page
+  const original = page.viewportSize() || { width: 1440, height: 900 }
+  try {
+    await page.setViewportSize({ width: 1440, height: 600 })
+    await page.waitForTimeout(600)
+    if (await openStatusOverlay(page) === 0) throw new Missing('.dsh-cli-overlay.dsh-cli-dialog .dsh-cli-status (/status did not open)')
+    const top = await pollValue(page, () => readStatusDialog(page), value => value.missing === undefined || value.sections > 0, 6000)
+    if (top.missing) throw new Missing(top.missing)
+    await page.screenshot({ path: '/tmp/status-600-top.png' }).catch(() => {})
+    const scrolls = top.overflowY === 'auto' || top.overflowY === 'scroll'
+    const overflows = top.scrollHeight > top.clientHeight + 1
+    // End is the reading key the dialog binds: it must reach the true bottom.
+    await page.keyboard.press('End')
+    await page.waitForTimeout(300)
+    const bottom = await readStatusDialog(page)
+    await page.screenshot({ path: '/tmp/status-600-bottom.png' }).catch(() => {})
+    const tail = bottom.last
+    const tailVisible = tail !== null && tail.bottom <= bottom.dialog.bottom + 1
+    const moved = bottom.scrollTop > top.scrollTop
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(300)
+    const closed = await page.locator('.dsh-cli-overlay.dsh-cli-dialog .dsh-cli-status').count() === 0
+    // The tall window keeps the same rule: the dialog scrolls only when the
+    // sheet is taller than it (this fixture is), never a second scrollport.
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.waitForTimeout(500)
+    if (await openStatusOverlay(page) === 0) throw new Missing('.dsh-cli-status at 900px')
+    const tall = await readStatusDialog(page)
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(250)
+    const tallOk = (tall.overflowY === 'auto' || tall.overflowY === 'scroll') && tall.overflowX === 'hidden'
+    return {
+      ok: scrolls && overflows && moved && tailVisible && closed && tallOk,
+      measured: `600: overflow-y=${top.overflowY} scrollH=${top.scrollHeight} clientH=${top.clientHeight}`
+        + ` scrollTop ${top.scrollTop}->${bottom.scrollTop} last.bottom=${tail === null ? 'n/a' : tail.bottom}`
+        + ` dialog.bottom=${bottom.dialog.bottom} tailVisible=${tailVisible} esc=${closed ? 'closed' : 'OPEN'}`
+        + ` sections=${top.sections}`
+        + ` | 900: ${tall.overflowY} scrollH=${tall.scrollHeight} clientH=${tall.clientHeight}`,
+    }
+  } finally {
+    await page.setViewportSize(original).catch(() => {})
+    await page.waitForTimeout(300)
+  }
+})
+
 /* ---------------------------------------------------------------- main ---- */
 
 function summarize(fixture, fixtureState) {
@@ -3401,7 +3490,7 @@ async function main() {
       // app and reads the sidebar. Neither may open a transcript fixture first
       // (a fixture from another profile would fail the /resume picker and delay
       // every check).
-      if (item.cat === 'N' || item.cat === 'O') return null
+      if (item.cat === 'N' || item.cat === 'O' || item.cat === 'P') return null
       // A blind fence never highlights; I3 needs a session whose tail window
       // carries an assistant text fence with a language.
       if (item.id === 'I3') return shikiFixture || primary

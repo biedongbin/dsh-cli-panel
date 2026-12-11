@@ -297,8 +297,12 @@ check('queue persists per session', SRC.includes('dsh-cli.queue.${sessionId}'))
 check('queue has an expanded list with delete', SRC.includes('dsh-cli-queue-list') && SRC.includes('input.expand') && SRC.includes('input.queueDeleteTitle'))
 check('mode switcher is segmented', SRC.includes('MODE_ORDER.map(id => h(\'button\'') && SRC.includes("'aria-pressed': id === current"))
 check('the view bar is hidden', SRC.includes('hidden: props.hideTabs || fixedSessionId !== null') && SRC.includes('if (hidden || fixedSessionId !== null) return null'))
-check('the mode switcher lives in the composer bar', SRC.includes("className: 'dsh-cli-composer-mode'")
+// 1.0.27: the mode labels moved out of the control row and now end the status
+// line (version, then the labels); the control row keeps only + / permission /
+// model.
+check('the mode switcher ends the status line', SRC.includes("className: 'dsh-cli-stats-mode'")
   && SRC.includes('dsh-cli-mode-switch') && SRC.includes("className: 'dsh-cli-mode-menu'")
+  && !SRC.includes("className: 'dsh-cli-composer-mode'")
   && !SRC.includes("className: 'dsh-cli-view-mode'") && !SRC.includes("className: 'dsh-cli-pane-mode'"))
 check('the top mode row is gone', !SRC.includes('dsh-cli-view-mode') && !SRC.includes('dsh-cli-pane-mode'))
 check('hidden editable targets do not block shortcuts', SRC.includes('isVisibleEditable') && SRC.includes(".dsh-cli-hide-composer") && SRC.includes('offsetParent === null'))

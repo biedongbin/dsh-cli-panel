@@ -1853,8 +1853,26 @@ expect('the / palette scrolls the active row when the highlight moves',
   SRC.includes('function revealActiveRow(row)')
   && SRC.includes("row.scrollIntoView({ block: 'nearest', inline: 'nearest' })")
   && SRC.includes('ref: active ? revealActiveRow : undefined')
-  && SRC.includes("className: 'dsh-cli-matches', ref: view.commandsListRef")
+  && SRC.includes("className: 'dsh-cli-matches dsh-cli-palette', ref: view.commandsListRef")
   && SRC.includes('if (list) list.scrollTop = 0'))
+// 1.0.27: the palette showed seven rows (168px) inside a menu capped at 42vh.
+// It is the one list that gets the tall cap, and the menu box drops its own cap
+// so the taller list is never cut; a max-height keeps a short query compact.
+expect('the / palette holds ten-plus rows and the menu stops capping it',
+  SRC.includes('.dsh-cli-matches.dsh-cli-palette { max-height: min(60vh, 560px); }')
+  && SRC.includes('.dsh-cli-menu.dsh-cli-menu-palette { max-height: none; }')
+  && SRC.includes("className: 'dsh-cli-matches dsh-cli-palette'"))
+// 1.0.27: a short window clipped the /status tail with no scrollbar at all. The
+// dialog (inset 0) is the scrollport now, with the page keys writing it.
+expect('a dialog scrolls inside the layer instead of clipping its tail',
+  /\.dsh-cli-dialog \{[^}]*overflow-y: auto;[^}]*overscroll-behavior: contain;/.test(SRC)
+  && /\.dsh-cli-dialog \{[^}]*padding-bottom: 16px;/.test(SRC)
+  && SRC.includes('ref: isMenuOverlay ? undefined : overlayRef')
+  && /\.dsh-cli-status \{[^}]*flex: none;/.test(SRC)
+  && /PageDown: \(event, view\) => \{ event\.preventDefault\(\); view\.overlayScroll\('pageDown'\) \}/.test(SRC)
+  && /PageUp: \(event, view\) => \{ event\.preventDefault\(\); view\.overlayScroll\('pageUp'\) \}/.test(SRC)
+  && /Home: \(event, view\) => \{ event\.preventDefault\(\); view\.overlayScroll\('top'\) \}/.test(SRC)
+  && /End: \(event, view\) => \{ event\.preventDefault\(\); view\.overlayScroll\('bottom'\) \}/.test(SRC))
 expect('the header uses the measured 12px secondary title',
   /\.dsh-cli-menu-group \{[^}]*padding: 6px 12px;/.test(SRC)
   && /\.dsh-cli-menu-group \{[^}]*font-size: 12px;/.test(SRC)
@@ -1915,7 +1933,15 @@ expect('table rows use a .5px rule, not a 1px frame', SRC.includes('border-botto
 expect('the code banner uses the measured 9/14 padding', SRC.includes('.dsh-cli-native-code-bar { display: flex; align-items: center; gap: 12px; padding: 9px 14px;'))
 expect('an expanded tool call is a code block, not a bordered card', SRC.includes('margin: 4px 0 11px; padding: 6px 22px 20px; border: 0; border-radius: 16px;'))
 expect('the status pills use the native 14px glyphs', SRC.includes('.dsh-cli-pill svg { flex: none; width: 14px; height: 14px; }') && SRC.includes("paths: [ICON_GAUGE.d], size: 14") && SRC.includes("paths: [ICON_DB.d], size: 14") && SRC.includes("paths: [ICON_CONTEXT.d], size: 14"))
-expect('the composer card uses the measured 28px radius', SRC.includes('border-radius: 28px; padding: 8px 0 0;'))
+// 1.0.27: A+D — the composer is the light sheet, the typed line is the white
+// card. The old 28px floating card radius moved onto the input card (12px).
+expect('the composer is a light sheet with the white input card on top',
+  /class="dsh-cli-composer"/.test(SRC) === false
+  && SRC.includes('border-radius: 14px; padding: 8px 6px 2px;')
+  && SRC.includes('background: linear-gradient(180deg,')
+  && SRC.includes('.dsh-cli-input { display: flex; align-items: flex-start; gap: 8px; flex: none;')
+  && SRC.includes('border-radius: 12px;')
+  && SRC.includes('box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);'))
 expect('the composer is painted, not a grid row', SRC.includes('.dsh-cli-composer { position: absolute;'))
 expect('the overlay layer is absolute and click-through', SRC.includes('.dsh-cli-layer { position: absolute; inset: 0; z-index: 20; pointer-events: none; }'))
 expect('the input cap has one source', SRC.includes('--dcli-input-max: 168px') && !SRC.includes('Math.min(node.scrollHeight, 260)'))
@@ -2521,8 +2547,11 @@ expect('M6: a restored duplicate session is deduped to one pane', paneNodesOf(re
 
 // M7: the panel surfaces paint an opaque background (theme token, not white).
 expect('M7: the pane surfaces use the theme background token',
-  SRC.includes('.dsh-cli-root, .dsh-cli-content, .dsh-cli-composer, .dsh-cli-pane {')
+  SRC.includes('.dsh-cli-root, .dsh-cli-content, .dsh-cli-pane {')
   && SRC.includes('background: var(--dsw-alias-bg-base, #ffffff); }'))
+expect('M7: the composer keeps its opaque gradient, not a flattened white',
+  SRC.includes('background: linear-gradient(180deg,')
+  && SRC.includes('border-radius: 14px; padding: 8px 6px 2px;'))
 expect('M7: the content region is no longer left transparent', !/\.dsh-cli-content \{ grid-row: 2[^}]*background:\s*none/.test(SRC))
 
 

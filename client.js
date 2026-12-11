@@ -3598,6 +3598,7 @@ var OVERLAY_SPECS = {
             h('span', { key: 'x', className: 'dsh-cli-hist-text' }, `${String(hit.sessionId).slice(-6)} · ${hit.text}`),
             imageBadge(Number.isFinite(hit.imageCount) ? hit.imageCount : 0, 'i'),
           ]))),
+          localMatches.length === 0 ? null : h('div', { key: 'mh', className: 'dsh-cli-empty' }, `${t('overlay.thisSession')} ${localMatches.length}`),
           h('div', { key: 'm', className: 'dsh-cli-matches' },
             localMatches.map((entry, index) => {
               const row = unified[scoped.length + index]
@@ -3688,7 +3689,7 @@ var OVERLAY_SPECS = {
           onClick,
         }, label)
       }
-      return h('div', { className: 'dsh-cli-matches', ref: view.commandsListRef }, [
+      return h('div', { className: 'dsh-cli-matches dsh-cli-palette', ref: view.commandsListRef }, [
         ...visibleCommands.map((command, itemIndex) => row(
           `c${itemIndex}`,
           undefined,
@@ -3798,6 +3799,14 @@ var OVERLAY_SPECS = {
     },
     keys: {
       Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+      // The status sheet is taller than a short window, so the reading keys page
+      // the dialog itself (the only scroller it has). Esc still closes, and a key
+      // held down in the composer never reaches the caret: preventDefault runs
+      // before the default move.
+      PageDown: (event, view) => { event.preventDefault(); view.overlayScroll('pageDown') },
+      PageUp: (event, view) => { event.preventDefault(); view.overlayScroll('pageUp') },
+      Home: (event, view) => { event.preventDefault(); view.overlayScroll('top') },
+      End: (event, view) => { event.preventDefault(); view.overlayScroll('bottom') },
     },
   },
 
@@ -5229,7 +5238,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.26'
+    const VERSION = '1.0.27'
 
     // ---------------------------------------------------------------------- css
 
@@ -5298,34 +5307,62 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 /* Composer surface: a floating card like the native one (measured radius 28 /
    ring shadow; 20 here because the panel is narrower than a chat column). It
    is painted over the content, so its height never moves the transcript. */
+/* The composer is a quiet light bottom sheet, not a second white card: the
+   typed line itself is the white card (see .dsh-cli-input), so the controls and
+   the status strip sit on a faint gradient under one hairline. Both mixes are
+   derived from the theme's own surface and ink tokens, never a hard white, so a
+   dark theme gets its own two values from the same rule. */
 .dsh-cli-composer { position: absolute; left: 10px; right: 10px; bottom: 8px; z-index: 10;
   display: flex; flex-direction: column; min-width: 0;
-  background: var(--dcli-surface); border-radius: 28px; padding: 8px 0 0;
-  box-shadow: 0 0 0 0.5px var(--dcli-rule), 0 4px 16px rgba(0, 0, 0, 0.03); }
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 97%, var(--dsw-alias-label-primary, #0f1115)),
+    color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 93%, var(--dsw-alias-label-primary, #0f1115)));
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 14px; padding: 8px 6px 2px;
+  box-shadow: 0 0 0 0.5px var(--dcli-rule), 0 6px 18px rgba(0, 0, 0, 0.05); }
 /* Row 1: attachment, permission chip, model chip (native metrics: 12/20,
    tertiary label, 24px controls, 16px icons). */
-.dsh-cli-cbar { display: flex; align-items: center; gap: 4px; height: 36px; box-sizing: border-box;
-  padding: 0 10px 2px; min-width: 0; }
-.dsh-cli-cadd { flex: none; width: 28px; height: 28px; padding: 0; border-radius: 50%;
-  border: 0; background: var(--dsw-alias-bg-module-platform, #f5f6f7);
+/* One 24px row of 11.5px secondary chips. The composer must read quieter than
+   the 13.5px primary text right above it, so every control here is smaller and
+   one colour step down; every hit target keeps a 24px side. */
+.dsh-cli-cbar { display: flex; align-items: center; gap: 8px; height: 28px; box-sizing: border-box;
+  padding: 0 4px; min-width: 0; }
+/* The host composer's own + button, measured: 28x28 circle, 999px radius, the
+   selector fill, 14px primary glyph. It opens the same command menu that the
+   slash key does. */
+.dsh-cli-cadd { flex: none; width: 28px; height: 28px; padding: 0; border: 0;
+  border-radius: 999px; background: var(--dsw-specific-selector, #f5f6f7);
   color: var(--dsw-alias-label-primary); display: inline-flex; align-items: center;
   justify-content: center; cursor: pointer; }
-.dsh-cli-cadd:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l2); }
-.dsh-cli-cchip { display: inline-flex; align-items: center; gap: 4px; height: 28px; max-width: 62%;
-  padding: 0 4px 0 8px; border: 0; border-radius: 8px; background: none; color: var(--dsw-alias-label-secondary);
-  font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; white-space: nowrap; }
+.dsh-cli-cadd svg { width: 14px; height: 14px; }
+.dsh-cli-cadd:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06)); }
+/* Host chip metrics, measured on the native composer: 28px tall, 13px/20 type,
+   0 4px 0 8px padding, 8px radius, transparent and borderless. The contrast is
+   lowered by COLOUR (secondary ink), never by shrinking the type below the
+   host's; only our own mode labels are quieter than this. */
+.dsh-cli-cchip { display: inline-flex; align-items: center; gap: 4px; height: 28px;
+  max-width: 62%; padding: 0 4px 0 8px; border: 0; border-radius: 8px; background: none;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 13px; line-height: 20px; font-weight: 400;
+  cursor: pointer; white-space: nowrap; }
+.dsh-cli-cperm { max-width: 220px; }
+.dsh-cli-cmodel { max-width: 360px; }
 .dsh-cli-cperm .dsh-cli-cchip-label { font-weight: 500; }
 .dsh-cli-cchip:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.04));
   color: var(--dsw-alias-label-primary); }
 .dsh-cli-cchip:hover .dsh-cli-cchip-label { color: inherit; }
 .dsh-cli-cchip svg { flex: none; width: 14px; height: 14px; }
 .dsh-cli-cchip-label { overflow: hidden; text-overflow: ellipsis; }
-.dsh-cli-cmodel .dsh-cli-cchip-label { color: var(--dsw-alias-label-primary); }
+/* The model name is a setting, not the headline: secondary like the permission
+   chip, never the primary ink the typed message uses. */
+.dsh-cli-cmodel .dsh-cli-cchip-label { color: var(--dsw-alias-label-secondary); }
 .dsh-cli-cspacer { flex: 1 1 auto; min-width: 4px; }
 /* Row 2: the status strip. Fixed height: it never grows with its content. */
-.dsh-cli-stats { display: flex; align-items: center; gap: 12px; height: 26px; box-sizing: border-box;
-  padding: 0 10px 4px; font-size: 12px; line-height: 20px;
+.dsh-cli-stats { display: flex; align-items: center; gap: 8px; height: 22px; box-sizing: border-box;
+  padding: 0 4px; font-size: 11px; line-height: 18px;
   color: var(--dsw-alias-label-tertiary, #81858c); white-space: nowrap; overflow: hidden; }
+/* One dot between the groups, so the strip reads as a single quiet sentence. */
+.dsh-cli-stats .dsh-cli-pill:not(:first-child)::before { content: '·'; opacity: .55; margin-right: 2px; }
 .dsh-cli-pill { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px;
   border-radius: 8px; font: inherit; color: inherit; font-variant-numeric: tabular-nums;
   min-width: 0; overflow: hidden; }
@@ -5384,8 +5421,10 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
    fallback is the same white the host resolves it to when the token is not
    defined (an isolated profile). Themed, never a hard-coded white: a dark
    theme gets its own value from the same variable. */
-.dsh-cli-root, .dsh-cli-content, .dsh-cli-composer, .dsh-cli-pane {
+.dsh-cli-root, .dsh-cli-content, .dsh-cli-pane {
   background: var(--dsw-alias-bg-base, #ffffff); }
+/* The composer is opaque too, but its own gradient above (mixed from the same
+   opaque token) is the paint: it must not be flattened back to plain white. */
 .dsh-cli-panes { display: flex; flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; min-height: 0; gap: 4px; padding: var(--dcli-pad-x); position: relative; overflow: auto; background: var(--dcli-surface-2); }
 /* Zero layout width: the 2px line and the 6px drag zone are painted by
    pseudo-elements, so the panes keep their 4px gap instead of paying 8px for
@@ -5579,15 +5618,26 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-cta:hover { border-color: var(--dsw-alias-brand-primary); }
 .dsh-cli-empty { color: var(--dsw-alias-state-idle-primary); }
 .dsh-cli-crash { padding: 14px; color: var(--dsw-alias-state-error-primary); white-space: pre-wrap; }
+/* A: the typed line is the one white card (12px radius, hairline, 1px shadow).
+   It stays the loudest surface in the composer: 13.5px primary ink against the
+   11.5px secondary controls below it. */
 .dsh-cli-input { display: flex; align-items: flex-start; gap: 8px; flex: none;
-  padding: 2px 14px 4px;
+  margin: 0 2px 6px; padding: 7px 10px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12)); border-radius: 12px;
+  background: var(--dsw-alias-bg-base, #ffffff);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   color: var(--dsw-alias-state-success-primary); }
 .dsh-cli-input textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent;
-  color: var(--dsw-alias-label-primary); font: inherit; padding: 0;
+  color: var(--dsw-alias-label-primary); font: inherit; font-size: 13.5px; padding: 0;
   max-height: var(--dcli-input-max, 168px);
   overflow-y: auto; line-height: var(--dcli-lh); }
 .dsh-cli-input textarea::placeholder { color: var(--dsw-alias-state-idle-primary); }
-.dsh-cli-hud-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .55; }
+.dsh-cli-hud-version { flex: none; font-size: 10px; color: var(--dsw-alias-label-tertiary, #81858c); opacity: .8; }
+/* Moved out of the control row: the mode labels end the status line, one
+   colour step below the chips, and never grow the 18px line they sit on. */
+.dsh-cli-stats .dsh-cli-mode-switch, .dsh-cli-stats .dsh-cli-mode-pick { height: 18px; margin-left: 4px; }
+.dsh-cli-stats .dsh-cli-mode-switch button.dsh-cli-mode { height: 18px; line-height: 18px; padding: 0 4px; }
+.dsh-cli-stats .dsh-cli-mode-toggle { height: 18px; min-width: 18px; line-height: 18px; padding: 0 4px; }
 .dsh-cli-pick-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .7; margin-left: auto; }
 body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !important; }
 /* Native mode embeds the host Conversation body. The outer flow stops
@@ -5697,8 +5747,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
    (absolute, inset 0), so opening one cannot resize the transcript. */
 .dsh-cli-overlay { pointer-events: auto; display: flex; flex-direction: column;
   padding: 8px var(--dcli-pad-x); overflow: hidden; }
+/* A dialog spans the layer, so inset: 0 already pins its height to the panel:
+   it can never be grown past the screen by its content. Long dialogs (/status
+   with every shortcut registered, the shortcut sheet) must therefore SCROLL
+   inside that height: overflow: hidden here used to clip the bottom section
+   with no scrollbar in a short window. The bottom padding guarantees the last
+   row can be brought fully into view instead of ending flush against the edge. */
 .dsh-cli-dialog { position: absolute; inset: 0; border-top: 0;
-  background: var(--dcli-surface); z-index: 20; }
+  background: var(--dcli-surface); z-index: 20;
+  overflow-y: auto; overscroll-behavior: contain; padding-bottom: 16px; }
 /* Menus anchored to the composer (/, @) hang above the input itself. */
 .dsh-cli-menu { position: absolute; left: 0; right: 0; bottom: 100%; z-index: 21;
   max-height: min(42vh, 360px); border: 1px solid var(--dcli-border); border-radius: 8px 8px 0 0;
@@ -5777,6 +5834,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-hist-left { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden;
   padding-right: 4px; display: flex; flex-direction: column; gap: 4px; }
 .dsh-cli-hist .dsh-cli-matches { max-height: none; overflow: visible; }
+/* A focused history row is marked by the highlight only: the browser's focus
+   ring painted a pair of square brackets around the row (no background, no
+   radius). */
+.dsh-cli-hist-left button:focus, .dsh-cli-hist-left button:focus-visible { outline: none; }
+.dsh-cli-hist-left .dsh-cli-matches button.dsh-cli-match-active { border-radius: 6px; }
 .dsh-cli-hist .dsh-cli-matches button { display: flex; align-items: baseline; min-width: 0; }
 .dsh-cli-hist-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dsh-cli-hist-images { flex: 0 0 auto; margin-left: 6px; padding: 0 5px; border-radius: 4px;
@@ -5791,6 +5853,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
   color: var(--dsw-alias-label-primary); font: inherit; padding: 0 0 4px; }
 .dsh-cli-search::placeholder { color: var(--dsw-alias-state-idle-primary); }
 .dsh-cli-matches { max-height: 168px; overflow-y: auto; }
+/* The / palette is a keyboard surface, not a four-row suggestion list: at
+   168px it showed seven rows and the rest could only be reached by typing.
+   It is the one list that gets the tall cap (10+ rows on a 600px window, all
+   rows on a tall one); every other .dsh-cli-matches list keeps 168px. A
+   max-height (not height) keeps the menu content-sized for a short query,
+   and the menu box itself drops its 42vh cap below so it cannot cut the list. */
+.dsh-cli-matches.dsh-cli-palette { max-height: min(60vh, 560px); }
+.dsh-cli-menu.dsh-cli-menu-palette { max-height: none; }
 .dsh-cli-matches button.dsh-cli-match-active { background: var(--dcli-surface-2, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-label-primary);
   border-left: 2px solid var(--dsw-alias-brand-primary); padding-left: 8px; border-radius: 4px;
   box-shadow: inset 0 0 0 1px var(--dcli-border); }
@@ -5815,16 +5885,18 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
    12px type, 8px side padding, a 6px highlight on the active label. */
 .dsh-cli-mode-switch { display: inline-flex; align-items: center; gap: 2px; flex: none;
   height: 24px; max-width: 100%; white-space: nowrap; }
-.dsh-cli-mode-switch button.dsh-cli-mode { flex: 0 0 auto; height: 24px; margin: 0; padding: 0 8px;
+.dsh-cli-mode-switch button.dsh-cli-mode { flex: 0 0 auto; height: 24px; min-width: 24px; margin: 0; padding: 0 6px;
   border: 0; border-radius: 6px; background: transparent; cursor: pointer;
   color: var(--dsw-alias-label-tertiary, #81858c); font-family: var(--dcli-ui-font);
-  font-size: 12px; line-height: 24px; font-weight: 400; opacity: .9; }
-.dsh-cli-mode-switch button.dsh-cli-mode:hover { background: #f5f6f8; color: var(--dsw-alias-label-primary); opacity: 1; }
-.dsh-cli-mode-switch button.dsh-cli-mode.active { background: #eceef1; color: var(--dsw-alias-label-primary); opacity: 1; }
+  font-size: 11px; line-height: 24px; font-weight: 400; opacity: .9; }
+.dsh-cli-mode-switch button.dsh-cli-mode:hover { background: var(--dsw-alias-bg-layer-1, #f5f6f8); color: var(--dsw-alias-label-secondary); opacity: 1; }
+/* The active label is weight plus primary ink now: the grey block made the row
+   read louder than the text it sits under. */
+.dsh-cli-mode-switch button.dsh-cli-mode.active { background: transparent; color: var(--dsw-alias-label-primary); font-weight: 600; opacity: 1; }
 .dsh-cli-mode-pick { position: relative; flex: none; display: inline-flex; }
 .dsh-cli-mode-toggle { height: 24px; min-width: 24px; padding: 0 6px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--dsw-alias-label-secondary); font-family: var(--dcli-ui-font);
-  font-size: 12px; line-height: 24px; cursor: pointer; }
+  background: transparent; color: var(--dsw-alias-label-tertiary, #81858c); font-family: var(--dcli-ui-font);
+  font-size: 11px; line-height: 24px; cursor: pointer; }
 .dsh-cli-mode-toggle:hover, .dsh-cli-mode-toggle[aria-expanded="true"] { background: #eceef1; color: var(--dsw-alias-label-primary); }
 .dsh-cli-mode-menu { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 22;
   width: 152px; box-sizing: border-box; padding: 0; border: 1px solid var(--dcli-border);
@@ -6133,7 +6205,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-native-img { max-height: 240px; max-width: 100%; border-radius: var(--dcli-radius);
   border: 1px solid var(--dsw-alias-border-l1); }
 /* status panel (/status) and the read-only shortcut sheet (?) */
-.dsh-cli-status { display: flex; flex-direction: column; gap: 8px; }
+/* One column of sections at its natural height. flex: none keeps the dialog's
+   column layout from shrinking it (which clipped the tail); the dialog scrolls
+   instead, so no vh cap is written here and the content can use the full
+   overlay height. */
+.dsh-cli-status { display: flex; flex: none; flex-direction: column; gap: 8px; }
 .dsh-cli-status-section { border: 1px solid var(--dsw-alias-border-l1); border-radius: var(--dcli-radius); padding: 6px 10px; }
 .dsh-cli-status-title { font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-secondary);
   margin: 0 0 4px; letter-spacing: .04em; }
@@ -8033,7 +8109,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      * same picker as Opt+P.
      */
     function ComposerBar(props) {
-      const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onPickFiles, fileRef, mode, onSelectMode } = props
+      const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onOpenCommands, onPickFiles, fileRef } = props
       const described = modelLabel || describeModel(face)
       // A panel without a bound Session (the main view before a session is
       // picked) has no modelSelection projection. Keep the chip visible and
@@ -8048,7 +8124,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           className: 'dsh-cli-cadd',
           title: t('composer.attach'),
           'aria-label': t('composer.attach'),
-          onClick: () => { if (fileRef && fileRef.current) fileRef.current.click() },
+          onClick: () => { if (typeof onOpenCommands === 'function') onOpenCommands() },
         }, h(LineIcon, { paths: [ICON_PLUS.d], size: 14 })),
         h('input', {
           key: 'file',
@@ -8076,14 +8152,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           h(LineIcon, { key: 'c', paths: [ICON_CHEVRON.d], size: 14 }),
         ]),
         h('span', { key: 'spacer', className: 'dsh-cli-cspacer' }),
-        h(ModeSwitcher, {
-          key: 'mode',
-          className: 'dsh-cli-composer-mode',
-          title: t('panel.modeHint'),
-          t,
-          mode,
-          onSelect: onSelectMode,
-        }),
         h('button', {
           key: 'model',
           type: 'button',
@@ -8106,7 +8174,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      * it never changes the row height.
      */
     function StatusRow(props) {
-      const { t, hud, running, steps, lastEventAt } = props
+      const { t, hud, running, steps, lastEventAt, mode, onSelectMode } = props
       const [, tick] = React.useState(0)
       const [startedAt, setStartedAt] = React.useState(() => (running ? Date.now() : null))
       React.useEffect(() => {
@@ -8169,6 +8237,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
       nodes.push(h('span', { key: 'spacer', className: 'dsh-cli-cspacer' }))
       nodes.push(h('span', { key: 'v', className: 'dsh-cli-hud-version', title: t('panel.label') }, `v${VERSION}`))
+      // The mode labels sit at the far right, after the version: the control row
+      // above is the attachment/permission/model cluster only. Under 700px the
+      // switcher folds into the same one-button menu it always used.
+      nodes.push(h(ModeSwitcher, {
+        key: 'mode',
+        className: 'dsh-cli-stats-mode',
+        title: t('panel.modeHint'),
+        t,
+        mode,
+        onSelect: onSelectMode,
+      }))
       return h('div', { className: 'dsh-cli-stats' }, nodes)
     }
 
@@ -10004,6 +10083,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           restore.push(...saved)
         }, [sessionId])
         const commandsListRef = React.useRef(null)
+        /** The open dialog itself: it is the scrollport for PageUp/PageDown. */
+        const overlayRef = React.useRef(null)
         const historyWalk = React.useRef(-1)
         const historyDraft = React.useRef('')
         const pinned = React.useRef(true)
@@ -11225,6 +11306,21 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }
         // One view object for every overlay body/key handler. The table itself
         // lives at file scope; this is the only place it is bound to a panel.
+        // The open dialog is its own scrollport (`inset: 0` + `overflow-y:auto`),
+        // so the keyboard needs this one writer to page through it; the page is
+        // one viewport minus a two-line overlap, matching the browser's own rule.
+        const overlayScroll = mode => {
+          const node = overlayRef.current
+          if (!node) return false
+          if (mode === 'top') node.scrollTop = 0
+          else if (mode === 'bottom') node.scrollTop = node.scrollHeight
+          else {
+            const page = Math.max(40, Number(node.clientHeight || 0) - 48)
+            const next = Number(node.scrollTop || 0) + (mode === 'pageUp' ? -page : page)
+            node.scrollTop = Math.max(0, next)
+          }
+          return true
+        }
         const overlayView = {
           h, t, setOverlay, preview, turnNumbers, setGroups, groupRows, displayRows,
           flowRef, todosNow, atEntries, atNote, query, atDir, commandsListRef, setDraft: draft.set, setDraftEntry: draft.setEntry, loadAtEntries,
@@ -11234,7 +11330,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           historyRef, historyNarrow,
           describeModel, faceRef, targets, rewindTo, chooseModel, paletteMoved,
           effortDraft, moveModel, stepEffort, commitModel, effortKeysFree, focusInput,
-          submit, permissionValue: permissionNow, choosePermission,
+          submit, permissionValue: permissionNow, choosePermission, overlayScroll,
         }
         overlayView.dispatchOverlayKey = (id, event) => dispatchOverlayKey(id, event, overlayView)
 
@@ -11326,8 +11422,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // one never resizes the transcript viewport.
         const isMenuOverlay = overlay === 'commands' || overlay === 'files' || isPresetMenu
         const presetAnchor = isPresetMenu ? ` dsh-cli-menu-preset dsh-cli-menu-anchor-${presetSpec.align === 'right' ? 'right' : 'left'}` : ''
+        // The `/` palette is the one menu that needs its own, taller box cap.
+        const paletteMenu = overlay === 'commands' ? ' dsh-cli-menu-palette' : ''
         const overlayBodyNode = overlay === null || overlayBody === null ? null : h('div', {
-          className: `dsh-cli-overlay${isMenuOverlay ? ` dsh-cli-menu${presetAnchor}` : ' dsh-cli-dialog'}`,
+          className: `dsh-cli-overlay${isMenuOverlay ? ` dsh-cli-menu${presetAnchor}${paletteMenu}` : ' dsh-cli-dialog'}`,
+          ref: isMenuOverlay ? undefined : overlayRef,
         }, [overlayHead, overlayBody])
         const menuNode = isMenuOverlay ? overlayBodyNode : null
         const layerNode = isMenuOverlay ? null : overlayBodyNode
@@ -11524,10 +11623,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               face: faceRef.current,
               modelLabel: modelTitle || modelLabel,
               permissionValue: permissionNow,
-              mode,
-              onSelectMode: selectMode,
               onOpenModel: () => { setCursor(modelCursor()); setOverlay('model') },
               onOpenPermission: () => { setOverlay(overlay === 'permission' ? null : 'permission') },
+              onOpenCommands: () => { setQuery(''); setOverlay(overlay === 'commands' ? null : 'commands') },
               onPickFiles: files => handleDroppedFiles(files),
               fileRef: fileInputRef,
             }),
@@ -11536,6 +11634,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               t,
               hud,
               running,
+              mode,
+              onSelectMode: selectMode,
               steps: entries.reduce((count, entry) => count + (entry && entry.event && entry.event.type === 'step/start' ? 1 : 0), 0),
               lastEventAt: entries.length > 0 && entries[entries.length - 1].event && typeof entries[entries.length - 1].event.time === 'number'
                 ? entries[entries.length - 1].event.time
@@ -11822,6 +11922,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'preview.directory': 'that path is a directory',
         'preview.close': 'close',
         'overlay.crossSession': 'other sessions',
+        'overlay.thisSession': 'this session',
         'overlay.openedFrom': 'opened',
         'overlay.more': 'more · ↑↓ to browse',
         'overlay.noMatch': 'no match',
@@ -12072,6 +12173,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.notReady': '会话仍在打开，草稿已保留，稍后再按 Enter',
         'panel.split': '把当前会话拆到新窗格',
         'overlay.crossSession': '其他会话',
+        'overlay.thisSession': '本会话',
         'overlay.openedFrom': '来自',
         'panel.direction': '在并排与上下叠放之间切换',
         'panel.addSession': '把会话加入这一格',

@@ -1,3 +1,19 @@
+## 1.0.27 · 短窗浮层可滚动、`/` 面板加高、composer 控件降权（2026-12-11）
+
+**`/status` 短窗截断（用户截图：底部"快捷键注册"被裁掉且无滚动条）**。根因：`.dsh-cli-dialog` 是 `position:absolute; inset:0` + `overflow:hidden`，高度本来就被 `.dsh-cli-layer` 约束住，但内容超出时直接裁掉。现改为浮层自身作为滚动容器（`overflow-y:auto; overscroll-behavior:contain; padding-bottom:16px`），内容块 `.dsh-cli-status` 加 `flex:none` 保持自然高度、不再被 flex 压缩，也没有任何 `vh` 上限。键盘新增 `PageDown/PageUp/Home/End`（写 `scrollTop`，一页 = 视口 − 48px），`Esc` 仍关闭。真机（53121，1440×600）：`overflow-y=auto`、`scrollHeight 1138 / clientHeight 545`；`End` 后 `scrollTop 0→593`，最后一个 section `bottom 573 ≤ 浮层 bottom 589`；1440×900 下 `scrollHeight 1184 / clientHeight 845`（内容确实更高，滚动是必要的，不是多余滚动条）；`Esc` 后节点 0 个。截图 `/tmp/status-600-top.png`、`/tmp/status-600-bottom.png`。
+
+**`/` 面板太矮**。列表容器 `.dsh-cli-matches` 原本 168px（约 7 行），外层菜单还有 `max-height:min(42vh,360px)`。现在只有 `/` 面板的列表单独加 `dsh-cli-palette`：`max-height:min(60vh,560px)`，菜单 `.dsh-cli-menu-palette` 去掉自身 cap，靠 `max-height`（非 `height`）保持"命令少时收缩到内容高度"。真机：1440×900 行高 23.2px、可见 **24** 行、菜单高 **579.6px**、列表 `scrollHeight 788 / clientHeight 540`；1440×600 可见 **16** 行、菜单高 **399.6px**（≤ 视口 − 80 = 520）；输入 `res` 后只剩 1 行、菜单收缩到 **61.6px**、无空白。上下键逻辑未动；`--only L` L1 pass（`outside=0`）。截图 `/tmp/slash-height-900.png`、`/tmp/slash-height-600.png`。
+
+**composer 控件排降权（A+D，用户圈图）**。A：输入区变成白卡（`1px solid var(--dsw-alias-border-l2)`、`border-radius:12px`、白底、`0 1px 2px rgba(0,0,0,.04)`）；D：整个 composer 铺浅底（`linear-gradient` 由 `--dsw-alias-bg-base` 与主色 `color-mix` 得到，深色主题自动适配）+ 顶部 1px 分隔线。控件按宿主实测对齐：权限/模型芯片 **13px/20、高 28、`padding 0 4px 0 8px`、`gap 4`、`radius 8`、透明无边框、次级色 `rgb(97,102,107)`**，图标 14px，权限 weight 500、模型 400；`+` 按钮 **28×28 圆、`border-radius:999px`、`background rgb(245,246,247)`、图标 14px**，点击改为打开与 `/` 相同的命令菜单（真机两者都得到同一 `.dsh-cli-palette`）；模式标签压到 **11px 三级色 `rgb(129,133,140)`、无底色**，当前项 `font-weight:600` + 主色；状态行 **11px/18px 三级色**、版本号 10px 最右。层级读数：输入文字 **13.5px `rgb(15,17,21)`** vs 芯片 **13px `rgb(97,102,107)`**。热区：`+` 28×28、权限芯片高 28、模型芯片高 28、模式按钮 24×24。`Opt+P`（模型菜单 1 个）、`/`（palette 1 个）、`Ctrl+Shift+M`（原生→卡片，再两次回原生）均可用；640px 下模式切换收成 `▾`（toggle 1 / switch 0）。截图 `/tmp/composer-AD.png`、`/tmp/composer-chips.png`、`/tmp/composer-narrow.png`。
+
+**模式标签移位**：`原生/卡片/日志` 从 composer 控件排移到状态行最右端（版本号右边），控件排只剩 `+`、权限、模型。状态行里的标签为 11px/三级色/18px 行高、无底色、当前项 600 + 主色；窄窗仍是 `▾` 三项目菜单；`Ctrl+Shift+M` 保留。
+
+**`Ctrl+R` 浮层（只做最小两条）**：下半段补上"本会话 N"分区标题（`overlay.thisSession`，中英各一条），活动行去掉浏览器 focus 方括号（`outline:none`，保留背景高亮 + 6px 圆角）。两段行格式统一、去重、跨段键盘导航按用户新方向留待下一轮按 agy 规格重做。
+
+**测试与审计**：`core` 394、`registry` **493**（"模式切换器在 composer 栏"断言改为"在状态行末尾"）、`render` 460→**466**（新增 2 条 composer 结构断言、2 条模式/状态断言，M7 改为 composer 保留渐变、palette 断言更新），合计 **1,353**；`npm run check` 全绿；`node scripts/check-docs.mjs` 30 项全绿。审计脚本新增 **P1**（1440×600 打开 `/status`：`overflow-y==='auto'`、滚到底后最后一项完全可见、Esc 关闭、900px 复测），总数 56 → **57**。`--only P` 1/1 pass、`--only L` 1/1 pass、`--only O,K` 8/8 pass。
+
+**未做到**：卡片打开文件（native 嵌入下"已编辑 N 个文件"→ 宿主 `sidebarRight: no session surface is mounted`）未修——已定位到根因方向：该点击走 `ChatView` 的 `openFile` prop（`requestOpenFile` → 右侧栏服务），而 `MarkdownDelegateProvider` 在 ChatView 内部会**整体替换**祖先值，所以在外层包一层 provider 拦不住；可行路径是嵌入子树捕获阶段拦截点击。审计会话库里没有带 `workspace/changes` 卡片的本仓 fixture（73 个含该事件的会话都属于其他项目），真机无法复现，故未改。`Ctrl+R` 完整重做（扁平列表 + `[时间] [项目]` 前缀 + 计数 + 键位提示 + 全文预览）同样未做。
+
 ## 1.0.26 · 侧栏会话列表（可选，默认 host）（2026-12-11）
 
 侧栏的会话区现在可以换成 Claude Code 形状的三层列表：置顶 / 按项目分组 / 归档。**默认不启用**——升级后侧栏仍是宿主原生列表，只有 `localStorage['dsh-cli.sidebar'] === 'cli'`（或 `/sidebar cli`）才接管。
