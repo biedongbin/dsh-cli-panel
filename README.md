@@ -289,7 +289,7 @@ search.js   host-side cross-session search (8 MB cap per file)
 | Built-in slash commands | 26 | `COMMAND_SPECS` |
 | Overlays | 11 | `OVERLAY_SPECS` |
 | Keyboard bindings | 21 | `KEY_SPECS` |
-| `client.js` | 13,807 lines | `wc -l` |
+| `client.js` | 13,809 lines | `wc -l` |
 | Translation keys | 268 | `test/smoke.mjs` |
 
 Counts live in the table above, are updated by hand with each release, and are verified in CI; run `npm run check` for what this checkout actually produces.

@@ -512,6 +512,17 @@ function pickFixture(args) {
 
 /* ------------------------------------------------------------- browser ---- */
 
+/** Open the CLI right-panel entry when the shell starts without it. O1–O3
+ *  reload the app (bootWithSidebar) and the shell does not reopen the panel, so
+ *  every later check that needs the composer must be able to reopen it. */
+async function openCliPanel(page) {
+  if (await page.locator('.dsh-cli-root').count() > 0) return true
+  const entry = page.locator('div[class*="panelEntry"]', { hasText: 'CLI' }).first()
+  if (await entry.count() > 0) await entry.click({ timeout: 5000 }).catch(() => {})
+  await page.waitForTimeout(2500)
+  return await page.locator('.dsh-cli-root').count() > 0
+}
+
 class Missing extends Error {}
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -3286,6 +3297,16 @@ const readStatusDialog = page => page.evaluate(() => {
 
 /** Open `/status` through the panel's own command path. */
 async function openStatusOverlay(page) {
+  // An earlier check (O1–O3) may have reloaded the app, which closes the panel.
+  if (await page.locator('.dsh-cli-input textarea').count() === 0) {
+    await openCliPanel(page)
+    // A reopened panel can land on the session picker; pick a row so the
+    // composer mounts before the check gives up.
+    if (await page.locator('.dsh-cli-input textarea').count() === 0 && await page.locator('.dsh-cli-session').count() > 0) {
+      await page.locator('.dsh-cli-session').first().click({ timeout: 5000 }).catch(() => {})
+      await page.waitForTimeout(2500)
+    }
+  }
   const input = page.locator('.dsh-cli-input textarea').first()
   if (await input.count() === 0) throw new Missing('.dsh-cli-input textarea')
   await input.focus({ timeout: 5000 }).catch(() => {})
@@ -3442,11 +3463,7 @@ async function main() {
     await page.waitForTimeout(Math.max(3000, args.wait))
 
     // The shell opens on the chat surface; the CLI panel is a right-panel entry.
-    if (await page.locator('.dsh-cli-root').count() === 0) {
-      const entry = page.locator('div[class*="panelEntry"]', { hasText: 'CLI' }).first()
-      if (await entry.count() > 0) await entry.click({ timeout: 5000 }).catch(() => {})
-      await page.waitForTimeout(2500)
-    }
+    await openCliPanel(page)
     if (await page.locator('.dsh-cli-root').count() === 0) {
       throw new Error('CLI panel did not mount (no .dsh-cli-root)')
     }

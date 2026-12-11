@@ -5314,17 +5314,19 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
    dark theme gets its own two values from the same rule. */
 .dsh-cli-composer { position: absolute; left: 10px; right: 10px; bottom: 8px; z-index: 10;
   display: flex; flex-direction: column; min-width: 0;
-  background: linear-gradient(180deg,
+  /* Keep an opaque background-color: the host window is a translucent vibrancy
+     material, so a gradient shorthand leaves backgroundColor transparent and the
+     desktop shows through as a grey veil. The image paints the same two values. */
+  background-color: var(--dsw-alias-bg-base, #ffffff);
+  background-image: linear-gradient(180deg,
     color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 97%, var(--dsw-alias-label-primary, #0f1115)),
     color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 93%, var(--dsw-alias-label-primary, #0f1115)));
   border-top: 1px solid var(--dsw-alias-border-l1);
   border-radius: 14px; padding: 8px 6px 2px;
   box-shadow: 0 0 0 0.5px var(--dcli-rule), 0 6px 18px rgba(0, 0, 0, 0.05); }
-/* Row 1: attachment, permission chip, model chip (native metrics: 12/20,
-   tertiary label, 24px controls, 16px icons). */
-/* One 24px row of 11.5px secondary chips. The composer must read quieter than
-   the 13.5px primary text right above it, so every control here is smaller and
-   one colour step down; every hit target keeps a 24px side. */
+/* Row 1: attachment, permission chip, model chip. Metrics are the host
+   composer's own measured ones (13px/20 chips, 28px tall, 14px glyphs); the
+   mode labels live on the status line, so this row holds only these three. */
 .dsh-cli-cbar { display: flex; align-items: center; gap: 8px; height: 28px; box-sizing: border-box;
   padding: 0 4px; min-width: 0; }
 /* The host composer's own + button, measured: 28x28 circle, 999px radius, the

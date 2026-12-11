@@ -1938,7 +1938,8 @@ expect('the status pills use the native 14px glyphs', SRC.includes('.dsh-cli-pil
 expect('the composer is a light sheet with the white input card on top',
   /class="dsh-cli-composer"/.test(SRC) === false
   && SRC.includes('border-radius: 14px; padding: 8px 6px 2px;')
-  && SRC.includes('background: linear-gradient(180deg,')
+  && SRC.includes('background-color: var(--dsw-alias-bg-base, #ffffff);')
+  && SRC.includes('background-image: linear-gradient(180deg,')
   && SRC.includes('.dsh-cli-input { display: flex; align-items: flex-start; gap: 8px; flex: none;')
   && SRC.includes('border-radius: 12px;')
   && SRC.includes('box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);'))
@@ -2550,7 +2551,8 @@ expect('M7: the pane surfaces use the theme background token',
   SRC.includes('.dsh-cli-root, .dsh-cli-content, .dsh-cli-pane {')
   && SRC.includes('background: var(--dsw-alias-bg-base, #ffffff); }'))
 expect('M7: the composer keeps its opaque gradient, not a flattened white',
-  SRC.includes('background: linear-gradient(180deg,')
+  SRC.includes('background-color: var(--dsw-alias-bg-base, #ffffff);')
+  && SRC.includes('background-image: linear-gradient(180deg,')
   && SRC.includes('border-radius: 14px; padding: 8px 6px 2px;'))
 expect('M7: the content region is no longer left transparent', !/\.dsh-cli-content \{ grid-row: 2[^}]*background:\s*none/.test(SRC))
 
