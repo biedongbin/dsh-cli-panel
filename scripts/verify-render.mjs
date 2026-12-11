@@ -2617,6 +2617,54 @@ check('K5', 'multi-line user text keeps >=4 lines in all modes', async ctx => {
   }
 })
 
+/* ------------------------- L1: the / palette keeps its row on screen ---- */
+
+/** L1 · `/` then ↓×10: the highlighted row never leaves the list viewport.
+ *  The list has its own scrollport (`.dsh-cli-matches`, max-height 168px), so
+ *  a highlight that walks past the bottom must be scrolled back into view. */
+check('L1', 'slash palette active row stays visible', async ctx => {
+  await ctx.requireRows()
+  const input = ctx.page.locator('.dsh-cli-input textarea').first()
+  if (await input.count() === 0) throw new Missing('.dsh-cli-input textarea')
+  await input.click()
+  await input.fill('')
+  await ctx.page.keyboard.press('/')
+  await ctx.page.waitForTimeout(600)
+  const state = () => ctx.page.evaluate(() => {
+    const list = document.querySelector('.dsh-cli-overlay .dsh-cli-matches')
+    if (!list) return { missing: '.dsh-cli-overlay .dsh-cli-matches (the / palette)' }
+    const active = list.querySelector('.dsh-cli-match-active')
+    if (!active) return { missing: '.dsh-cli-match-active in the / palette' }
+    const a = active.getBoundingClientRect()
+    const l = list.getBoundingClientRect()
+    return {
+      text: String(active.textContent || '').slice(0, 32),
+      inView: a.top >= l.top - 1 && a.bottom <= l.bottom + 1,
+      row: { top: +a.top.toFixed(1), bottom: +a.bottom.toFixed(1) },
+      list: { top: +l.top.toFixed(1), bottom: +l.bottom.toFixed(1) },
+    }
+  })
+  const first = await state()
+  if (first.missing) throw new Missing(first.missing)
+  const steps = [first]
+  for (let i = 0; i < 10; i += 1) {
+    await ctx.page.keyboard.press('ArrowDown')
+    await ctx.page.waitForTimeout(120)
+    const step = await state()
+    if (step.missing) throw new Missing(step.missing)
+    steps.push(step)
+  }
+  await ctx.page.keyboard.press('Escape').catch(() => {})
+  const outside = steps.filter(step => !step.inView)
+  const last = steps[steps.length - 1]
+  return {
+    ok: outside.length === 0,
+    measured: `steps=${steps.length} outside=${outside.length}`
+      + ` first=${JSON.stringify(first.row)}/${JSON.stringify(first.list)} ${JSON.stringify(first.text)}`
+      + ` last=${JSON.stringify(last.row)}/${JSON.stringify(last.list)} ${JSON.stringify(last.text)}`,
+  }
+})
+
 /* ---------------------------------------------------------------- main ---- */
 
 function summarize(fixture, fixtureState) {
@@ -2755,7 +2803,7 @@ async function main() {
       return item.id === 'C3' ? injectionFixture : item.cat === 'A' ? logFixture : primary
     }
     // D1 splits the view, so it must run after the keyboard/chip checks.
-    const ORDER = ['A', 'B', 'C', 'E', 'I', 'K', 'D']
+    const ORDER = ['A', 'B', 'C', 'E', 'I', 'K', 'L', 'D']
     const queue = ORDER.flatMap(cat => checks.filter(item => item.cat === cat))
       .concat(checks.filter(item => ORDER.indexOf(item.cat) < 0))
 

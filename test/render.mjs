@@ -1797,6 +1797,15 @@ expect('the selected row scrolls into view and rewinds its clipped label',
   SRC.includes("row.scrollIntoView({ inline: 'nearest', block: 'nearest' })")
   && SRC.includes('label.scrollLeft = overflow')
   && SRC.includes('ref: index === active ? revealMenuRow : undefined'))
+// 1.0.23: the `/` palette is a different list from the preset menu, and it had
+// no scroll at all. A stable ref fires only when the active row mounts or the
+// highlight moves to another row, so a plain re-render cannot re-scroll it.
+expect('the / palette scrolls the active row when the highlight moves',
+  SRC.includes('function revealActiveRow(row)')
+  && SRC.includes("row.scrollIntoView({ block: 'nearest', inline: 'nearest' })")
+  && SRC.includes('ref: active ? revealActiveRow : undefined')
+  && SRC.includes("className: 'dsh-cli-matches', ref: view.commandsListRef")
+  && SRC.includes('if (list) list.scrollTop = 0'))
 expect('the header uses the measured 12px secondary title',
   /\.dsh-cli-menu-group \{[^}]*padding: 6px 12px;/.test(SRC)
   && /\.dsh-cli-menu-group \{[^}]*font-size: 12px;/.test(SRC)

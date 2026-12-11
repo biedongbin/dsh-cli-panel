@@ -2804,6 +2804,20 @@ function revealMenuRow(row) {
 }
 
 /**
+ * Keep the highlighted row of a keyboard list inside its scroll viewport.
+ *
+ * Called from the active row's `ref`, so it runs when that row mounts (the
+ * list opens) and whenever the highlight moves to another row. A stable
+ * function identity means React does not call it on a plain re-render: hover,
+ * a notice or a new reply never re-scrolls the list under the user. `nearest`
+ * leaves an already-visible row exactly where it is.
+ */
+function revealActiveRow(row) {
+  if (!row || typeof row.scrollIntoView !== 'function') return
+  row.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+/**
  * The list body of a preset menu.
  *
  * A group header is never a row: no role=option, no focus, no click, no
@@ -3069,6 +3083,7 @@ var OVERLAY_SPECS = {
             key: `r${index}`,
             type: 'button',
             className: `dsh-cli-hist-hit${cursor === index ? ' dsh-cli-match-active' : ''}`,
+            ref: cursor === index ? revealActiveRow : undefined,
             onClick: () => {
               // A mouse click keeps the "jump to that session" shortcut;
               // Enter above adopts the prompt into this session instead.
@@ -3090,6 +3105,7 @@ var OVERLAY_SPECS = {
                 key: index,
                 type: 'button',
                 className: scoped.length + index === cursor ? 'dsh-cli-match-active' : undefined,
+                ref: scoped.length + index === cursor ? revealActiveRow : undefined,
                 onClick: () => adopt(entry),
               }, at === undefined
                 ? [
@@ -3166,10 +3182,11 @@ var OVERLAY_SPECS = {
           key,
           type: 'button',
           className: active ? `dsh-cli-match-active${className ? ` ${className}` : ''}` : className,
+          ref: active ? revealActiveRow : undefined,
           onClick,
         }, label)
       }
-      return h('div', { className: 'dsh-cli-matches' }, [
+      return h('div', { className: 'dsh-cli-matches', ref: view.commandsListRef }, [
         ...visibleCommands.map((command, itemIndex) => row(
           `c${itemIndex}`,
           undefined,
@@ -4675,7 +4692,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.22'
+    const VERSION = '1.0.23'
 
     // ---------------------------------------------------------------------- css
 
@@ -7841,6 +7858,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           key: row.id,
           type: 'button',
           className: `dsh-cli-session${flatIndex.get(row.id) === pickCursor ? ' dsh-cli-session-active' : ''}`,
+          ref: flatIndex.get(row.id) === pickCursor ? revealActiveRow : undefined,
           title: row.displayTitle + '\n' + (row.cwd || '') + '\n' + row.id,
           onClick: () => chooseSession(row.id),
         }, [
@@ -9250,6 +9268,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           restore.length = 0
           restore.push(...saved)
         }, [sessionId])
+        const commandsListRef = React.useRef(null)
         const historyWalk = React.useRef(-1)
         const historyDraft = React.useRef('')
         const pinned = React.useRef(true)
@@ -9448,6 +9467,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // past the end (which looked like "nothing is selected").
         React.useEffect(() => {
           if (overlay === 'commands') setCursor(0)
+        }, [overlay, query])
+        // A filtered list must also start at its own top, not keep the scroll
+        // offset of the unfiltered one.
+        React.useEffect(() => {
+          if (overlay !== 'commands') return
+          const list = commandsListRef.current
+          if (list) list.scrollTop = 0
         }, [overlay, query])
 
         const intent = useIntent()
@@ -10247,7 +10273,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // lives at file scope; this is the only place it is bound to a panel.
         const overlayView = {
           h, t, setOverlay, preview, turnNumbers, setGroups, groupRows, displayRows,
-          flowRef, todosNow, atEntries, atNote, query, atDir, setDraft: draft.set, setDraftEntry: draft.setEntry, loadAtEntries,
+          flowRef, todosNow, atEntries, atNote, query, atDir, commandsListRef, setDraft: draft.set, setDraftEntry: draft.setEntry, loadAtEntries,
           setQuery, historyList, cursor, setCursor, setHistScope, relativeAgo, remoteLoading,
           setAutoPick, setSessionId, switchSession, setNotice, commands: COMMANDS, hostCommands,
           skills, statusSections, keySheet: KEY_SHEET, models, modelNote,
