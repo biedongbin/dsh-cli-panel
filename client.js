@@ -2610,6 +2610,77 @@ function permissionLabelOf(t, value) {
 }
 
 /**
+ * Keep the highlighted row readable.
+ *
+ * Called from the active row's ref, so it runs when the row mounts (the menu
+ * opens) and whenever the highlight moves to another row. Hover alone is a CSS
+ * state and never re-renders the list, so it never scrolls. `scrollIntoView`
+ * brings the row (not just its text) back into the list's viewport; the label
+ * then rewinds to its first character and, when the name is still wider than
+ * the row, follows the overflow to its last one.
+ */
+function revealMenuRow(row) {
+  if (!row) return
+  if (typeof row.scrollIntoView === 'function') {
+    row.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  }
+  if (typeof row.querySelector !== 'function') return
+  const label = row.querySelector('.dsh-cli-menu-row-label')
+  if (!label) return
+  // The ellipsis lives on the label, not the row: non-selected rows keep their
+  // plain ellipsis, the selected one is made fully readable.
+  const overflow = Math.max(0, Number(label.scrollWidth || 0) - Number(label.clientWidth || 0))
+  label.scrollLeft = overflow
+  row.scrollLeft = 0
+}
+
+/**
+ * The list body of a preset menu.
+ *
+ * A group header is never a row: no role=option, no focus, no click, no
+ * `data-active`. The active index still counts models only, so ↑/↓ walk the
+ * models continuously and pass over the titles between groups.
+ */
+function renderMenuList(view, options) {
+  const h = view.h
+  const items = options.items
+  const active = options.active
+  const id = options.id || 'item'
+  const children = []
+  let current = null
+  items.forEach((item, index) => {
+    const group = item.group === undefined || item.group === null ? null : String(item.group)
+    if (group !== null && group !== current) {
+      children.push(h('div', {
+        key: `group-${group}`,
+        className: 'dsh-cli-menu-group',
+        role: 'presentation',
+        'data-provider': group,
+      }, item.groupName || group))
+    }
+    current = group
+    children.push(h('button', {
+      key: `${id}-${index}`,
+      type: 'button',
+      role: 'option',
+      'aria-selected': index === active ? 'true' : 'false',
+      'data-provider': group === null ? undefined : group,
+      className: `dsh-cli-menu-row${index === active ? ' is-active' : ''}`,
+      ref: index === active ? revealMenuRow : undefined,
+      onClick: item.onClick,
+    }, [
+      h('span', { key: 'label', className: 'dsh-cli-menu-row-label' }, item.label),
+      index === active ? h('span', { key: 'check', className: 'dsh-cli-menu-check' }, '\u2713') : null,
+    ]))
+  })
+  return h('div', {
+    key: 'list',
+    className: 'dsh-cli-menu-list',
+    role: 'listbox',
+  }, children)
+}
+
+/**
  * The ONE body renderer behind the access-mode menu and the model menu.
  *
  * Both used to draw their own list: permission rendered `.dsh-cli-matches`
@@ -2628,18 +2699,10 @@ function renderOverlayMenu(view, options) {
   }, [
     items.length === 0
       ? h('div', { key: 'empty', className: 'dsh-cli-menu-empty' }, options.empty || '')
-      : h('div', { key: 'list', className: 'dsh-cli-menu-list', role: 'listbox' },
-        items.map((item, index) => h('button', {
-          key: `${options.id || 'item'}-${index}`,
-          type: 'button',
-          role: 'option',
-          'aria-selected': index === active ? 'true' : 'false',
-          className: `dsh-cli-menu-row${index === active ? ' is-active' : ''}`,
-          onClick: item.onClick,
-        }, [
-          h('span', { key: 'label', className: 'dsh-cli-menu-row-label' }, item.label),
-          index === active ? h('span', { key: 'check', className: 'dsh-cli-menu-check' }, '\u2713') : null,
-        ]))),
+      : renderMenuList(view, { items, active, id: options.id }),
+    // The one divider the menu keeps: between the model list and the effort
+    // row. Groups themselves are separated by whitespace only.
+    options.after ? h('div', { key: 'rule', className: 'dsh-cli-menu-rule' }) : null,
     // One extra row under the list (the model menu's effort selector). It is
     // passed already built so this renderer stays the only owner of row
     // metrics, not of every menu's controls.
@@ -3137,7 +3200,9 @@ const OVERLAY_SPECS = {
         align: 'right',
         active,
         items: models.map(item => ({
-          label: `${item.provider} / ${item.name}`,
+          label: item.name,
+          group: item.provider,
+          groupName: item.providerName || item.provider,
           onClick: () => { chooseModel(item) },
         })),
         empty: t('overlay.modelPick'),
@@ -4394,7 +4459,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.17'
+    const VERSION = '1.0.18'
 
     // ---------------------------------------------------------------------- css
 
@@ -4777,7 +4842,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 /* The access-mode and model menus are ONE component (renderOverlayMenu). They
    differ only in the anchor: permission hugs the left edge, model the right.
    Every metric below is shared so the two cannot drift again. */
-.dsh-cli-menu.dsh-cli-menu-preset { width: 300px; max-width: calc(100% - 16px);
+.dsh-cli-menu.dsh-cli-menu-preset { box-sizing: border-box; width: 380px;
+  min-width: min(260px, calc(100% - 16px)); max-width: min(420px, 60vw, calc(100% - 16px));
   padding: 0; bottom: calc(100% + 6px); border-radius: 12px; overflow: hidden;
   font-family: var(--dcli-ui-font); box-shadow: 0 8px 28px var(--dcli-shadow-2), 0 0 0 0.5px var(--dcli-rule); }
 .dsh-cli-menu-preset.dsh-cli-menu-anchor-left { left: 8px; right: auto; }
@@ -4791,7 +4857,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
   color: var(--dsw-alias-label-tertiary, #81858c); }
 .dsh-cli-menu-list { display: flex; flex-direction: column; box-sizing: border-box;
   padding: 6px; max-height: min(42vh, 360px); overflow-y: auto; }
-.dsh-cli-menu-row { display: flex; align-items: center; box-sizing: border-box; width: 100%;
+/* Provider titles: a 24px line with 6px above/below, secondary colour and a
+   4px gap between groups. Never a row: no focus ring, no hover, no check. */
+.dsh-cli-menu-group { display: block; flex: none; box-sizing: border-box; padding: 6px 12px;
+  font-size: 12px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-secondary);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-menu-group:not(:first-child) { margin-top: 4px; }
+.dsh-cli-menu-row { display: flex; flex: none; align-items: center; box-sizing: border-box; width: 100%;
   height: 32px; margin: 0; padding: 0 12px; border: 0; border-radius: 8px; background: none;
   color: var(--dsw-alias-label-primary); font-family: inherit; font-size: 13px; line-height: 20px;
   font-weight: 400; text-align: left; cursor: pointer; outline: none; }
@@ -4808,6 +4880,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
   color: var(--dsw-alias-label-tertiary, #81858c); }
 .dsh-cli-menu-empty { padding: 10px 12px; font-size: 13px; line-height: 20px;
   color: var(--dsw-alias-label-secondary); }
+/* The one divider a preset menu keeps: the rule above the effort row. */
+.dsh-cli-menu-rule { box-sizing: border-box; height: 0; margin: 0;
+  border-top: 0.5px solid var(--dcli-rule); }
 /* The model menu's horizontal effort selector: same 32px row, same 12px inset,
    same 13/20 type as a menu row; only the parts differ (secondary label, two
    20px step buttons hugging a primary-colour value). */
@@ -8846,10 +8921,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
             const flat = []
             for (const group of result.value.groups || []) {
+              // The catalogue's own display name, not the provider id: the
+              // menu header must read `Magpie` / `DeepSeek Account`. The id is
+              // kept as the grouping key and the fallback title.
+              const providerName = String(group.name || group.id || '')
               for (const model of group.models || []) {
                 const reasoning = reasoningOf(model)
                 flat.push({
                   provider: group.id,
+                  providerName,
                   model: model.id,
                   name: model.name || model.id,
                   efforts: reasoning.efforts,

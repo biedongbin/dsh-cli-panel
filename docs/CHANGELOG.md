@@ -1,3 +1,17 @@
+## 1.0.18 · 模型菜单加宽并按供应商分组（2026-12-11）
+
+模型浮层里的模型名不再被 `provider / ` 前缀挤掉，也不需要靠截断去猜：面板 302px → 380px，行文案只剩模型名，按供应商分组，选中行自动滚到完整可见。
+
+- **加宽（`client.js:4845`）**：`.dsh-cli-menu-preset` 改为 `box-sizing: border-box; width: 380px; min-width: min(260px, calc(100% - 16px)); max-width: min(420px, 60vw, calc(100% - 16px))`。真机 1440 视口宽度 **380px**；640 视口仍 **380px**（60vw=384），右边界 **611 ≤ 640**，无溢出。列表 6 / 行 12 / 思考强度行 12 / 底部提示 12 的内边距未变：1440 视口列表 left=**1032**、行容器与思考强度 left=**1038**、底部提示 left=**1032**。
+- **分组（`client.js:8927` / `:3203` / `:2644`）**：`modelCatalog().groups[].name` 收进每条模型的 `providerName`（缺失回退 `group.id`）。`renderMenuList` 在 provider 变化处插入 `.dsh-cli-menu-group`，标题 **12px / line-height 24 / 次级色 / padding 6px 12px**，组间 `margin-top: 4px`，组间不画分隔线；模型行只渲染 `item.name`。真机 2 个组标题 `["DeepSeek Account","Magpie"]`，5 行文本无 ` / `，首行 `DeepSeek-V4.1-Flash`。
+- **键盘**：组标题是 `div[role=presentation]`，不是 `button`、无 `aria-selected` / `data-active` / `tabindex`、无 click；active 仍只数模型行，↑/↓ 跨组连续移动并跳过标题。真机从首行起 ↓×4、↑×2：`DeepSeek-V4.1-Flash`(DeepSeek Account) → `DeepSeek-V4-Pro`(DeepSeek Account) → `DeepSeek V4.1 Flash 1017 · routing group`(Magpie) → `DeepSeek V4.1 Flash Free · routing group`(Magpie) → `DeepSeek V4.1 Flash Free · OpenCode Go`(Magpie) → `DeepSeek V4.1 Flash Free · routing group`(Magpie) → `DeepSeek V4.1 Flash 1017 · routing group`(Magpie)；6 次高亮从未落在组标题上。
+- **选中行滚动（`client.js:2622`）**：活动行通过 ref 调 `scrollIntoView({ inline: 'nearest', block: 'nearest' })`，随后把 label 的 `scrollLeft` 归位（无溢出=0，有溢出=溢出量）；只有 active 变化触发，鼠标悬停不触发。真机最长行 `DeepSeek V4.1 Flash 1017 · routing group`：row `scrollWidth/clientWidth=366/366`、label `326/326`、`scrollLeft=0`（完整可见）；视口压到 480 高时列表 `clientHeight/scrollHeight=202/248`、末行 `scrollTop=40`、行完整落在列表内（`inside=true`）。
+- **分隔线（`client.js:4884`）**：只保留列表与思考强度之间那条 0.5px `--dcli-rule`；组与组之间只有 4px 留白。
+- 测试：`core` 332、`registry` 463 不变，`render` 372 → **382**（新增分组渲染、组标题不可聚焦/不可点、行文本无前缀、↑/↓ 跳过标题、宽度与滚动 CSS 共 10 条断言），合计 **1,177**；`client.js` **11,358** 行。
+- `node scripts/verify-render.mjs`：新增 H1–H3；原有 A–G **33/33** 全绿，合计 **36/36**。H1 `2 headers ["DeepSeek Account","Magpie"] providers=["deepseek-account","magpie"] buttons=0 selectable=0 clickKeptOpen=true`；H2 `rows=5 prefixed=0 first="DeepSeek-V4.1-Flash"`；H3 `row[366/366 left=0] label[326/326 left=0] inside=true narrow[list 202/248 top=40 inside=true row=5/5]`。E1 在 Session 当前模型就是末行时 ↓ 会被 clamp，现改为该情形下反向 ↑ 再判移动。
+- 截图：`/tmp/menu-wide.png`、`/tmp/menu-grouped.png`、`/tmp/menu-selected-scroll.png`。
+- `node scripts/check-docs.mjs` 绿。
+
 ## 1.0.17 · 图片附件贯穿输入框、历史与草稿（2026-12-11）
 
 图片附件的身份不再降级成文本 token：textarea 里每张图只剩一个零宽哨兵 `U+2063`，chip 区渲染真实缩略图；草稿与历史输入改成 `{text, images}` 结构化存储，离开 React 树也能复原。

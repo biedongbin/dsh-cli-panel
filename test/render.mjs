@@ -1576,9 +1576,10 @@ modelRun.rerender()
 await tick(20)
 const modelMenu = modelRun.rerender()
 const modelChoice = modelRun.getElements().find(node => node.type === 'button'
-  && nodeText(node).includes('magpie / Flash'))
+  && node.props['data-provider'] === 'magpie' && nodeText(node).includes('Flash'))
 expect('the model menu lists the catalogue', modelChoice !== undefined
-  && modelRun.getElements().some(node => node.type === 'button' && nodeText(node).includes('magpie / Pro')))
+  && modelRun.getElements().some(node => node.type === 'button'
+    && node.props['data-provider'] === 'magpie' && nodeText(node).includes('Pro')))
 // One renderer and one class for both menus; only the anchor differs.
 const permissionRows = permissionMenu.match(/class="dsh-cli-menu-row[ "]/g) || []
 const modelRows = modelMenu.match(/class="dsh-cli-menu-row[ "]/g) || []
@@ -1725,6 +1726,85 @@ expect('the two locale dictionaries keep identical key sets',
 // The caret keeps ←/→ whenever typed text is focused; the table declines the key.
 expect('the effort arrows consult the caret guard',
   /ArrowLeft: \(event, view\) => \{\s*if \(typeof view\.effortKeysFree === 'function' && !view\.effortKeysFree\(\)\) return false/.test(SRC))
+
+// --- 1.0.18: provider groups, and the highlight walks over their titles ----
+// One 12px title per provider, model rows carry their own name only, and the
+// active index counts models: ↑/↓ cross groups without ever landing on a
+// header. The headers are not options (no role, no selection, no click).
+const groupedRun = build('cards', {
+  models: [
+    { id: 'magpie', name: 'Magpie', models: [
+      { id: 'flash', name: 'Flash' },
+      { id: 'pro', name: 'Pro' },
+    ] },
+    { id: 'deepseek-account', name: 'DeepSeek Account', models: [
+      { id: 'v4-flash', name: 'DeepSeek-V4.1-Flash' },
+      { id: 'v4-pro', name: 'DeepSeek-V4-Pro' },
+    ] },
+  ],
+  modelSelection: { lastUsed: { provider: 'magpie', model: 'flash' }, pending: null },
+})
+groupedRun.rerender()
+const groupedChip = chipOf(groupedRun, 'dsh-cli-cmodel')
+if (groupedChip !== undefined) groupedChip.props.onClick()
+groupedRun.rerender()
+await tick(20)
+groupedRun.rerender()
+const groupedHtml = groupedRun.rerender()
+const groupHeaders = groupedRun.getElements().filter(node => node.type === 'div'
+  && String(node.props.className || '') === 'dsh-cli-menu-group')
+const groupedRows = groupedRun.getElements().filter(node => node.type === 'button'
+  && String(node.props.className || '').includes('dsh-cli-menu-row'))
+expect('the model menu draws one provider header per group',
+  groupHeaders.length === 2
+  && nodeText(groupHeaders[0]) === 'Magpie'
+  && nodeText(groupHeaders[1]) === 'DeepSeek Account')
+expect('group headers are not options: no role, no selection, no click',
+  groupHeaders.every(node => node.props.role === 'presentation'
+    && node.props['aria-selected'] === undefined
+    && node.props.onClick === undefined))
+expect('model rows show the model name without the provider prefix',
+  groupedRows.length === 4
+  && groupedRows.every(node => !nodeText(node).includes(' / '))
+  && nodeText(groupedRows[0]).includes('Flash'))
+expect('the header sits between the two groups in source order',
+  groupedHtml.indexOf('class="dsh-cli-menu-group"') < groupedHtml.indexOf('class="dsh-cli-menu-row')
+  && groupedHtml.indexOf('DeepSeek-V4.1-Flash') > groupedHtml.indexOf('DeepSeek Account'))
+const activeName = built => activeRowText(built).replace('\u2713', '')
+const walk = []
+for (let step = 0; step < 3; step += 1) {
+  walk.push(activeName(groupedRun))
+  pressMenuKey(groupedRun, 'ArrowDown')
+  groupedRun.rerender()
+}
+walk.push(activeName(groupedRun))
+expect('↓ crosses a group boundary without stopping on the header',
+  walk.join('|') === 'Flash|Pro|DeepSeek-V4.1-Flash|DeepSeek-V4-Pro')
+const back = []
+for (let step = 0; step < 3; step += 1) {
+  back.push(activeName(groupedRun))
+  pressMenuKey(groupedRun, 'ArrowUp')
+  groupedRun.rerender()
+}
+back.push(activeName(groupedRun))
+expect('↑ crosses back over the header too',
+  back.join('|') === 'DeepSeek-V4-Pro|DeepSeek-V4.1-Flash|Pro|Flash')
+expect('the menu is 380px wide and clamps at 60vw/420px',
+  /\.dsh-cli-menu\.dsh-cli-menu-preset \{[^}]*width: 380px;/.test(SRC)
+  && SRC.includes('min-width: min(260px, calc(100% - 16px))')
+  && SRC.includes('max-width: min(420px, 60vw, calc(100% - 16px))'))
+expect('the selected row scrolls into view and rewinds its clipped label',
+  SRC.includes("row.scrollIntoView({ inline: 'nearest', block: 'nearest' })")
+  && SRC.includes('label.scrollLeft = overflow')
+  && SRC.includes('ref: index === active ? revealMenuRow : undefined'))
+expect('the header uses the measured 12px secondary title',
+  /\.dsh-cli-menu-group \{[^}]*padding: 6px 12px;/.test(SRC)
+  && /\.dsh-cli-menu-group \{[^}]*font-size: 12px;/.test(SRC)
+  && /\.dsh-cli-menu-group \{[^}]*line-height: 24px;/.test(SRC)
+  && /\.dsh-cli-menu-group \{[^}]*color: var\(--dsw-alias-label-secondary\)/.test(SRC))
+expect('groups are separated by 4px, not by a rule',
+  SRC.includes('.dsh-cli-menu-group:not(:first-child) { margin-top: 4px; }')
+  && SRC.includes("className: 'dsh-cli-menu-rule'"))
 
 // --- 1.0.5: layout contract ------------------------------------------------
 expect('the root is a two-row grid', /\.dsh-cli-root \{[^}]*display: grid/.test(SRC) && SRC.includes('grid-template-rows: auto minmax(0, 1fr)'))

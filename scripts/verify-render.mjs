@@ -1357,7 +1357,16 @@ check('E1', 'Opt+P model overlay', async ctx => {
   const first = await activeIndex()
   await ctx.page.keyboard.press('ArrowDown')
   await ctx.page.waitForTimeout(250)
-  const second = await activeIndex()
+  let second = await activeIndex()
+  let direction = 'down'
+  if (second === first) {
+    // The Session's model can be the last row, where ↓ is clamped. The check
+    // is that the highlight follows the arrow, so walk the other way then.
+    await ctx.page.keyboard.press('ArrowUp')
+    await ctx.page.waitForTimeout(250)
+    second = await activeIndex()
+    direction = 'up'
+  }
   const effortBefore = await ctx.page.evaluate(() => {
     const node = document.querySelector('.dsh-cli-menu-effort-value')
     return node ? String(node.getAttribute('data-effort') || node.textContent || '') : null
@@ -1392,7 +1401,7 @@ check('E1', 'Opt+P model overlay', async ctx => {
   const ok = moved && stepped && committed
   return {
     ok,
-    measured: `active ${first}→${second} effort ${effortBefore}→${effortAfter} chip ${JSON.stringify(chipBefore)}→${JSON.stringify(chipAfter)} after ${chipWaitMs}ms selected=${JSON.stringify(selectedLabel)}`,
+    measured: `active ${first}→${second} (${direction}) effort ${effortBefore}→${effortAfter} chip ${JSON.stringify(chipBefore)}→${JSON.stringify(chipAfter)} after ${chipWaitMs}ms selected=${JSON.stringify(selectedLabel)}`,
   }
 })
 
@@ -1938,6 +1947,176 @@ check('G6', 'legacy history migrates its text', async ctx => {
     ok: state.rowText.includes(G.legacyText) && !state.html.includes('[img#') && value === G.legacyText,
     measured: `row=${JSON.stringify(state.rowText.slice(0, 50))} token=${state.html.includes('[img#')}`
       + ` adopted=${JSON.stringify(value.slice(0, 40))}`,
+  }
+})
+
+/* ------------------------------------------- H1-H3: the grouped model menu -- */
+
+// The model menu is the one overlay H reads. Keep the open/read helpers here
+// so each check can run alone (and in any order) without inheriting state.
+const MODEL_MENU = '.dsh-cli-menu.dsh-cli-menu-preset'
+
+const waitModelMenu = async page => {
+  for (let i = 0; i < 20; i += 1) {
+    if (await page.locator(`${MODEL_MENU} .dsh-cli-menu-row`).count() > 0) return
+    await page.waitForTimeout(250)
+  }
+  throw new Missing('.dsh-cli-menu-row (the model catalogue is empty)')
+}
+
+const openModelMenu = async page => {
+  if (await page.locator(MODEL_MENU).count() === 0) {
+    const input = page.locator('.dsh-cli-input textarea').first()
+    if (await input.count() === 0) throw new Missing('.dsh-cli-input textarea')
+    await input.click()
+    await input.fill('')
+    await page.keyboard.press('Alt+p')
+    await page.waitForTimeout(700)
+    if (await page.locator(MODEL_MENU).count() === 0) throw new Missing('.dsh-cli-menu (Opt+P overlay)')
+  }
+  await waitModelMenu(page)
+}
+
+const menuState = page => page.evaluate(menuSelector => {
+  const menu = document.querySelector(menuSelector)
+  const headers = Array.from(menu.querySelectorAll('.dsh-cli-menu-group'))
+  const rows = Array.from(menu.querySelectorAll('.dsh-cli-menu-row'))
+  return {
+    headers: headers.map(node => ({
+      text: String(node.textContent || '').trim(),
+      provider: String(node.getAttribute('data-provider') || ''),
+      tag: node.tagName,
+      role: String(node.getAttribute('role') || ''),
+      selected: node.hasAttribute('aria-selected') || node.hasAttribute('data-active'),
+      tabbable: node.hasAttribute('tabindex'),
+    })),
+    rows: rows.map(row => ({
+      text: String((row.querySelector('.dsh-cli-menu-row-label') || row).textContent || '').trim(),
+      provider: String(row.getAttribute('data-provider') || ''),
+      active: row.classList.contains('is-active'),
+    })),
+    active: rows.findIndex(row => row.classList.contains('is-active')),
+  }
+}, MODEL_MENU)
+
+/** H1 · one header per catalogue provider, and a header is not a row. */
+check('H1', 'provider headers = catalogue groups', async ctx => {
+  const page = ctx.page
+  await openModelMenu(page)
+  const before = await menuState(page)
+  if (before.rows.length === 0) throw new Missing('.dsh-cli-menu-row')
+  const providers = Array.from(new Set(before.rows.map(row => row.provider).filter(Boolean)))
+  // Clicking a title must not select or close anything: it has no handler.
+  const clicked = await page.evaluate(menuSelector => {
+    const header = document.querySelector(`${menuSelector} .dsh-cli-menu-group`)
+    if (!header) return false
+    header.click()
+    return true
+  }, MODEL_MENU)
+  await page.waitForTimeout(250)
+  const after = await menuState(page)
+  const stillOpen = await page.locator(MODEL_MENU).count() > 0
+  const ok = before.headers.length > 0
+    && before.headers.length === providers.length
+    && before.headers.map(header => header.provider).join(',') === providers.join(',')
+    && before.headers.every(header => header.tag !== 'BUTTON' && header.role === 'presentation'
+      && header.selected === false && header.tabbable === false)
+    && clicked && stillOpen && after.active === before.active
+  await page.screenshot({ path: '/tmp/menu-wide.png' }).catch(() => {})
+  await page.screenshot({ path: '/tmp/menu-grouped.png' }).catch(() => {})
+  return {
+    ok,
+    measured: `${before.headers.length} headers ${JSON.stringify(before.headers.map(header => header.text))}`
+      + ` providers=${JSON.stringify(providers)} buttons=${before.headers.filter(header => header.tag === 'BUTTON').length}`
+      + ` selectable=${before.headers.filter(header => header.selected).length}`
+      + ` clickKeptOpen=${stillOpen && after.active === before.active}`,
+  }
+})
+
+/** H2 · model rows carry the model name only, never `provider / `. */
+check('H2', 'model rows drop the provider prefix', async ctx => {
+  const page = ctx.page
+  await openModelMenu(page)
+  const state = await menuState(page)
+  if (state.rows.length === 0) throw new Missing('.dsh-cli-menu-row')
+  const prefixed = state.rows.filter(row => row.text.includes(' / '))
+  const ok = state.rows.length >= 2 && prefixed.length === 0 && state.rows.every(row => row.text !== '')
+  return {
+    ok,
+    measured: `rows=${state.rows.length} prefixed=${prefixed.length}`
+      + ` first=${JSON.stringify(state.rows[0].text)} all=${JSON.stringify(state.rows.map(row => row.text))}`,
+  }
+})
+
+/** H3 · the selected row is fully visible; its clipped label is rewound. */
+check('H3', 'selected row scrolls into view', async ctx => {
+  const page = ctx.page
+  await openModelMenu(page)
+  const before = await menuState(page)
+  if (before.rows.length === 0) throw new Missing('.dsh-cli-menu-row')
+  // Walk to the longest model name with the same keys a user has.
+  const longest = before.rows.reduce((best, row, index) => row.text.length > before.rows[best].text.length ? index : best, 0)
+  let at = before.active
+  for (let step = 0; step < 12 && at !== longest; step += 1) {
+    await page.keyboard.press(at < longest ? 'ArrowDown' : 'ArrowUp')
+    await page.waitForTimeout(160)
+    at = (await menuState(page)).active
+  }
+  if (at !== longest) throw new Missing(`could not highlight the longest row (active=${at}, longest=${longest})`)
+  const metrics = await page.evaluate(menuSelector => {
+    const menu = document.querySelector(menuSelector)
+    const list = menu.querySelector('.dsh-cli-menu-list')
+    const row = menu.querySelector('.dsh-cli-menu-row.is-active')
+    if (!row) return null
+    const label = row.querySelector('.dsh-cli-menu-row-label')
+    const rowRect = row.getBoundingClientRect()
+    const listRect = list.getBoundingClientRect()
+    return {
+      text: String(label ? label.textContent : row.textContent || '').trim(),
+      row: { scrollWidth: row.scrollWidth, clientWidth: row.clientWidth, scrollLeft: row.scrollLeft },
+      label: { scrollWidth: label.scrollWidth, clientWidth: label.clientWidth, scrollLeft: label.scrollLeft },
+      list: { scrollTop: list.scrollTop, scrollHeight: list.scrollHeight, clientHeight: list.clientHeight },
+      inside: rowRect.top >= listRect.top - 0.5 && rowRect.bottom <= listRect.bottom + 0.5,
+    }
+  }, MODEL_MENU)
+  if (metrics === null) throw new Missing('.dsh-cli-menu-row.is-active')
+  await page.screenshot({ path: '/tmp/menu-selected-scroll.png' }).catch(() => {})
+  const tailVisible = metrics.label.scrollWidth <= metrics.label.clientWidth
+    || metrics.label.scrollLeft >= metrics.label.scrollWidth - metrics.label.clientWidth - 1
+  // Shrink the viewport until the list must scroll, then move to the last row:
+  // the row has to stay inside the list without anyone calling scrollIntoView
+  // by hand.
+  const original = page.viewportSize()
+  await page.setViewportSize({ width: 1440, height: 480 })
+  await page.waitForTimeout(500)
+  for (let i = 0; i < 8; i += 1) {
+    await page.keyboard.press('ArrowDown')
+    await page.waitForTimeout(140)
+  }
+  const bottom = await page.evaluate(menuSelector => {
+    const menu = document.querySelector(menuSelector)
+    const list = menu.querySelector('.dsh-cli-menu-list')
+    const row = menu.querySelector('.dsh-cli-menu-row.is-active')
+    const rows = Array.from(menu.querySelectorAll('.dsh-cli-menu-row'))
+    const rowRect = row.getBoundingClientRect()
+    const listRect = list.getBoundingClientRect()
+    return {
+      index: rows.indexOf(row), count: rows.length,
+      scrollTop: list.scrollTop, scrollHeight: list.scrollHeight, clientHeight: list.clientHeight,
+      inside: rowRect.top >= listRect.top - 0.5 && rowRect.bottom <= listRect.bottom + 0.5,
+    }
+  }, MODEL_MENU)
+  await page.setViewportSize({ width: original.width, height: original.height })
+  await page.waitForTimeout(400)
+  const vertical = bottom.scrollHeight > bottom.clientHeight
+    && bottom.scrollTop > 0 && bottom.inside && bottom.index === bottom.count - 1
+  return {
+    ok: metrics.inside && tailVisible && metrics.row.scrollLeft === 0 && vertical,
+    measured: `text=${JSON.stringify(metrics.text)}`
+      + ` row[${metrics.row.scrollWidth}/${metrics.row.clientWidth} left=${metrics.row.scrollLeft}]`
+      + ` label[${metrics.label.scrollWidth}/${metrics.label.clientWidth} left=${metrics.label.scrollLeft}]`
+      + ` inside=${metrics.inside} tailVisible=${tailVisible}`
+      + ` narrow[list ${bottom.clientHeight}/${bottom.scrollHeight} top=${bottom.scrollTop} inside=${bottom.inside} row=${bottom.index + 1}/${bottom.count}]`,
   }
 })
 
