@@ -1788,6 +1788,174 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
       return Math.min(max, Math.round(Math.max(0, Math.min(1, value)) * max))
     }
 
+    /* --------------------------------------------------- pane layout core
+       Four rules, all pure so test/render.mjs can falsify them without a DOM:
+       a drop on the tab strip moves the session into that pane, a drop in an
+       edge band splits there, everything else does nothing, and no session may
+       ever sit in two panes. A pane that loses its last tab is recycled, never
+       left behind as an empty shell. */
+
+    /** Hard cap on panes, one number for both orientations. */
+    const PANE_MAX = 9
+    /** The edge band of a pane that splits instead of doing nothing (25%). */
+    const PANE_EDGE_RATIO = 0.25
+    /** New pane keys are unique even when two splits land in the same ms. */
+    let paneKeySeq = 0
+    function nextPaneKey() {
+      paneKeySeq += 1
+      return `k${Date.now().toString(36)}${paneKeySeq.toString(36)}`
+    }
+
+    /** Every session id that appears in more than one pane (dedupe audit). */
+    function paneDuplicates(list) {
+      const seen = new Set()
+      const duplicates = []
+      for (const pane of Array.isArray(list) ? list : []) {
+        const tabs = pane && Array.isArray(pane.tabs) ? pane.tabs : []
+        for (const id of tabs) {
+          if (seen.has(id)) {
+            if (!duplicates.includes(id)) duplicates.push(id)
+          } else {
+            seen.add(id)
+          }
+        }
+      }
+      return duplicates
+    }
+
+    /** Active tab after `tabs` lost entries: keep it when it survived. */
+    function paneActiveOf(pane, tabs) {
+      return tabs.includes(pane.active) ? pane.active : tabs[0]
+    }
+
+    /** Drop every pane that has no tabs. The last pane is kept: the layout
+        always has something to show, even when the picker is the only thing
+        left in it. */
+    function recyclePanes(list) {
+      const panesIn = Array.isArray(list) ? list : []
+      const kept = panesIn.filter(pane => !Array.isArray(pane.tabs) || pane.tabs.length > 0)
+      return kept.length > 0 ? kept : panesIn.slice(0, 1)
+    }
+
+    /** Move `id` into `targetKey`'s tab strip (merge), never copy it: the id is
+        stripped from every pane first, so one session lives in one pane. */
+    function paneMoveToPane(list, targetKey, id) {
+      const panesIn = Array.isArray(list) ? list : []
+      const targetIndex = panesIn.findIndex(pane => pane && pane.key === targetKey)
+      if (targetIndex < 0 || id === null || id === undefined) return { list: panesIn, changed: false }
+      const target = panesIn[targetIndex]
+      const elsewhere = panesIn.some((pane, index) => index !== targetIndex
+        && Array.isArray(pane.tabs) && pane.tabs.includes(id))
+      const alreadyHere = Array.isArray(target.tabs) && target.tabs.includes(id)
+      if (alreadyHere && !elsewhere) {
+        if (target.active === id) return { list: panesIn, changed: false }
+        return { list: panesIn.map((pane, index) => (index === targetIndex ? { ...pane, active: id } : pane)), changed: true }
+      }
+      const next = panesIn
+        .map((pane, index) => {
+          if (index === targetIndex) {
+            const tabs = (Array.isArray(pane.tabs) ? pane.tabs : []).filter(tab => tab !== id).concat(id)
+            return { ...pane, tabs, active: id }
+          }
+          if (!Array.isArray(pane.tabs) || !pane.tabs.includes(id)) return pane
+          const tabs = pane.tabs.filter(tab => tab !== id)
+          return { ...pane, tabs, active: paneActiveOf(pane, tabs) }
+        })
+        .filter((pane, index) => index === targetIndex || (Array.isArray(pane.tabs) ? pane.tabs.length > 0 : true))
+      return { list: next, changed: true }
+    }
+
+    /** Split `id` out of its pane onto `side` of `targetKey`. Returns
+        `{ list, changed, capped }`; the cap is decided BEFORE anything is
+        inserted, so the caller can show one notice instead of trimming a pane
+        that already exists. */
+    function paneSplit(list, targetKey, id, side) {
+      const panesIn = Array.isArray(list) ? list : []
+      const targetIndex = panesIn.findIndex(pane => pane && pane.key === targetKey)
+      if (targetIndex < 0) return { list: panesIn, changed: false, capped: false }
+      const edge = side === 'left' || side === 'top' || side === 'bottom' ? side : 'right'
+      // A tab that lives in no pane yet (the caller knows the session) is still
+      // splittable: it is inserted, never copied, because it is not elsewhere.
+      const source = panesIn.find(pane => Array.isArray(pane.tabs) && pane.tabs.includes(id))
+      // Moving the only tab of the target pane out of it cannot grow the
+      // layout: the source is the target and emptying it only recycles it.
+      if (source !== undefined && source.key === targetKey
+        && (Array.isArray(source.tabs) ? source.tabs.length : 0) <= 1) {
+        return { list: panesIn, changed: false, capped: false }
+      }
+      // Remove first (dedupe + recycle), then decide the cap on that result.
+      const rest = recyclePanes(panesIn.map(pane => {
+        if (!Array.isArray(pane.tabs) || !pane.tabs.includes(id)) return pane
+        const tabs = pane.tabs.filter(tab => tab !== id)
+        return { ...pane, tabs, active: paneActiveOf(pane, tabs) }
+      }))
+      if (rest.length === 1 && rest[0].tabs.length === 0) return { list: panesIn, changed: false, capped: false }
+      if (rest.length + 1 > PANE_MAX) return { list: panesIn, changed: false, capped: true }
+      const anchor = rest.findIndex(pane => pane.key === targetKey)
+      const at = anchor < 0 ? rest.length : anchor + (edge === 'left' || edge === 'top' ? 0 : 1)
+      const fresh = { key: nextPaneKey(), tabs: [id], active: id, mode: source === undefined ? undefined : source.mode }
+      return { list: rest.slice(0, at).concat(fresh, rest.slice(at)), changed: true, capped: false }
+    }
+
+    /** The one cleaning step between the draft and the wire for a prompt.
+        The user's line breaks ARE the message: `\n` survives, CRLF becomes LF,
+        three or more blank lines collapse to two (a pasted wall of blanks),
+        leading/trailing whitespace and image sentinels are removed, and no
+        horizontal space is turned into a line break. */
+    function submitText(raw) {
+      const source = typeof raw === 'string'
+        ? raw
+        : String(raw === undefined || raw === null ? '' : raw)
+      return stripImageSlots(source)
+        .replace(/\[img#[^\]]+\]/g, ' ')
+        .replace(/\r\n?/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .split('\n')
+        .map(line => line.replace(/[ \t]+$/, ''))
+        .join('\n')
+        .trim()
+    }
+
+    /** Which drop a pointer inside a pane means: `{ mode:'merge' }` on the tab
+        strip, `{ mode:'split', side }` inside the 25% edge band, else null
+        (invalid: the drop does nothing at all). */
+    function paneDropAction(paneRect, headRect, point) {
+      const rectOf = value => {
+        if (!value) return null
+        const left = Number(value.left)
+        const top = Number(value.top)
+        const width = Number(value.width)
+        const height = Number(value.height)
+        if (!Number.isFinite(left) || !Number.isFinite(top)) return null
+        const w = Number.isFinite(width) ? width : Number(value.right) - left
+        const h = Number.isFinite(height) ? height : Number(value.bottom) - top
+        if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null
+        return { left, top, width: w, height: h, right: left + w, bottom: top + h }
+      }
+      const rect = rectOf(paneRect)
+      if (rect === null) return null
+      const x = Number(point && point.clientX)
+      const y = Number(point && point.clientY)
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+      if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null
+      const head = rectOf(headRect)
+      if (head !== null && y >= head.top - 1 && y <= Math.min(head.bottom + 2, rect.bottom)) {
+        return { mode: 'merge' }
+      }
+      const ratio = {
+        left: (x - rect.left) / rect.width,
+        top: (y - rect.top) / rect.height,
+        right: (rect.right - x) / rect.width,
+        bottom: (rect.bottom - y) / rect.height,
+      }
+      let best = null
+      for (const side of ['left', 'top', 'right', 'bottom']) {
+        if (ratio[side] > PANE_EDGE_RATIO) continue
+        if (best === null || ratio[side] < ratio[best]) best = side
+      }
+      return best === null ? null : { mode: 'split', side: best }
+    }
+
   const api = {
     asText,
     describeEnd,
@@ -1853,6 +2021,14 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     normalizePromptEntry,
     embedFallbackReason,
     createEmbedReferenceRegistry,
+    PANE_MAX,
+    PANE_EDGE_RATIO,
+    paneDuplicates,
+    recyclePanes,
+    paneMoveToPane,
+    paneSplit,
+    paneDropAction,
+    submitText,
   }
   return api
 })()
@@ -4692,7 +4868,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.23'
+    const VERSION = '1.0.24'
 
     // ---------------------------------------------------------------------- css
 
@@ -4841,6 +5017,14 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-pane-menu-empty { color: var(--dcli-subtle); font-size: 12px; padding: 6px 8px; }
 .dsh-cli-pane-empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; position: relative; }
 .dsh-cli-pane-pick { border: 1px dashed var(--dsw-alias-border-l2); border-radius: var(--dcli-radius); background: none; color: var(--dsw-alias-label-secondary); font: inherit; padding: 10px 16px; cursor: pointer; }
+/* The host window is translucent (vibrancy material + its tint), so every
+   surface this panel paints must be OPAQUE or the desktop material shows
+   through as a grey veil. The token is opaque in both shipped themes; the
+   fallback is the same white the host resolves it to when the token is not
+   defined (an isolated profile). Themed, never a hard-coded white: a dark
+   theme gets its own value from the same variable. */
+.dsh-cli-root, .dsh-cli-content, .dsh-cli-composer, .dsh-cli-pane {
+  background: var(--dsw-alias-bg-base, #ffffff); }
 .dsh-cli-panes { display: flex; flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; min-height: 0; gap: 4px; padding: var(--dcli-pad-x); position: relative; overflow: auto; background: var(--dcli-surface-2); }
 /* Zero layout width: the 2px line and the 6px drag zone are painted by
    pseudo-elements, so the panes keep their 4px gap instead of paying 8px for
@@ -4853,7 +5037,23 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-pane-splitter-column::before { content: ''; position: absolute; left: 0; right: 0; top: -3px; bottom: -3px; cursor: row-resize; }
 .dsh-cli-pane-splitter-column::after { content: ''; position: absolute; left: 6px; right: 6px; top: -1px; height: 2px; width: auto; border-radius: 1px; background: var(--dcli-border-strong); }
 .dsh-cli-pane-splitter-column:hover::after { background: var(--dsw-alias-brand-primary); }
-.dsh-cli-pane[data-drop-side] { outline: 2px dashed var(--dsw-alias-brand-primary); outline-offset: -3px; }
+/* Drop feedback: the same pane element reports which gesture the pointer
+   means, so the user can tell "merge into this tab strip" from "split on this
+   edge" before releasing. Both indicators reuse the brand color only. */
+.dsh-cli-pane[data-drop-mode="merge"] { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px;
+  background: var(--dsw-alias-bg-brand-light, #EDF3FE); }
+.dsh-cli-pane[data-drop-mode="split"] { outline: 2px dashed var(--dsw-alias-brand-primary); outline-offset: -3px; }
+.dsh-cli-pane[data-drop-mode="split"]::after { content: ''; position: absolute; z-index: 4; pointer-events: none;
+  background: var(--dsw-alias-brand-primary); opacity: 0.85; }
+.dsh-cli-pane[data-drop-mode="split"][data-drop-side="left"]::after { left: 0; top: 0; bottom: 0; width: 4px; }
+.dsh-cli-pane[data-drop-mode="split"][data-drop-side="right"]::after { right: 0; top: 0; bottom: 0; width: 4px; }
+.dsh-cli-pane[data-drop-mode="split"][data-drop-side="top"]::after { top: 0; left: 0; right: 0; height: 4px; }
+.dsh-cli-pane[data-drop-mode="split"][data-drop-side="bottom"]::after { bottom: 0; left: 0; right: 0; height: 4px; }
+/* One visible line when a drop is refused by the pane cap. */
+.dsh-cli-panes-notice { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 30;
+  max-width: 60%; padding: 4px 12px; border: 1px solid var(--dsw-alias-border-l2, #e3e6ea); border-radius: 999px;
+  background: var(--dsw-alias-bg-base, #ffffff); color: var(--dsw-alias-label-primary);
+  box-shadow: 0 4px 16px var(--dcli-shadow-2); font-size: 11.5px; line-height: 1.5; pointer-events: none; }
 .dsh-cli-pane { flex: 1 1 0; min-width: 0; min-height: 0; max-height: 100%; display: flex;
   flex-direction: column; border: 1px solid var(--dcli-border-strong); border-radius: 6px;
   overflow: visible; position: relative; background: var(--dcli-surface);
@@ -5769,14 +5969,19 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     /** Open CLI sessions, kept across panel unmounts so tabs survive navigation. */
     const TABS = { list: [], listeners: new Set() }
     const TABS_KEY = 'dsh-cli.tabs'
+    /* One more session than the pane cap: a full 9-pane layout must still be
+       able to keep a second tab in one pane, otherwise the 10th-pane refusal
+       can never be reached and the cap is dead code. The tab strip itself
+       still paints the most recent eight. */
+    const TAB_LIST_MAX = CORE.PANE_MAX + 1
     try {
       const saved = JSON.parse(localStorage.getItem(TABS_KEY) || '[]')
-      if (Array.isArray(saved)) TABS.list.push(...saved.filter(id => typeof id === 'string').slice(-8))
+      if (Array.isArray(saved)) TABS.list.push(...saved.filter(id => typeof id === 'string').slice(-TAB_LIST_MAX))
     } catch {
       // Storage is optional.
     }
     function touchTabs() {
-      try { localStorage.setItem(TABS_KEY, JSON.stringify(TABS.list.slice(-8))) } catch { /* optional */ }
+      try { localStorage.setItem(TABS_KEY, JSON.stringify(TABS.list.slice(-TAB_LIST_MAX))) } catch { /* optional */ }
       for (const listener of TABS.listeners) listener()
     }
     function addTab(id) {
@@ -5784,7 +5989,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       TABS.list.push(id)
       // Keep the list itself bounded, otherwise closing a tab appears to do nothing
       // while the render still slices the last eight.
-      while (TABS.list.length > 8) TABS.list.shift()
+      while (TABS.list.length > TAB_LIST_MAX) TABS.list.shift()
       touchTabs()
     }
     function dropTab(id) {
@@ -8949,7 +9154,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               // Declared before the queue branch: React may evaluate a state
               // updater eagerly, and a temporal-dead-zone read of cleanText threw
               // away the whole send whenever a turn was running.
-              const cleanText = expandedText.replace(/\[img#[^\]]+\]/g, ' ').replace(/\s+/g, ' ').trim()
+              // The user's line breaks are the message: `submitText` keeps
+              // `\n` and never folds a newline into a space.
+              const cleanText = CORE.submitText(expandedText)
               let running = false
               try { running = face.getSnapshot().running === true } catch { running = false }
               if (running) {
@@ -10457,31 +10664,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               if (event.defaultPrevented) return
               const sessionDropped = event.dataTransfer && event.dataTransfer.getData('text/dsh-session')
               if (sessionDropped) {
+                // A session drag is owned by the pane wrapper it lands on: only
+                // that node knows whether the pointer means "merge into this
+                // tab strip" or "split on this edge". Blank space outside any
+                // pane does nothing at all (no phantom pane, no clone).
                 event.preventDefault()
-                // Inside a pane the pane wrapper owns the drop: it knows which edge
-                // the drag targeted and moves the tab exactly once. Splitting here
-                // too produced two panes (1 → 3) from a single drop.
-                const pane = event.currentTarget && event.currentTarget.closest
-                  ? event.currentTarget.closest('.dsh-cli-pane')
-                  : null
-                if (pane === null && props.onSplit) {
-                  // Outside a pane there is no wrapper to read the edge, so derive
-                  // it here and hand it over: `right` is the safe default, never a
-                  // stale stacked flag.
-                  let side = 'right'
-                  const rect = event.currentTarget && event.currentTarget.getBoundingClientRect
-                    ? event.currentTarget.getBoundingClientRect()
-                    : null
-                  if (rect && rect.width > 0 && rect.height > 0) {
-                    const dx = Math.max(0, Math.min(rect.width, Number(event.clientX) - rect.left))
-                    const dy = Math.max(0, Math.min(rect.height, Number(event.clientY) - rect.top))
-                    const horizontal = Math.min(dx, rect.width - dx) < Math.min(dy, rect.height - dy)
-                    side = horizontal
-                      ? (dx < rect.width / 2 ? 'left' : 'right')
-                      : (dy < rect.height / 2 ? 'top' : 'bottom')
-                  }
-                  props.onSplit(sessionDropped, side)
-                }
                 return
               }
               const files = event.dataTransfer && event.dataTransfer.files
@@ -10728,6 +10915,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.notReady': 'session is still opening — the draft is kept, press Enter again',
         'panel.split': 'split this session into a new pane',
         'panel.addSession': 'add a session to this pane',
+        'panel.splitCapped': 'at most {max} panes — this drop was refused',
         'panel.pickSession': '＋ choose a session',
         'panel.modeHint': 'switch this session between native, cards and log',
         'panel.embedFailed': 'host conversation view unavailable — showing the built-in native renderer',
@@ -11060,6 +11248,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'overlay.openedFrom': '来自',
         'panel.direction': '在并排与上下叠放之间切换',
         'panel.addSession': '把会话加入这一格',
+        'panel.splitCapped': '最多 {max} 个窗格，本次拖放已拒绝',
         'panel.pickSession': '＋ 选择一个会话',
         'panel.modeHint': '切换该会话的原生/卡片/日志显示',
         'panel.embedFailed': '宿主会话视图不可用 — 已回落到内置 native 渲染',
@@ -11487,14 +11676,29 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       function CliMulti(props) {
         const loaded = React.useRef(null)
         if (loaded.current === null) loaded.current = loadPanes()
-        const normalize = list => list
-          .map(item => (typeof item === 'string' ? { key: `k${item}`, tabs: [item], active: item } : item))
-          .filter(item => item && Array.isArray(item.tabs))
-          .map(item => {
-            const tabs = item.tabs.filter(id => TABS.list.includes(id))
-            const mode = item.mode === undefined ? undefined : normalizeMode(item.mode)
-            return { key: item.key || `k${tabs[0] || Math.random()}`, tabs, active: tabs.includes(item.active) ? item.active : tabs[0], mode }
-          })
+        const normalize = list => {
+          const mapped = list
+            .map(item => (typeof item === 'string' ? { key: `k${item}`, tabs: [item], active: item } : item))
+            .filter(item => item && Array.isArray(item.tabs))
+            .map(item => {
+              const tabs = item.tabs.filter(id => TABS.list.includes(id))
+              const mode = item.mode === undefined ? undefined : normalizeMode(item.mode)
+              return { key: item.key || `k${tabs[0] || Math.random()}`, tabs, active: tabs.includes(item.active) ? item.active : tabs[0], mode }
+            })
+          // A stored layout may predate the dedupe rule: one session must not be
+          // restored into two panes, and empty panes are recycled on load too.
+          const seen = new Set()
+          return CORE.recyclePanes(mapped
+            .map(pane => {
+              const tabs = pane.tabs.filter(id => {
+                if (seen.has(id)) return false
+                seen.add(id)
+                return true
+              })
+              return { ...pane, tabs, active: tabs.includes(pane.active) ? pane.active : tabs[0] }
+            })
+            .filter(pane => pane.tabs.length > 0))
+        }
         const [panes, setPanes] = React.useState(() => {
           const restored = normalize(loaded.current.list || [])
           return restored.length > 0 ? restored : [{ key: 'main', tabs: [], active: null, mode: undefined }]
@@ -11542,63 +11746,76 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const update = (key, patch) => setPanes(list => {
           setTouched(true)
           const next = list.map(pane => (pane.key === key ? { ...pane, ...patch(pane) } : pane))
-          return next.filter(pane => pane.tabs.length > 0 || next.length === 1)
+          // Recycling lives in one place: a pane that lost its last tab never
+          // survives as an empty shell.
+          return CORE.recyclePanes(next)
         })
-        const addTab = (key, id) => update(key, pane => (pane.tabs.includes(id) ? {} : { tabs: pane.tabs.concat(id), active: id }))
+        /** A cap refusal is a visible one-liner, never a silent no-op. */
+        const [capNotice, setCapNotice] = React.useState('')
+        React.useEffect(() => {
+          if (capNotice === '') return undefined
+          const timer = setTimeout(() => setCapNotice(''), 2600)
+          return () => clearTimeout(timer)
+        }, [capNotice])
+        const evenWeights = count => Array.from({ length: count }, () => 1)
+        /** Put `id` in `key` and activate it; the session leaves any other pane
+            first, so it can never sit in two panes at once. */
+        const claim = (key, id) => {
+          const result = CORE.paneMoveToPane(panes, key, id)
+          if (result.changed !== true) return
+          setTouched(true)
+          setPanes(result.list)
+          if (result.list.length !== panes.length || weights.length !== result.list.length) {
+            setWeights(evenWeights(result.list.length))
+          }
+        }
+        const addTab = (key, id) => claim(key, id)
         const dropTab = (key, id) => update(key, pane => {
           const tabs = pane.tabs.filter(item => item !== id)
           return { tabs, active: tabs.includes(pane.active) ? pane.active : tabs[0] }
         })
-        const splitPane = (id, side, sourceKey) => {
+        /** Drop on the tab strip: merge into that pane, then recycle the source
+            pane when it is empty. */
+        const mergeInto = (targetKey, id) => {
           if (!TABS.list.includes(id)) return
-          // `right` is the default: a drop that carries no edge must not inherit the
-          // previous layout's stacked flag.
-          const edge = side === 'left' || side === 'right' || side === 'top' || side === 'bottom' ? side : 'right'
-          setStacked(edge === 'top' || edge === 'bottom')
-          setPanes(list => {
-            if (list.length >= 9) return list
-            const sourcePane = typeof sourceKey === 'string' ? list.find(pane => pane.key === sourceKey) : undefined
-            // Move, never copy: the same session may not sit in two panes.
-            const rest = list
-              .map(pane => {
-                if (!pane.tabs.includes(id)) return pane
-                const tabs = pane.tabs.filter(item => item !== id)
-                return { ...pane, tabs, active: tabs.includes(pane.active) ? pane.active : tabs[0] }
-              })
-              .filter(pane => pane.tabs.length > 0 || list.length === 1)
-            const sourceIndex = typeof sourceKey === 'string'
-              ? rest.findIndex(pane => pane.key === sourceKey)
-              : -1
-            const index = sourceIndex >= 0 ? sourceIndex : rest.length
-            const before = edge === 'left' || edge === 'top'
-            const at = index + (before ? 0 : 1)
-            const fresh = { key: `k${Date.now().toString(36)}`, tabs: [id], active: id, mode: sourcePane ? sourcePane.mode : undefined }
-            return rest.slice(0, at).concat(fresh, rest.slice(at))
-          })
-          // Explicit split weights: a new pane starts with an even share instead of
-          // reusing the previous drag ratios.
-          setWeights(Array(panes.length + 1).fill(1))
+          const result = CORE.paneMoveToPane(panes, targetKey, id)
+          if (result.changed !== true) return
+          setTouched(true)
+          setPanes(result.list)
+          if (result.list.length !== panes.length || weights.length !== result.list.length) {
+            setWeights(evenWeights(result.list.length))
+          }
         }
-
-        const splitAt = (key, id, side) => {
+        /** Drop on a pane edge: split there, but decide the cap first. */
+        const splitAt = (targetKey, id, side) => {
+          if (!TABS.list.includes(id)) return
+          const result = CORE.paneSplit(panes, targetKey, id, side)
+          if (result.capped === true) {
+            setCapNotice(t('panel.splitCapped', { max: CORE.PANE_MAX }))
+            return
+          }
+          if (result.changed !== true) return
+          setTouched(true)
+          // `right` is the default: a drop that carries no edge must not inherit
+          // the previous layout's stacked flag.
           setStacked(side === 'top' || side === 'bottom')
-          // A new pane starts with an even share; old drag ratios must not leak in.
-          setWeights(Array(panes.length + 1).fill(1))
-          setPanes(list => {
-            if (list.length >= 9) return list
-            const index = list.findIndex(pane => pane.key === key)
-            if (index < 0) return list
-            const before = side === 'left' || side === 'top'
-            const source = list[index]
-            const rest = list.map(pane => {
-              if (pane.key !== key) return pane
-              const tabs = pane.tabs.filter(item => item !== id)
-              return { ...pane, tabs, active: tabs.includes(pane.active) ? pane.active : tabs[0] }
-            })
-            const fresh = { key: `k${Date.now().toString(36)}`, tabs: [id], active: id, mode: source.mode }
-            const at = index + (before ? 0 : 1)
-            return rest.slice(0, at).concat(fresh, rest.slice(at))
-          })
+          setPanes(result.list)
+          if (result.list.length !== panes.length || weights.length !== result.list.length) {
+            setWeights(evenWeights(result.list.length))
+          }
+        }
+        /** The tab strip is the merge target, the 25% edge band splits, and a
+            blank area inside the pane does nothing at all. */
+        const dropActionOf = (node, event) => {
+          const rect = node && typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null
+          const head = node && typeof node.querySelector === 'function' ? node.querySelector('.dsh-cli-pane-head') : null
+          const headRect = head && typeof head.getBoundingClientRect === 'function' ? head.getBoundingClientRect() : null
+          return CORE.paneDropAction(rect, headRect, { clientX: event && event.clientX, clientY: event && event.clientY })
+        }
+        const isSessionDrag = event => {
+          const transfer = event && event.dataTransfer
+          if (!transfer) return false
+          try { return Array.from(transfer.types || []).includes('text/dsh-session') } catch { return false }
         }
 
         const titleOf = id => {
@@ -11653,27 +11870,46 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             ? { flex: `${weights.length === panes.length ? weights[panes.indexOf(pane)] : 1 / panes.length} 1 0px` }
             : undefined,
           onDragOver: event => {
-            if (!event.dataTransfer || !Array.from(event.dataTransfer.types || []).includes('text/dsh-session')) return
+            if (!isSessionDrag(event)) return
+            const action = dropActionOf(event.currentTarget, event)
+            const dataset = event.currentTarget.dataset
+            if (action === null) {
+              // Invalid/blank area: claim no drop at all, so the browser shows
+              // the "no drop" cursor and nothing is created.
+              if (dataset) { delete dataset.dropMode; delete dataset.dropSide }
+              return
+            }
             event.preventDefault()
-            const rect = event.currentTarget.getBoundingClientRect()
-            const dx = event.clientX - rect.left
-            const dy = event.clientY - rect.top
-            const vertical = Math.min(dy, rect.height - dy) < Math.min(dx, rect.width - dx)
-            const before = vertical ? dy < rect.height / 2 : dx < rect.width / 2
-            event.currentTarget.dataset.dropSide = vertical ? (before ? 'top' : 'bottom') : (before ? 'left' : 'right')
+            if (dataset) {
+              dataset.dropMode = action.mode
+              if (action.mode === 'split') dataset.dropSide = action.side
+              else delete dataset.dropSide
+            }
           },
           onDragLeave: event => {
-            delete event.currentTarget.dataset.dropSide
+            const dataset = event.currentTarget && event.currentTarget.dataset
+            if (dataset) { delete dataset.dropMode; delete dataset.dropSide }
           },
           onDrop: event => {
             const dropped = event.dataTransfer && event.dataTransfer.getData('text/dsh-session')
-            if (!dropped) return
+            const dataset = event.currentTarget && event.currentTarget.dataset
+            if (!dropped) {
+              if (dataset) { delete dataset.dropMode; delete dataset.dropSide }
+              return
+            }
+            // The dragover pass already classified this pointer; recompute only
+            // when it did not run (tests, synthetic drops).
+            let action = null
+            if (dataset && dataset.dropMode === 'merge') action = { mode: 'merge' }
+            else if (dataset && dataset.dropMode === 'split') action = { mode: 'split', side: dataset.dropSide || 'right' }
+            if (action === null) action = dropActionOf(event.currentTarget, event)
+            if (dataset) { delete dataset.dropMode; delete dataset.dropSide }
+            if (action === null) return
             event.preventDefault()
             event.stopPropagation()
-            const side = event.currentTarget.dataset.dropSide || 'right'
-            delete event.currentTarget.dataset.dropSide
             if (!TABS.list.includes(dropped)) return
-            splitAt(pane.key, dropped, side)
+            if (action.mode === 'merge') mergeInto(pane.key, dropped)
+            else splitAt(pane.key, dropped, action.side)
           },
         }, [
           h('div', { key: 'head', className: 'dsh-cli-pane-head' }, [
@@ -11718,14 +11954,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               paneKey: pane.key,
               mode: paneMode === undefined ? undefined : normalizeMode(paneMode),
               onModeSelect: next => setModes(map => ({ ...map, [pane.active]: normalizeMode(next) })),
-              onSplit: (id, side) => splitPane(id, side, pane.key),
-              onSession: id => update(pane.key, p => (p.tabs.length === 0 ? { tabs: [id], active: id } : {})),
-              onSwitch: id => update(pane.key, p => ({
-                tabs: p.tabs.includes(id) ? p.tabs : p.tabs.concat(id),
-                active: id,
-              })),
+              onSplit: (id, side) => splitAt(pane.key, id, side),
+              onSession: id => claim(pane.key, id),
+              onSwitch: id => claim(pane.key, id),
             }))]))
         })
+        if (capNotice !== '') {
+          nodes.push(h('div', { key: 'cap-notice', className: 'dsh-cli-panes-notice', role: 'status' }, capNotice))
+        }
         return h('div', {
           className: `dsh-cli-panes${stacked ? ' dsh-cli-panes-column' : ''}${panes.length === 1 ? ' dsh-cli-panes-single' : ''}${panes.length >= 3 ? ' dsh-cli-panes-three' : ''}`,
         }, nodes)

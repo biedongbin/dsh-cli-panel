@@ -2665,6 +2665,234 @@ check('L1', 'slash palette active row stays visible', async ctx => {
   }
 })
 
+/* ---------------- M1–M3: pane drag semantics (1.0.24) ------------------ */
+
+/** Read the split layout straight from the DOM: pane count, every tab id in
+ *  every pane, empty shells, duplicates, and the composer/pane rectangles. */
+async function paneReadout(page) {
+  return page.evaluate(() => {
+    const panes = Array.from(document.querySelectorAll('.dsh-cli-pane'))
+    const ids = []
+    const rects = []
+    const backgrounds = []
+    let composerOverflow = 0
+    let worstGap = -Infinity
+    for (const pane of panes) {
+      const paneRect = pane.getBoundingClientRect()
+      const tabs = Array.from(pane.querySelectorAll('.dsh-cli-pane-tab')).map(tab => tab.getAttribute('title'))
+      ids.push(...tabs)
+      const composer = pane.querySelector('.dsh-cli-composer')
+      const composerRect = composer ? composer.getBoundingClientRect() : null
+      if (composerRect) {
+        const gap = composerRect.bottom - paneRect.bottom
+        worstGap = Math.max(worstGap, gap)
+        if (gap > 1) composerOverflow += 1
+      }
+      rects.push({ tabs: tabs.length, height: +paneRect.height.toFixed(1), composerBottom: composerRect ? +composerRect.bottom.toFixed(1) : null })
+      const surfaces = [pane, pane.querySelector('.dsh-cli-root'), pane.querySelector('.dsh-cli-content')].filter(Boolean)
+      backgrounds.push(...surfaces.map(node => String(getComputedStyle(node).backgroundColor)))
+    }
+    const root = document.querySelector('.dsh-cli-root')
+    const rootBackground = root ? String(getComputedStyle(root).backgroundColor) : null
+    const seen = new Set()
+    const duplicates = []
+    for (const id of ids) {
+      if (seen.has(id) && !duplicates.includes(id)) duplicates.push(id)
+      seen.add(id)
+    }
+    const opaque = value => {
+      const text = String(value || '')
+      const match = /rgba?\(([^)]+)\)/.exec(text)
+      if (match === null) return text === 'transparent' ? false : true
+      const parts = match[1].split(',').map(part => Number(part.trim()))
+      return parts.length < 4 || parts[3] === 1
+    }
+    return {
+      panes: panes.length,
+      ids,
+      duplicates,
+      empty: panes.filter(pane => pane.querySelectorAll('.dsh-cli-pane-tab').length === 0).length,
+      rects,
+      composerOverflow,
+      worstGap: worstGap === -Infinity ? null : +worstGap.toFixed(1),
+      rootBackground,
+      backgrounds,
+      opaqueCount: backgrounds.filter(opaque).length,
+      backgroundCount: backgrounds.length,
+      notice: (document.querySelector('.dsh-cli-panes-notice') || {}).textContent || '',
+    }
+  })
+}
+
+/** Seed a layout the way the panel persists it, then reload into it. */
+async function seedPanes(page, list, tabs) {
+  await page.evaluate(payload => {
+    localStorage.setItem('dsh-cli.panes', JSON.stringify({ list: payload.list, stacked: false, weights: [] }))
+    localStorage.setItem('dsh-cli.tabs', JSON.stringify(payload.tabs))
+  }, { list, tabs })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await page.waitForTimeout(2500)
+  if (await page.locator('.dsh-cli-root').count() === 0) {
+    const entry = page.locator('div[class*="panelEntry"]', { hasText: 'CLI' }).first()
+    if (await entry.count() > 0) await entry.click({ timeout: 5000 }).catch(() => {})
+    await page.waitForTimeout(2000)
+  }
+}
+
+/** A real HTML5 drag: dragstart on the tab, dragover + drop on the pane at a
+ *  physical point ('merge' | 'right' | 'left' | 'top' | 'bottom'). */
+async function paneDrag(page, id, paneIndex, zone) {
+  return page.evaluate(({ id, paneIndex, zone }) => {
+    const panes = Array.from(document.querySelectorAll('.dsh-cli-pane'))
+    const pane = panes[paneIndex]
+    const tab = Array.from(document.querySelectorAll('.dsh-cli-pane-tab'))
+      .find(node => node.getAttribute('title') === id)
+    if (!pane || !tab) return { ok: false, reason: 'pane or tab missing' }
+    const transfer = new DataTransfer()
+    const fire = (node, type, clientX, clientY) => {
+      const event = new DragEvent(type, { bubbles: true, cancelable: true, clientX, clientY, dataTransfer: transfer })
+      node.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+    const rect = pane.getBoundingClientRect()
+    const head = pane.querySelector('.dsh-cli-pane-head')
+    const headRect = head ? head.getBoundingClientRect() : rect
+    let x = rect.left + rect.width / 2
+    let y = rect.top + rect.height / 2
+    if (zone === 'merge') { y = headRect.top + Math.min(10, headRect.height / 2) }
+    if (zone === 'right') { x = rect.right - 3; y = rect.top + rect.height / 2 }
+    if (zone === 'left') { x = rect.left + 3; y = rect.top + rect.height / 2 }
+    if (zone === 'top') { x = rect.left + rect.width / 2; y = rect.top + 3 }
+    if (zone === 'bottom') { x = rect.left + rect.width / 2; y = rect.bottom - 3 }
+    fire(tab, 'dragstart', rect.left + 4, rect.top + 4)
+    const overPrevented = fire(pane, 'dragover', x, y)
+    const indicator = { mode: pane.dataset.dropMode || null, side: pane.dataset.dropSide || null }
+    fire(pane, 'drop', x, y)
+    fire(tab, 'dragend', 0, 0)
+    return { ok: true, overPrevented, indicator }
+  }, { id, paneIndex, zone })
+}
+
+/** Run one M check with the pane fixture: two panes, one session each. */
+async function paneFixture(page, ids) {
+  await seedPanes(page, [
+    { key: 'main', tabs: [ids[0]], active: ids[0] },
+    { key: 'k2', tabs: [ids[1]], active: ids[1] },
+  ], ids)
+  return paneReadout(page)
+}
+
+check('M1', 'merge drag collapses to one pane, no copy', async ctx => {
+  const page = ctx.page
+  const ids = ctx.paneIds && ctx.paneIds.length >= 2 ? ctx.paneIds : ['m-a', 'm-b']
+  const seeded = await paneFixture(page, ids)
+  if (seeded.panes !== 2) throw new Missing(`seeded layout has ${seeded.panes} panes (want 2)`)
+  const drag = await paneDrag(page, ids[1], 0, 'merge')
+  await page.waitForTimeout(400)
+  const after = await paneReadout(page)
+  await page.screenshot({ path: '/tmp/split-merge.png' })
+  const ok = after.panes === 1 && after.duplicates.length === 0 && after.empty === 0
+    && after.ids.length === 2
+  return {
+    ok,
+    measured: `seeded=${seeded.panes} indicator=${JSON.stringify(drag.indicator)} after=${after.panes}`
+      + ` ids=${JSON.stringify(after.ids)} dup=${JSON.stringify(after.duplicates)} empty=${after.empty}`
+      + ` composerGap=${after.worstGap}`,
+  }
+})
+
+check('M2', 'three alternating drags stay deduped and capped', async ctx => {
+  const page = ctx.page
+  const ids = ctx.paneIds && ctx.paneIds.length >= 2 ? ctx.paneIds : ['m-a', 'm-b']
+  const seeded = await paneFixture(page, ids)
+  if (seeded.panes !== 2) throw new Missing(`seeded layout has ${seeded.panes} panes (want 2)`)
+  const steps = []
+  // 1 merge, 2 split, 3 merge — one tab dragged three times back and forth.
+  const zones = ['merge', 'right', 'merge']
+  for (const zone of zones) {
+    const panes = await page.evaluate(() => document.querySelectorAll('.dsh-cli-pane').length)
+    const drag = await paneDrag(page, ids[1], zone === 'merge' ? 0 : 0, zone)
+    await page.waitForTimeout(350)
+    const state = await paneReadout(page)
+    steps.push({ zone, indicator: drag.indicator, panes: state.panes, dup: state.duplicates, empty: state.empty })
+  }
+  await page.screenshot({ path: '/tmp/split-3x.png' })
+  // The cap: seed nine panes with ten session tabs, then ask for a tenth.
+  const capTabs = ids.concat(Array.from({ length: 8 }, (_, index) => `cap-${index}`))
+  const capPanes = [
+    { key: 'main', tabs: [capTabs[0], capTabs[1]], active: capTabs[1] },
+    ...Array.from({ length: 8 }, (_, index) => ({ key: `k${index + 2}`, tabs: [capTabs[index + 2]], active: capTabs[index + 2] })),
+  ].filter(pane => pane.tabs.every(id => id !== undefined))
+  await seedPanes(page, capPanes, capTabs.slice(0, 10))
+  const capBefore = await paneReadout(page)
+  if (capBefore.panes !== 9) throw new Missing(`cap fixture has ${capBefore.panes} panes (want 9); tabs=${JSON.stringify(capBefore.ids)}`)
+  await paneDrag(page, ids[1], 1, 'right')
+  await page.waitForTimeout(400)
+  const capAfter = await paneReadout(page)
+  await page.screenshot({ path: '/tmp/split-cap.png' })
+  const last = steps[steps.length - 1]
+  const ok = steps.every(step => step.dup.length === 0 && step.empty === 0)
+    && steps.every(step => step.panes <= 9)
+    && capAfter.panes === 9 && capAfter.notice !== ''
+  return {
+    ok,
+    measured: `steps=${JSON.stringify(steps)} capBefore=${capBefore.panes} capAfter=${capAfter.panes}`
+      + ` capNotice=${JSON.stringify(capAfter.notice.slice(0, 40))} dup=${JSON.stringify(capAfter.duplicates)}`
+      + ` empty=${capAfter.empty}`,
+  }
+})
+
+check('M3', 'opaque panel surfaces, composer inside its pane', async ctx => {
+  const page = ctx.page
+  const read = await page.evaluate(() => {
+    const panes = Array.from(document.querySelectorAll('.dsh-cli-pane'))
+    const root = document.querySelector('.dsh-cli-root')
+    const alphaOf = value => {
+      const text = String(value || '')
+      const match = /rgba?\(([^)]+)\)/.exec(text)
+      if (match === null) return text === 'transparent' ? 0 : 1
+      const parts = match[1].split(',').map(part => Number(part.trim()))
+      return parts.length < 4 ? 1 : parts[3]
+    }
+    const check = node => {
+      if (!node) return null
+      const background = String(getComputedStyle(node).backgroundColor)
+      return { background, alpha: alphaOf(background) }
+    }
+    const paneRows = panes.map(pane => {
+      const paneRect = pane.getBoundingClientRect()
+      const composer = pane.querySelector('.dsh-cli-composer')
+      const composerRect = composer ? composer.getBoundingClientRect() : null
+      return {
+        root: check(pane.querySelector('.dsh-cli-root')),
+        content: check(pane.querySelector('.dsh-cli-content')),
+        pane: check(pane),
+        gap: composerRect === null ? null : +(composerRect.bottom - paneRect.bottom).toFixed(1),
+      }
+    })
+    return {
+      panes: panes.length,
+      root: check(root),
+      content: check(root ? root.querySelector('.dsh-cli-content') : null),
+      composer: check(root ? root.querySelector('.dsh-cli-composer') : null),
+      paneRows,
+    }
+  })
+  await page.screenshot({ path: '/tmp/split-bg.png' })
+  const alphas = [read.root, read.content, read.composer, ...read.paneRows.flatMap(row => [row.root, row.content, row.pane])]
+    .filter(entry => entry !== null && entry !== undefined)
+  const transparent = alphas.filter(entry => entry.alpha !== 1)
+  const gaps = read.paneRows.map(row => row.gap).filter(gap => gap !== null)
+  const overflow = gaps.filter(gap => gap > 1)
+  const ok = read.panes > 0 && transparent.length === 0 && overflow.length === 0
+  return {
+    ok,
+    measured: `panes=${read.panes} root=${read.root ? read.root.background : 'null'} content=${read.content ? read.content.background : 'null'}`
+      + ` panesAlpha=${JSON.stringify(read.paneRows.map(row => row.pane && row.pane.alpha))}`
+      + ` transparent=${transparent.length}/${alphas.length} composerGapMax=${gaps.length === 0 ? 'n/a' : Math.max(...gaps)}`,
+  }
+})
+
 /* ---------------------------------------------------------------- main ---- */
 
 function summarize(fixture, fixtureState) {
@@ -2776,6 +3004,13 @@ async function main() {
       page,
       fixture: primary,
       url,
+      /** Two real session ids for the pane-drag checks (M1/M2). */
+      paneIds: (() => {
+        const first = primary && primary.id ? String(primary.id) : ''
+        const second = logFixture && logFixture.id ? String(logFixture.id) : ''
+        if (first === '' || second === '') return []
+        return first === second ? [first, `${first}-pane`] : [first, second]
+      })(),
       /** Long-injection samples gathered from every inspected session (C3). */
       injectionPool: Array.isArray(fixtureInfo.injectionPool) ? fixtureInfo.injectionPool : [],
       poolSize: fixtureInfo.poolSize || 0,

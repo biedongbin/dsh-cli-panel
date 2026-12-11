@@ -87,8 +87,10 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'imagePreviewSrc', 'imageNameOf', 'imageDataOf', 'imagePartOf',
   'imageRecordOf', 'imageRecordsForStorage', 'draftRecordOf', 'parseDraftRecord',
   'normalizePromptEntry', 'embedFallbackReason', 'createEmbedReferenceRegistry',
+  'PANE_MAX', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
+  'paneSplit', 'paneDropAction', 'submitText',
 ].sort())
-check('countLines stays a normal function beside the 64 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 64)
+check('countLines stays a normal function beside the 72 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 72)
 
 // The optional Host markdown facade: a module with MarkdownText wins, and
 // every failure mode (no loader, throw, renamed export) returns null.
@@ -1064,5 +1066,20 @@ equal('keep: 0 drops everything', REGISTRY.pruneScrollStore(tied, { keep: 0 }), 
 equal('an unstamped key is as recent as now', REGISTRY.pruneScrollStore([{ key: scrollKey('legacy', 'view') }, { key: scrollKey('new', 'view'), at: 100 }], { keep: 1, now: 200 }).map(entry => entry.key), [scrollKey('legacy', 'view')])
 check('the panel prunes the store on start-up', SRC.includes('pruneScrollStore(entries, { keep: 50, now: Date.now(), live: ids })'))
 check('a flush stamps the last-use time', SRC.includes('JSON.stringify({ ...last.snapshot, at: Date.now() })'))
+
+// ------------------------------------------------- submit text (newlines) ---
+// 1.0.24: the submit path used to run `.replace(/\s+/g, ' ')`, so a four-line
+// prompt reached the Host as one line. Newlines are the message.
+equal('submit keeps line breaks', CORE.submitText('line-A\nline-B\nline-C'), 'line-A\nline-B\nline-C')
+equal('submit never folds a newline into a space', CORE.submitText('a\nb').includes(' '), false)
+equal('submit counts two newlines for three lines', (CORE.submitText('a\nb\nc').match(/\n/g) || []).length, 2)
+equal('submit normalises CRLF', CORE.submitText('a\r\nb\r\nc'), 'a\nb\nc')
+equal('submit keeps one deliberate blank line', CORE.submitText('a\n\nb'), 'a\n\nb')
+equal('submit folds three-plus blank lines to one blank line', CORE.submitText('a\n\n\n\n\nb'), 'a\n\nb')
+equal('submit trims the ends only', CORE.submitText('  a\n b  '), 'a\n b')
+equal('submit drops image tokens', CORE.submitText('a[img#x]b'), 'a b')
+equal('submit drops the image sentinel', CORE.submitText('a\u2063b'), 'ab')
+check('the submit path calls the pure cleaner', SRC.includes('const cleanText = CORE.submitText(expandedText)'))
+check('the submit path no longer collapses whitespace', !SRC.includes("const cleanText = expandedText.replace(/\\[img#[^\\]]+\\]/g, ' ').replace(/\\s+/g, ' ').trim()"))
 
 console.log(`core assertions: ${passed} passed`)

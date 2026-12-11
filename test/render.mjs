@@ -876,7 +876,9 @@ if (paneNode !== undefined && rootNode !== undefined) {
   expect('a drop on pane content must not split from the panel root as well', paneCount(splitRun.getHtml()) === beforePanes)
   rootNode.props.onDrop(drop(() => null))
   splitRun.rerender()
-  expect('a drop outside a pane must still split exactly once', paneCount(splitRun.getHtml()) === beforePanes + 1)
+  // 1.0.24 semantics: blank space outside every pane is not a drop target, so
+  // it must not create a pane and must not clone the dragged session.
+  expect('a drop outside every pane must do nothing', paneCount(splitRun.getHtml()) === beforePanes)
   const copies = (splitRun.getHtml().match(/title="s1"/g) || []).length
   expect('the same session must not appear in two panes', copies === 1)
 }
@@ -908,20 +910,24 @@ const splitterAt = rowHtml.indexOf('class="dsh-cli-pane-splitter"')
 const secondPaneAt = rowHtml.indexOf('class="dsh-cli-pane"', firstPaneAt + 10)
 expect('the panes must render as [A][splitter][B]', firstPaneAt >= 0 && splitterAt > firstPaneAt && secondPaneAt > splitterAt)
 
-const dropOnPane = (built, id, side) => {
+const dropOnPane = (built, id, side, at = { clientX: 900, clientY: 300 }) => {
   const paneNode = built.getElements().find(node => node.type === 'div' && node.props.className === 'dsh-cli-pane')
   if (!paneNode || typeof paneNode.props.onDrop !== 'function') return false
-  paneNode.props.onDrop({
-    clientX: 900,
-    clientY: 300,
+  // The dragover pass sets the verdict on the pane element; the drop reads it.
+  const dataset = side === undefined ? {} : { dropMode: 'split', dropSide: side }
+  const event = {
+    clientX: at.clientX,
+    clientY: at.clientY,
     dataTransfer: { getData: kind => (kind === 'text/dsh-session' ? id : ''), types: ['text/dsh-session'] },
     currentTarget: {
-      dataset: { dropSide: side },
+      dataset,
+      querySelector: () => null,
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 600 }),
     },
     preventDefault() {},
     stopPropagation() {},
-  })
+  }
+  paneNode.props.onDrop(event)
   built.rerender()
   return true
 }
@@ -2288,6 +2294,207 @@ expect('F1: Ctrl+O in log mode opens the result fold',
   openChunks(foldOpened, 'dsh-cli-log-fold').length === 1)
 pressCtrlO(foldRun)
 expect('F1: a second Ctrl+O closes it again', openChunks(foldRun.rerender(), 'dsh-cli-log-fold').length === 0)
+
+
+// M1–M3 (1.0.24): a tab drag is a MOVE, never a clone; a pane that loses its
+// last tab is recycled; the pane cap is decided BEFORE anything is inserted.
+const PANE_CORE = globalThis.__DSH_CLI_CORE__ || {}
+const paneNodesOf = built => built.getElements().filter(node => node.type === 'div' && node.props.className === 'dsh-cli-pane')
+const sessionCopies = (html, id) => (html.match(new RegExp(`title="${id}"`, 'g')) || []).length
+const paneEvent = (node, dataset, at) => ({
+  clientX: at.clientX,
+  clientY: at.clientY,
+  dataTransfer: { getData: kind => (kind === 'text/dsh-session' ? at.id : ''), types: ['text/dsh-session'] },
+  currentTarget: {
+    dataset,
+    querySelector: () => (at.head === undefined ? null : { getBoundingClientRect: () => at.head }),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 600 }),
+  },
+  preventDefault() {},
+  stopPropagation() {},
+})
+
+// M1: dropping the right pane's tab on the left pane's tab strip MERGES: one
+// pane left, one copy of the session, no empty shell.
+const mergeRun = build('log', {
+  panes: [
+    { key: 'main', tabs: ['s1'], active: 's1' },
+    { key: 'k2', tabs: ['s2'], active: 's2' },
+  ],
+  tabs: ['s1', 's2'],
+  extraSessions: ['s2'],
+})
+mergeRun.rerender()
+const mergePane = paneNodesOf(mergeRun)[0]
+expect('M1: the merge fixture needs two panes', paneNodesOf(mergeRun).length === 2)
+mergePane.props.onDrop(paneEvent(mergePane, { dropMode: 'merge' }, { id: 's2', clientX: 40, clientY: 12 }))
+mergeRun.rerender()
+const mergeHtml = mergeRun.getHtml()
+expect('M1: a merge collapses the layout to one pane', paneNodesOf(mergeRun).length === 1)
+expect('M1: the merged session appears exactly once', sessionCopies(mergeHtml, 's2') === 1)
+expect('M1: the moved session is the active tab of the target pane', mergeHtml.includes('class="dsh-cli-pane-tab active" title="s2"'))
+expect('M1: the emptied source pane leaves no shell', !bareOf(mergeHtml).includes('dsh-cli-pane-empty'))
+expect('M1: the persisted layout has no duplicate session', (() => {
+  try {
+    const raw = JSON.parse(mergeRun.written.get('dsh-cli.panes'))
+    return raw.list.length === 1 && JSON.stringify(raw.list[0].tabs) === '["s1","s2"]'
+  } catch { return false }
+})())
+
+// M2: a split that empties the source recycles it and never copies the id.
+const splitMoveRun = build('log', {
+  panes: [
+    { key: 'main', tabs: ['s1'], active: 's1' },
+    { key: 'k2', tabs: ['s2'], active: 's2' },
+  ],
+  tabs: ['s1', 's2'],
+  extraSessions: ['s2'],
+})
+splitMoveRun.rerender()
+const splitMovePane = paneNodesOf(splitMoveRun)[0]
+const splitMoveEvent = paneEvent(splitMovePane, { dropMode: 'split', dropSide: 'right' }, { id: 's2', clientX: 980, clientY: 300 })
+splitMovePane.props.onDragOver(splitMoveEvent)
+expect('M2: dragging onto the right edge reports a split', splitMovePane.props.onDrop !== undefined
+  && splitMoveEvent.currentTarget.dataset.dropMode === 'split' && splitMoveEvent.currentTarget.dataset.dropSide === 'right')
+splitMovePane.props.onDrop(splitMoveEvent)
+splitMoveRun.rerender()
+const splitMoveHtml = splitMoveRun.getHtml()
+expect('M2: a split move keeps the pane count at two', paneNodesOf(splitMoveRun).length === 2)
+expect('M2: a split move never duplicates the session', sessionCopies(splitMoveHtml, 's2') === 1)
+expect('M2: no empty pane is left behind', !bareOf(splitMoveHtml).includes('dsh-cli-pane-empty'))
+
+// M3: the cap is checked before insert: ten panes must be refused, with one
+// visible notice and no trimmed/extra pane.
+// Nine panes and ten session tabs: one pane keeps a second tab, so moving that
+// tab out would ask for a tenth pane and must be refused instead.
+const ninePanes = [
+  { key: 'main', tabs: ['s1', 's2'], active: 's2' },
+  ...Array.from({ length: 8 }, (_, index) => ({
+    key: `k${index + 2}`,
+    tabs: [`s${index + 3}`],
+    active: `s${index + 3}`,
+  })),
+]
+const capTabs = ninePanes.flatMap(pane => pane.tabs)
+const capRun = build('log', {
+  panes: ninePanes,
+  tabs: capTabs,
+  extraSessions: capTabs.filter(id => id !== 's1'),
+})
+capRun.rerender()
+expect('M3: the cap fixture restores nine panes', paneNodesOf(capRun).length === 9)
+const capPane = paneNodesOf(capRun)[0]
+const capEvent = paneEvent(capPane, { dropMode: 'split', dropSide: 'right' }, { id: 's2', clientX: 980, clientY: 300 })
+capPane.props.onDrop(capEvent)
+capRun.rerender()
+const capHtml = capRun.getHtml()
+expect('M3: a tenth pane is refused', paneNodesOf(capRun).length === 9)
+expect('M3: the refused drop leaves the session in its pane exactly once', sessionCopies(capHtml, 's2') === 1)
+expect('M3: a refused drop shows one visible notice', (capHtml.match(/class="dsh-cli-panes-notice"/g) || []).length === 1)
+expect('M3: the notice is the cap message', capHtml.includes('panel.splitCapped'))
+
+// M4: the pure core decides cap/move/dedupe, so the same rules are falsifiable
+// without a DOM at all.
+const nineForCore = [
+  { key: 'k0', tabs: ['x', 's0'], active: 'x' },
+  ...Array.from({ length: 8 }, (_, index) => ({ key: `k${index + 1}`, tabs: [`s${index + 1}`], active: `s${index + 1}` })),
+]
+const cappedSplit = PANE_CORE.paneSplit ? PANE_CORE.paneSplit(nineForCore, 'k1', 'x', 'left') : null
+expect('M4: paneSplit refuses a tenth pane and returns the list untouched',
+  cappedSplit !== null && cappedSplit.capped === true && cappedSplit.changed === false && cappedSplit.list === nineForCore)
+const movedPure = PANE_CORE.paneMoveToPane
+  ? PANE_CORE.paneMoveToPane([{ key: 'a', tabs: ['s1'] }, { key: 'b', tabs: ['s2'] }], 'a', 's2')
+  : null
+expect('M4: paneMoveToPane moves instead of copying',
+  movedPure !== null && movedPure.list.length === 1 && movedPure.list[0].tabs.join(',') === 's1,s2')
+const splitPure = PANE_CORE.paneSplit
+  ? PANE_CORE.paneSplit([{ key: 'a', tabs: ['s1', 's2'], active: 's1' }], 'a', 's2', 'bottom')
+  : null
+expect('M4: paneSplit recycles nothing but leaves no empty shell',
+  splitPure !== null && splitPure.list.length === 2
+  && splitPure.list[0].tabs.join(',') === 's1' && splitPure.list[1].tabs.join(',') === 's2')
+expect('M4: paneDuplicates sees the copied session',
+  PANE_CORE.paneDuplicates && PANE_CORE.paneDuplicates([{ key: 'a', tabs: ['s1'] }, { key: 'b', tabs: ['s1'] }]).join(',') === 's1')
+const noopSplit = PANE_CORE.paneSplit ? PANE_CORE.paneSplit([{ key: 'a', tabs: ['s1'], active: 's1' }], 'a', 's1', 'right') : null
+expect('M4: splitting the only tab of the only pane does nothing',
+  noopSplit !== null && noopSplit.changed === false && noopSplit.capped === false)
+
+// M5: the pointer region decides merge / split / no-drop, and the pane element
+// carries the verdict so the CSS can paint it.
+const dropRect = { left: 0, top: 0, width: 1000, height: 600 }
+const dropHead = { left: 0, top: 0, width: 1000, height: 34 }
+const headAction = PANE_CORE.paneDropAction ? PANE_CORE.paneDropAction(dropRect, dropHead, { clientX: 500, clientY: 12 }) : null
+const edgeAction = PANE_CORE.paneDropAction ? PANE_CORE.paneDropAction(dropRect, dropHead, { clientX: 980, clientY: 300 }) : null
+const blankAction = PANE_CORE.paneDropAction ? PANE_CORE.paneDropAction(dropRect, dropHead, { clientX: 500, clientY: 300 }) : null
+const outsideAction = PANE_CORE.paneDropAction ? PANE_CORE.paneDropAction(dropRect, dropHead, { clientX: 1200, clientY: 300 }) : null
+expect('M5: the tab strip means merge', headAction !== null && headAction.mode === 'merge')
+expect('M5: the right edge band means a right split', edgeAction !== null && edgeAction.mode === 'split' && edgeAction.side === 'right')
+expect('M5: the centre means no drop at all', blankAction === null)
+expect('M5: a point outside the pane means no drop at all', outsideAction === null)
+const indicatorRun = build('log', {
+  panes: [{ key: 'main', tabs: ['s1'], active: 's1' }, { key: 'k2', tabs: ['s2'], active: 's2' }],
+  tabs: ['s1', 's2'],
+  extraSessions: ['s2'],
+})
+indicatorRun.rerender()
+const indicatorPane = paneNodesOf(indicatorRun)[0]
+const indicatorDataset = {}
+indicatorPane.props.onDragOver(paneEvent(indicatorPane, indicatorDataset, { id: 's2', clientX: 500, clientY: 12, head: dropHead }))
+expect('M5: the pane paints the merge indicator', indicatorDataset.dropMode === 'merge' && indicatorDataset.dropSide === undefined)
+const indicatorDataset2 = {}
+indicatorPane.props.onDragOver(paneEvent(indicatorPane, indicatorDataset2, { id: 's2', clientX: 980, clientY: 300, head: dropHead }))
+expect('M5: the pane paints the split indicator on the right edge',
+  indicatorDataset2.dropMode === 'split' && indicatorDataset2.dropSide === 'right')
+const indicatorDataset3 = { dropMode: 'merge', dropSide: 'left' }
+indicatorPane.props.onDragOver(paneEvent(indicatorPane, indicatorDataset3, { id: 's2', clientX: 500, clientY: 300, head: dropHead }))
+expect('M5: moving to the centre clears the indicator',
+  indicatorDataset3.dropMode === undefined && indicatorDataset3.dropSide === undefined)
+const blankDropRun = build('log', {
+  panes: [{ key: 'main', tabs: ['s1'], active: 's1' }, { key: 'k2', tabs: ['s2'], active: 's2' }],
+  tabs: ['s1', 's2'],
+  extraSessions: ['s2'],
+})
+blankDropRun.rerender()
+const blankDropPane = paneNodesOf(blankDropRun)[0]
+blankDropPane.props.onDrop(paneEvent(blankDropPane, {}, { id: 's2', clientX: 500, clientY: 300, head: dropHead }))
+blankDropRun.rerender()
+expect('M5: a blank-area drop does nothing at all', paneNodesOf(blankDropRun).length === 2
+  && sessionCopies(blankDropRun.getHtml(), 's2') === 1)
+
+// M6: a stored layout that already carries a duplicate session is deduped and
+// its empty panes are recycled on load.
+const restoreRun = build('log', {
+  panes: [
+    { key: 'main', tabs: ['s1'], active: 's1' },
+    { key: 'k2', tabs: ['s1'], active: 's1' },
+    { key: 'k3', tabs: [], active: null },
+  ],
+  tabs: ['s1'],
+})
+restoreRun.rerender()
+const restoreHtml = restoreRun.getHtml()
+expect('M6: a restored duplicate session is deduped to one pane', paneNodesOf(restoreRun).length === 1
+  && sessionCopies(restoreHtml, 's1') === 1)
+
+// M7: the panel surfaces paint an opaque background (theme token, not white).
+expect('M7: the pane surfaces use the theme background token',
+  SRC.includes('.dsh-cli-root, .dsh-cli-content, .dsh-cli-composer, .dsh-cli-pane {')
+  && SRC.includes('background: var(--dsw-alias-bg-base, #ffffff); }'))
+expect('M7: the content region is no longer left transparent', !/\.dsh-cli-content \{ grid-row: 2[^}]*background:\s*none/.test(SRC))
+
+
+// N1 (1.0.24): a multi-line draft must reach the Host with its newlines intact.
+// The submit path used to collapse every whitespace run to one space, so the
+// transcript could never show the lines the user typed.
+const newlineRun = build('log')
+newlineRun.rerender()
+typeOnly(newlineRun, 'line-A\nline-B\nline-C')
+pressEnter(newlineRun)
+const newlinePrompts = newlineRun.getPrompts()
+const newlineText = newlinePrompts.length > 0 ? String(newlinePrompts[newlinePrompts.length - 1].text) : ''
+expect('N1: the submitted prompt keeps its two newlines', (newlineText.match(/\n/g) || []).length === 2)
+expect('N1: the submitted lines are in order', newlineText === 'line-A\nline-B\nline-C')
+expect('N1: the submitted prompt is not folded into one line', !newlineText.includes('line-A line-B'))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

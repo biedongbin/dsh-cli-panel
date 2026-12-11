@@ -1,3 +1,18 @@
+## 1.0.24 · 分屏拖放改为"移动/合并/分裂"三态；提交保留用户换行（2026-12-11）
+
+两个用户可见 bug + 一个背景问题：同一个 tab 反复拖动会在多格里复制会话、往上叠放能叠出 4 格以上且每格被裁；面板在透明窗口上像蒙了一层灰。本版把拖放语义重写成一张三态表，提交路径不再把换行折叠成空格。
+
+- **根因（`client.js`，1.0.23 的拖放实现）**：pane 的 `onDrop` 只认一个"边"，`side = dataset.dropSide || 'right'`，然后无条件 `splitAt(pane.key, dropped, side)`；`splitAt` 只移除**目标 pane 自己**的 tab、`rest` 不做空 pane 回收（`update` 里有回收、拖放路径绕过了它），上限判定 `if (list.length >= 9) return list` 在 `setPanes` 里、拒绝时既无提示也不拦权重写入；根节点 `onDrop` 在 pane 外还有一条 `props.onSplit` 兜底，空白区落点也会建格。因此：拖到标签栏 = 当"上边缘"分裂（合并永远做不到）；源 pane 变空 = 留下空壳；反复拖动 = 堆格。
+- **新语义（纯核心 `CORE`，React 只做接线）**：`paneDropAction(paneRect, headRect, point)` 判定落点——标签栏 = `merge`、四边 25% = `split(side)`、其余与 pane 外 = `null`（不 preventDefault、不做事）；`paneMoveToPane(list, targetKey, id)` 先在所有 pane 里剥掉该 id 再插进目标（移动不复制，源 pane 空了就回收）；`paneSplit(list, targetKey, id, side)` 先剥 id + 回收空 pane，再判 `rest.length + 1 > PANE_MAX(9)`，超限返回 `{capped:true, list 原样}`，调用侧只弹一条 notice、**不插入也不事后裁剪**；只把目标 pane 唯一 tab 拖出去（净增 0）按 no-op 处理。落点指示复用 pane 元素：`data-drop-mode="merge"` 实线高亮、`"split"` 虚线框 + 对应边 4px 指示条，`dragleave`/中心区自动清除。上限拒绝提示复用现有提示样式（新增 `panel.splitCapped` 词条，en/zh 各一条）。
+- **标签列表上限对齐窗格上限**：`dsh-cli.tabs` 原来 `slice(-8)`，而 pane 上限是 9，导致 9 格上限永远够不到、拒绝分支是死代码；改为 `TAB_LIST_MAX = CORE.PANE_MAX + 1`（10），标签条仍只画最近 8 个。
+- **背景（灰蒙层）**：`.dsh-cli-content` 的 `backgroundColor` 实测是 `rgba(0, 0, 0, 0)`（透明），宿主 vibrancy 材质透出来就是那层灰。给 `.dsh-cli-root/.dsh-cli-content/.dsh-cli-composer/.dsh-cli-pane` 统一铺 `var(--dsw-alias-bg-base, #ffffff)`（宿主 light/dark 两套该 token 都是不透明 `rgb(255,255,255)`/`rgb(21,21,23)`，隔离 profile 没有该 token 时回落 `#ffffff`），不硬编码纯白。
+- **提交保留换行（`submitText`）**：提交路径原来是 `expandedText.replace(/\s+/g, ' ').trim()`，四行提示词落库成一行（实测旧行为 `line-A line-B line-C`）。新增纯核心 `CORE.submitText`：去图片哨兵/`[img#…]`、`\r\n→\n`、去首尾空白、3 个以上连续换行压成 2 个、**换行绝不变成空格**；`submit` 改为 `const cleanText = CORE.submitText(expandedText)`。
+- **测试**：`core` 340 → **351**（`submitText` 9 条 + 源码 2 条；导出面 64 → 72），`registry` **478**（导出面断言同步 72），`render` 396 → **430**（M1 合并=1 格且不复制、M2 分裂移动不复制且无空壳、M3 九格 + 十标签时第十格被拒且有提示、M4/M5 纯函数与落点指示、M6 恢复去重、M7 背景 token、N1 提交保留两个换行），合计 **1,259**；`client.js` **12,241** 行；`npm run check` 全绿；`node scripts/check-docs.mjs` 绿。
+- **审计脚本**：新增 `M1`（右侧 tab 拖到左侧标签栏 → `panes=1`、ids 2 个且无重复、空 pane 0、`composerGap=-9.0`）、`M2`（同一 tab 三次拖放 `merge→right→merge`：格数 `1→2→1`、每步 dup 0 / empty 0；再种 9 格 + 10 标签拖第 10 格 → 仍 9 格且有提示）、`M3`（`root/content` `rgb(255, 255, 255)`、9 个 pane 的 root/content/pane 共 30 个表面 alpha 全 1、`composerGapMax=-9.0`），合计 **50** 条。真机 `--only M` **3/3 pass**，`--only K,L` **6/6 pass**（K1–K5 + L1）。
+- **真机读数（53111 隔离实例，`DSH_HOME=/tmp/dsh-split`）**：M1 合并后 `panes=1`、ids 两个、dup `[]`、empty 0；M2 三次拖动 `[merge:1, right:2, merge:1]`、dup/empty 全 0，9 格时第十格提示 `最多 9 个窗格，本次拖放已拒绝`；M3 `transparent=0/30`、9 格 `panesAlpha=[1,1,1,1,1,1,1,1,1]`；换行真机（真键盘 `line-A ⇧↵ line-B ⇧↵ line-C ↵`）草稿 `line-A\nline-B\nline-C`，落库 session store 事件原文 `"text":"line-A\nline-B\nline-C"`（`\n` = 2）。截图 `/tmp/split-merge.png`、`/tmp/split-3x.png`、`/tmp/split-cap.png`、`/tmp/split-bg.png`、`/tmp/newline-fix.png`。
+- **未做到**：隔离实例的模型 provider 未配置（`pi-ai provider "magpie" has no configured model`），换行只核到「草稿 + 落库原文」，回合失败导致 cards 模式该行未渲染，故"cards 可视行数 ≥3"未在真机量到（`core` 纯函数与 `render` N1 覆盖了提交文本本身）。
+- 提交：`fix: drag a tab to move it instead of cloning a pane and keep newlines on submit`（不 push、不打 tag）。
+
 ## 1.0.23 · `/` 命令面板高亮行自动滚动，同类列表一并修（2026-12-11）
 
 `/` 面板的列表（`OVERLAY_SPECS.commands`，`.dsh-cli-matches`，最大 168px 自带滚动）只画高亮、不跟滚动，连按 `↓` 走到第 10 行时活动行已落在列表可视区外（实测 10 步中 4 步超出，`rect.top=828` > `listRect.bottom=776`）；本版给活动行挂稳定 `ref`（`revealActiveRow`，只在活动行挂载/换行时调用）并在查询变化时把列表 `scrollTop` 归零，`/resume` 选择器与 `Ctrl+R` 历史列表同样处理（`@` 文件列表没有键盘高亮，无需修）。
