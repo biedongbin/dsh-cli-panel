@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.25" src="https://img.shields.io/badge/release-v1.0.25-blue?style=flat-square">
+  <img alt="release v1.0.26" src="https://img.shields.io/badge/release-v1.0.26-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="1,324 test assertions" src="https://img.shields.io/badge/tests-1324%20assertions-brightgreen?style=flat-square">
+  <img alt="1,350 test assertions" src="https://img.shields.io/badge/tests-1350%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@ It is a real, iterated plugin: 1.0.0 is the first public release and corresponds
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel demo: prompt, markdown table and code copy, Ctrl+R history search, / palette, ? key sheet, cards/log/native modes" width="900">
 </p>
 
-A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.25`.
+A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.26`.
 
 | Cards mode | Log mode |
 | --- | --- |
@@ -106,6 +106,16 @@ The row is painted by `renderShell` in all three modes: `chunk` events append to
 
 While a command runs, `Ctrl+C` — or `Esc` when no overlay is open — sends the kill request and the footer becomes `(interrupted)`; closing the pane closes the `EventSource` and sends a `keepalive` kill, so no orphan process is left behind. `/shell on` prints a warning line: `Local shell enabled: a !command runs directly on this machine. Its output stays out of the conversation context.`
 
+### Sidebar session list (optional)
+
+The host's session browser can be replaced by a three-layer list: pinned sessions, one group per project, and an archived section. **It is off by default** — after an upgrade the sidebar is the host-native list until you ask for ours.
+
+`/sidebar cli` installs it for the running app and persists the choice; `/sidebar host` restores the host browser; `/sidebar` prints the current value and the usage. The same switch is `localStorage['dsh-cli.sidebar']` (`'cli'` or `'host'`). Implementation-wise the plugin registers into the host's single `sidebar.workspaces` cell at `priority: -1`; the host registration stays at the default 0, so disposing ours puts the host list back in the same seat. The brand row, panel icons, New Session, Settings and footer are untouched.
+
+The list is built by the pure `CORE.sidebarSections`: the pinned layer comes from `pinnedSessionIds` (newest first), groups come from `workspaces.items` with the current project's cwd first and the rest by newest session, members keep the host's saved `workspace.sessionIds` order, and the archived layer follows `archivedSessionIds` (collapsed by default, fold state in `dsh-cli.sidebar.archive`). Rows are 28 px tall with a 13/20 title, a relative timestamp, and a green dot while the session runs; `title` wins over `displayTitle` because DSH has no separate customTitle field. A click opens the session through the host's own `uiWorkspace.openSession`; right-click or `⋯` offers Rename (inline input), Pin/Unpin, and Archive/Restore. Dragging a row within its project calls `workspaces.insertSessionBefore` and persists; cross-project drags are refused with a notice because the host exposes no move-between-projects API.
+
+Every failure path restores the host list and logs `[dsh-cli-panel] sidebar: fallback to host`: a throwing registration (we never take over), a React error boundary around our entry, or three seconds without a rendered list. The fallback also writes the switch back to `host`, so a crash can never leave someone stuck on the optional list. `window.__DSH_CLI_SIDEBAR_CRASH__ = true` (or `?sidebarCrash=1`) is the diagnostic that exercises the boundary.
+
 ### A local queue
 
 Messages sent while a turn is running are queued locally, not dropped into the session. At the end of the turn the queue is merged into one message — entries separated by a blank line — and delivered in order. Each queued line can also be sent on its own right away or deleted (`Ctrl+Enter` sends the first queued line). A row is retired only after its prompt call succeeds, and a per-row guard stops a double send.
@@ -139,7 +149,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **Reloading the page is not enough.** The client plugin is read once at app start, so a changed `client.js` only appears after a full quit-and-relaunch. If a code change seems to have no effect, this is why.
 
-**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.25` in this release.
+**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.26` in this release.
 
 ## Usage
 
@@ -210,7 +220,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | --- | --- |
 | `/help` | List commands, grouped |
 
-**Diagnostics (5)**
+**Diagnostics (6)**
 
 | Command | What it does |
 | --- | --- |
@@ -219,6 +229,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | `/probe` | List session methods and snapshot keys |
 | `/init` | Draft a project brief prompt |
 | `/shell` | Local shell switch for `!command`: `status`, `on`, `off` |
+| `/sidebar` | Optional three-layer sidebar list: `cli`, `host`, `status` |
 
 ## Compatibility and limits
 
@@ -234,6 +245,9 @@ These are host boundaries, not open bugs. They are listed so nobody promises oth
 | No file-level rewind | There are no file snapshots; rewinding branches the conversation |
 | No background task / subagent panel | Only the `plan` projection exists |
 | Panes cannot be drag-reordered | Two implementations lost layout or never received events; both were reverted |
+| The optional sidebar list cannot move a session between projects | The host exposes `insertSessionBefore` only inside one Workspace, so cross-project drags show a notice instead of writing |
+| There is no delete-session API | Archive is the closest host-supported action, so the row menu offers Archive/Restore only |
+| The optional sidebar list shows grouped sessions only | Ungrouped sessions and projects with no visible session have no layer; the host browser still shows them when the switch is `host` |
 | A long paste lives in memory only | After a page reload the panel asks for the paste again instead of sending the placeholder |
 | A client change needs a full app restart | The bundle is read at startup; page reloads do not reload it |
 
@@ -243,18 +257,20 @@ These are host boundaries, not open bugs. They are listed so nobody promises oth
 npm run check                                              # syntax + smoke + host + core + registry + render
 scripts/audit.sh 52050                                     # isolated instance, prints a token URL
 node scripts/verify-history.mjs --port 52050 --token <tok>  # real browser: Ctrl+R keeps human prompts, drops host notices
+node scripts/verify-render.mjs --port 52050 --token <tok>   # real browser: 56 checks incl. O1-O3 for the sidebar switch
 ```
 
 ## Architecture
 
 ```
 index.js    host half: probe command, 10 exact routes, /file whitelist
-client.js   client half: pure core, four registries, React components, apply()
+client.js   client half: pure core, four registries, React components, apply(), optional sidebar list
 search.js   host-side cross-session search (8 MB cap per file)
 ```
 
 - **`CORE`** — a top-level IIFE with no React, DOM or host access: text/clip helpers, the neutral `buildRows` cells and the three view-model builders, `ansiSegments`, markdown rendering. Node can `import('./client.js')` and read `globalThis.__DSH_CLI_CORE__`, so the tests exercise the same functions the panel runs.
-- **Four registries** — `MODES` (3), `COMMAND_SPECS` (25), `OVERLAY_SPECS` (11), `KEY_SPECS` (21). They hold no panel state; every runner receives an explicit context built per render.
+- **Four registries** — `MODES` (3), `COMMAND_SPECS` (26), `OVERLAY_SPECS` (11), `KEY_SPECS` (21). They hold no panel state; every runner receives an explicit context built per render.
+- **Optional sidebar list** — `CORE.sidebarSections` is a pure projection (pinned / workspace groups / archived); the entry registers at `priority: -1` in `sidebar.workspaces` only while `localStorage['dsh-cli.sidebar'] === 'cli'`, and every failure path disposes it so the host browser returns.
 - **`useAlive`** — one lifecycle gate; async paths (`openResource`, model catalog, session create/fork, `/commands`, `/catalog`) check it before `setState`, so an unmounted pane cannot write.
 - **`rowsOfEntry` / `buildRows`** — the shared data layer: neutral cells plus a stable `rowId`. Cards and log build their own rows (`buildCardRows` / `buildLogRows`) and render them; expansion state is one Set per mode. Native embeds the host Conversation (`renderFactorySlot('conversation.content', { variant: 'embedded' })` under a pane-owned `SessionProvider`) and keeps `renderNative` as the fallback.
 - **Single file, no dependencies, no build step** — the manifest contract; React is injected by the host. The module has dual exits so the same file serves the browser and Node tests.
@@ -263,18 +279,18 @@ search.js   host-side cross-session search (8 MB cap per file)
 
 | Metric | Value | Source |
 | --- | --- | --- |
-| Release | 1.0.25 | this release |
-| Test assertions | **1,324** — core 376, registry 488, render 460 | `npm run check`; render count per `test/render.mjs` |
+| Release | 1.0.26 | this release |
+| Test assertions | **1,350** — core 394, registry 493, render 463 | `npm run check`; render count per `test/render.mjs` |
 | Claude Code parity, slash commands | **65.7 %** (23 of 35 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Claude Code parity, shortcuts | **84.6 %** (11 of 13 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Transcript modes | 3 — native, cards, log | `MODES` |
 | Panes per window | up to 9 (3×3) | `client.js` split limit |
 | Host routes | 10 | `index.js` |
-| Built-in slash commands | 25 | `COMMAND_SPECS` |
+| Built-in slash commands | 26 | `COMMAND_SPECS` |
 | Overlays | 11 | `OVERLAY_SPECS` |
 | Keyboard bindings | 21 | `KEY_SPECS` |
-| `client.js` | 12,736 lines | `wc -l` |
-| Translation keys | 249 | `test/smoke.mjs` |
+| `client.js` | 13,705 lines | `wc -l` |
+| Translation keys | 268 | `test/smoke.mjs` |
 
 Counts live in the table above, are updated by hand with each release, and are verified in CI; run `npm run check` for what this checkout actually produces.
 
@@ -286,7 +302,7 @@ Reproduce the numbers:
 npm run check
 ```
 
-It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 1,324 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
+It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 1,350 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
 
 ## Community
 

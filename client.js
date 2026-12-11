@@ -2043,6 +2043,168 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
       return best === null ? null : { mode: 'split', side: best }
     }
 
+    // ------------------------------------------------------- sidebar sections
+    // The optional three-layer sidebar list is a pure projection: Host list +
+    // Workspace snapshot + the current project directory in, three disjoint
+    // id arrays out. No React, no storage, no service reads, so `test/core.mjs`
+    // runs the same ordering the sidebar paints.
+
+    /** A sidebar row's title: the durable custom title, else the Host display title. */
+    function sidebarRowTitle(summary) {
+      if (!summary || typeof summary !== 'object') return ''
+      const custom = typeof summary.title === 'string' ? summary.title.trim() : ''
+      if (custom !== '') return custom
+      const display = typeof summary.displayTitle === 'string' ? summary.displayTitle.trim() : ''
+      return display
+    }
+
+    /** The sidebar switch: only the literal `cli` turns it on; anything else is host. */
+    function sidebarModeOf(value) {
+      return value === 'cli' ? 'cli' : 'host'
+    }
+
+    /** Normalize one filesystem path for project matching (POSIX comparisons). */
+    function sidebarPathOf(value) {
+      if (typeof value !== 'string' || value === '') return ''
+      const slash = value.replace(/\\/g, '/')
+      return slash.length > 1 ? slash.replace(/\/+$/, '') : slash
+    }
+
+    /**
+     * Compact relative time buckets for one sidebar row: `now`, `minutes`,
+     * `clock` (same calendar day), `days` (< 7), or `date` (older).
+     */
+    function sidebarTimeLabel(updatedAt, now) {
+      const at = Number(updatedAt)
+      const current = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+      if (!Number.isFinite(at) || at <= 0) return { kind: 'now' }
+      const elapsed = current - at
+      if (elapsed < 60000) return { kind: 'now' }
+      const minutes = Math.floor(elapsed / 60000)
+      if (minutes < 60) return { kind: 'minutes', n: minutes }
+      const date = new Date(at)
+      const today = new Date(current)
+      const pad = value => String(value).padStart(2, '0')
+      const sameDay = date.getFullYear() === today.getFullYear()
+        && date.getMonth() === today.getMonth() && date.getDate() === today.getDate()
+      if (sameDay) return { kind: 'clock', clock: `${pad(date.getHours())}:${pad(date.getMinutes())}` }
+      const startOfDay = value => new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime()
+      const days = Math.max(1, Math.round((startOfDay(today) - startOfDay(date)) / 86400000))
+      if (days < 7) return { kind: 'days', n: days }
+      return {
+        kind: 'date',
+        date: date.getFullYear() === today.getFullYear()
+          ? `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+          : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`,
+      }
+    }
+
+    /**
+     * Build the three sidebar layers from the Host projections.
+     *
+     * - pinned: `pinnedSessionIds`, unarchived, newest first; removed from groups;
+     * - groups: one per Workspace with visible members; the current project
+     *   first, the rest by newest member `updatedAt`; members follow the Host's
+     *   saved Workspace order (`insertSessionBefore` writes it), and ids with
+     *   no Session row are dropped;
+     * - archived: `archivedSessionIds`, newest first; blank rows never show.
+     *
+     * @param input - `{ sessions, workspaces, cwd }`; each snapshot may be absent.
+     * @returns `{ pinned, groups, archived, counts }`, every member an id string.
+     */
+    function sidebarSections(input) {
+      const source = input && typeof input === 'object' ? input : {}
+      const sessions = source.sessions && typeof source.sessions === 'object' ? source.sessions : {}
+      const byId = sessions.byId && typeof sessions.byId === 'object' ? sessions.byId : {}
+      const hostIds = Array.isArray(sessions.ids) ? sessions.ids.filter(id => typeof id === 'string') : Object.keys(byId)
+      const workspaceState = source.workspaces && typeof source.workspaces === 'object' ? source.workspaces : {}
+      const items = Array.isArray(workspaceState.items) ? workspaceState.items : []
+      const archivedSet = new Set(Array.isArray(workspaceState.archivedSessionIds)
+        ? workspaceState.archivedSessionIds.filter(id => typeof id === 'string') : [])
+      const pinnedSet = new Set(Array.isArray(workspaceState.pinnedSessionIds)
+        ? workspaceState.pinnedSessionIds.filter(id => typeof id === 'string') : [])
+      const cwd = sidebarPathOf(source.cwd)
+      const hostIndex = new Map(hostIds.map((id, index) => [id, index]))
+      const updatedAtOf = id => {
+        const row = byId[id]
+        return row && Number.isFinite(Number(row.updatedAt)) ? Number(row.updatedAt) : 0
+      }
+      const visible = id => {
+        const row = byId[id]
+        return typeof id === 'string' && row !== undefined && row !== null
+          && row.blank !== true && !archivedSet.has(id)
+      }
+      const hostOrder = (left, right) => {
+        const a = hostIndex.has(left) ? hostIndex.get(left) : Number.MAX_SAFE_INTEGER
+        const b = hostIndex.has(right) ? hostIndex.get(right) : Number.MAX_SAFE_INTEGER
+        return a - b
+      }
+      const newest = (left, right) => updatedAtOf(right) - updatedAtOf(left) || hostOrder(left, right)
+
+      const pinned = [...pinnedSet].filter(visible).sort(newest)
+      const archived = [...archivedSet].filter(id => {
+        const row = byId[id]
+        return row !== undefined && row !== null && row.blank !== true
+      }).sort(newest)
+
+      const groups = []
+      let currentId = null
+      let currentDepth = -1
+      for (const [index, item] of items.entries()) {
+        if (!item || typeof item !== 'object') continue
+        const workspaceId = String(item.workspaceId || item.id || '')
+        if (workspaceId === '') continue
+        const path = sidebarPathOf(item.path)
+        const members = Array.isArray(item.sessionIds) ? item.sessionIds.filter(id => typeof id === 'string') : []
+        const rows = []
+        const seen = new Set()
+        for (const id of members) {
+          if (seen.has(id) || !visible(id) || pinnedSet.has(id)) continue
+          seen.add(id)
+          rows.push(id)
+        }
+        if (rows.length === 0) continue
+        const title = typeof item.title === 'string' && item.title.trim() !== ''
+          ? item.title.trim()
+          : (path === '' ? '' : path.split('/').filter(Boolean).slice(-1)[0] || '')
+        const depth = path !== '' && (cwd === path || cwd.startsWith(`${path}/`)) ? path.length : -1
+        if (depth > currentDepth) { currentDepth = depth; currentId = workspaceId }
+        groups.push({
+          workspaceId,
+          path,
+          title: title === '' ? workspaceId : title,
+          current: false,
+          latest: rows.reduce((latest, id) => Math.max(latest, updatedAtOf(id)), 0),
+          sessionIds: rows,
+          index,
+        })
+      }
+      for (const group of groups) group.current = group.workspaceId === currentId
+      groups.sort((left, right) => {
+        if (left.current !== right.current) return left.current ? -1 : 1
+        if (left.latest !== right.latest) return right.latest - left.latest
+        return left.index - right.index
+      })
+      const cleanGroups = groups.map(group => ({
+        workspaceId: group.workspaceId,
+        path: group.path,
+        title: group.title,
+        current: group.current,
+        sessionIds: group.sessionIds,
+      }))
+      return {
+        pinned,
+        groups: cleanGroups,
+        archived,
+        counts: {
+          pinned: pinned.length,
+          groups: cleanGroups.length,
+          sessions: cleanGroups.reduce((total, group) => total + group.sessionIds.length, 0),
+          archived: archived.length,
+        },
+      }
+    }
+
   const api = {
     asText,
     describeEnd,
@@ -2118,6 +2280,10 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     submitText,
     parseBang,
     shellCell,
+    sidebarRowTitle,
+    sidebarModeOf,
+    sidebarTimeLabel,
+    sidebarSections,
   }
   return api
 })()
@@ -2471,6 +2637,37 @@ function formatHelp(commands, groups, t, skills) {
         return
       }
       setLocal(previous => previous.concat({ tone: 'dim', text: t('shell.usage') }))
+    }
+
+    /**
+     * `/sidebar` — the switch for the optional three-layer sidebar list.
+     * `cli` installs this plugin's list, `host` restores the host browser;
+     * the controller persists the choice and owns the runtime fallback.
+     */
+    async function runSidebar(cmd, arg) {
+      const { t, setLocal, sidebar } = cmd
+      const action = String(arg && arg.rest !== undefined ? arg.rest : '').trim().split(/\s+/)[0].toLowerCase()
+      if (!sidebar || typeof sidebar.getMode !== 'function') {
+        setLocal(previous => previous.concat({ tone: 'error', text: t('cmd.sidebarUnavailable') }))
+        return
+      }
+      if (action === '' || action === 'status') {
+        setLocal(previous => previous.concat({ tone: 'dim', text: t('cmd.sidebarStatus', { mode: sidebar.getMode() }) }))
+        return
+      }
+      if (action !== 'cli' && action !== 'host') {
+        setLocal(previous => previous.concat({ tone: 'dim', text: t('cmd.sidebarUsage') }))
+        return
+      }
+      const result = sidebar.setMode(action)
+      if (result && result.ok === false) {
+        setLocal(previous => previous.concat({ tone: 'error', text: t('cmd.sidebarUnavailable') }))
+        return
+      }
+      setLocal(previous => previous.concat({
+        tone: 'dim',
+        text: action === 'cli' ? t('cmd.sidebarCli') : t('cmd.sidebarHost'),
+      }))
     }
 
     async function runCost(cmd, arg) {
@@ -2993,6 +3190,7 @@ var COMMAND_SPECS = [
   { name: 'jobs', hintKey: 'cmd.jobs', group: 'diag', order: 1, run: runJobs },
   { name: 'probe', hintKey: 'cmd.probe', group: 'diag', order: 2, run: runProbe },
   { name: 'shell', hintKey: 'cmd.shell', group: 'diag', order: 4, run: runShell },
+  { name: 'sidebar', hintKey: 'cmd.sidebar', group: 'diag', order: 5, run: runSidebar },
 ]
 
 // ---------------------------------------------------------------- overlays
@@ -5016,10 +5214,22 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
     /** Set by `apply`: the right-panel entry points and the Session in view. */
     const OPEN = { url: null, file: null, html: null }
     const CURRENT = { sessionId: null, cwd: null }
+    /** Set by `apply`: the `/sidebar` switch controller (null before apply). */
+    let SIDEBAR_CTRL = null
+    /** The Session a CLI panel shows; the optional sidebar list highlights it. */
+    const VIEWER = { sessionId: null, listeners: new Set() }
+    function publishViewer(id) {
+      const next = typeof id === 'string' && id !== '' ? id : null
+      if (VIEWER.sessionId === next) return
+      VIEWER.sessionId = next
+      for (const listener of [...VIEWER.listeners]) {
+        try { listener() } catch { /* one listener must not stop the rest */ }
+      }
+    }
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.25'
+    const VERSION = '1.0.26'
 
     // ---------------------------------------------------------------------- css
 
@@ -5950,6 +6160,72 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-open-button { font: inherit; font-size: 11px; padding: 1px 8px; margin-right: 4px;
   border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px; background: none;
   color: var(--dsw-alias-label-secondary); cursor: pointer; }
+`
+
+    // The optional sidebar session list (`localStorage['dsh-cli.sidebar']='cli'`).
+    // Metrics follow the panel's measured sidebar: 28px rows, 12px start pad,
+    // 13/20 titles, 11px secondary group labels.
+    const SIDEBAR_CSS = `
+.dsh-cli-sb { display:flex; flex-direction:column; flex:1 1 auto; box-sizing:border-box;
+  min-height:0; max-height:100cqh;
+  font-size:13px; line-height:20px; color:var(--dsw-alias-label-primary,#1d2126);
+  -webkit-user-select:none; user-select:none; }
+.dsh-cli-sb-scroll { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden;
+  overscroll-behavior:contain; padding:0 0 10px; }
+.dsh-cli-sb-section { display:flex; flex-direction:column; }
+.dsh-cli-sb-head { display:flex; align-items:center; gap:6px; box-sizing:border-box;
+  min-height:22px; margin:8px 0 2px; padding:0 12px; font-size:11px; line-height:22px;
+  color:var(--dsw-alias-label-secondary,#6b7280); letter-spacing:.02em; }
+.dsh-cli-sb-head.pinned { color:var(--dsw-alias-label-secondary,#6b7280); }
+.dsh-cli-sb-head-label { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dsh-cli-sb-head-count { flex:none; font-variant-numeric:tabular-nums; opacity:.85; }
+.dsh-cli-sb-caret { flex:none; width:16px; height:16px; display:inline-flex; align-items:center;
+  justify-content:center; border:0; padding:0; margin:0; background:none; color:inherit;
+  font:inherit; cursor:pointer; }
+.dsh-cli-sb-arch-toggle { display:flex; align-items:center; gap:6px; width:100%; box-sizing:border-box;
+  min-height:22px; margin:8px 0 2px; padding:0 12px; border:0; background:none; font:inherit;
+  font-size:11px; line-height:22px; color:var(--dsw-alias-label-secondary,#6b7280);
+  letter-spacing:.02em; cursor:pointer; }
+.dsh-cli-sb-arch-toggle:hover { color:var(--dsw-alias-label-primary,#1d2126); }
+.dsh-cli-sb-row { display:flex; align-items:center; gap:6px; box-sizing:border-box;
+  height:28px; margin:0 4px; padding:0 8px 0 12px; border:0; border-radius:6px;
+  background:none; color:var(--dsw-alias-label-primary,#1d2126); font:inherit;
+  text-align:left; cursor:pointer; }
+.dsh-cli-sb-row:hover { background:var(--dsw-alias-interactive-bg-hover,#f3f4f6); }
+.dsh-cli-sb-row.selected { background:var(--dsw-alias-interactive-bg-hover,#eef1f5); }
+.dsh-cli-sb-row.archived { color:var(--dsw-alias-label-secondary,#6b7280); }
+.dsh-cli-sb-row.drop-before { box-shadow:inset 0 2px 0 var(--dsw-alias-state-business-primary,#3b82f6); }
+.dsh-cli-sb-row.drop-after { box-shadow:inset 0 -2px 0 var(--dsw-alias-state-business-primary,#3b82f6); }
+.dsh-cli-sb-title { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis;
+  white-space:nowrap; font-size:13px; line-height:20px; }
+.dsh-cli-sb-time { flex:none; font-size:11px; line-height:20px; color:var(--dsw-alias-label-tertiary,#9aa3b2);
+  font-variant-numeric:tabular-nums; white-space:nowrap; }
+.dsh-cli-sb-dot { flex:none; width:6px; height:6px; border-radius:50%;
+  background:var(--dsw-alias-state-success-primary,#22c55e); }
+.dsh-cli-sb-menu-btn { flex:none; width:18px; height:18px; display:none; align-items:center; justify-content:center;
+  border:0; padding:0; margin:0; border-radius:4px; background:none; color:var(--dsw-alias-label-secondary,#6b7280);
+  font:inherit; line-height:14px; cursor:pointer; }
+.dsh-cli-sb-row:hover .dsh-cli-sb-menu-btn, .dsh-cli-sb-row.menu-open .dsh-cli-sb-menu-btn { display:inline-flex; }
+.dsh-cli-sb-rename { flex:1 1 auto; min-width:0; height:22px; box-sizing:border-box; padding:0 6px;
+  border:1px solid var(--dsw-alias-border-l1,#d9dde3); border-radius:4px; background:var(--dsw-alias-bg-base,#fff);
+  color:inherit; font:inherit; font-size:13px; line-height:20px; outline:none; }
+.dsh-cli-sb-rename:focus { border-color:var(--dsw-alias-state-business-primary,#3b82f6); }
+.dsh-cli-sb-menu { position:fixed; z-index:60; min-width:132px; padding:4px;
+  border:1px solid var(--dsw-alias-border-l1,#e3e6ea); border-radius:8px;
+  background:var(--dsw-alias-bg-base,#fff); box-shadow:0 8px 24px rgba(16,24,40,.14); }
+.dsh-cli-sb-menu-item { display:flex; align-items:center; width:100%; box-sizing:border-box;
+  height:26px; padding:0 8px; border:0; border-radius:5px; background:none; color:inherit;
+  font:inherit; font-size:12px; line-height:20px; text-align:left; cursor:pointer; }
+.dsh-cli-sb-menu-item:hover { background:var(--dsw-alias-interactive-bg-hover,#f3f4f6); }
+.dsh-cli-sb-notice { margin:4px 12px 2px; padding:4px 8px; border-radius:6px;
+  background:var(--dsw-alias-bg-layer-1,#f6f7f9); color:var(--dsw-alias-label-secondary,#6b7280);
+  font-size:11px; line-height:16px; }
+.dsh-cli-sb-empty { padding:8px 12px; color:var(--dsw-alias-label-tertiary,#9aa3b2); font-size:12px; }
+.dsh-cli-sb-rail { flex:none; align-items:center; }
+.dsh-cli-sb-rail-btn { width:36px; height:36px; display:inline-flex; align-items:center; justify-content:center;
+  border:0; border-radius:8px; background:none; color:var(--dsw-alias-label-secondary,#6b7280);
+  font:inherit; font-size:12px; font-weight:600; cursor:pointer; }
+.dsh-cli-sb-rail-btn:hover { background:var(--dsw-alias-interactive-bg-hover,#f3f4f6); }
 `
 
     // ---------------------------------------------------------------- components
@@ -8823,7 +9099,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         historyWalk, historyDraft, sentQueued, paletteMoved, historyFor,
         stashFor, pasteStash, query, remoteHits, histScope, targets, tabTitles,
         modelLabel, focus, vim, vimNormal, ids, byId, setLocal, setOverlay, setNotice, setExpanded,
-        shellApi, cwdNow,
+        shellApi, sidebar, cwdNow,
         setViewCleared, setVim, setVimNormal, setSessionId, setTabTitles,
         switchSession, canSwitchSession,
         setPickQuery, setPicking, setCursor, setFocus, setAutoPick, setDraft, clearDraftForSession, setPastes,
@@ -9570,6 +9846,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         modelCursor: () => api.modelCursor(),
         isAlive: () => life.isAlive(),
         shell: shellApi,
+        sidebar,
         cwdNow,
       }
       return {
@@ -10360,7 +10637,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return () => clearTimeout(timer)
         }, [notice])
 
-        React.useEffect(() => { CURRENT.sessionId = sessionId }, [sessionId])
+        React.useEffect(() => {
+          CURRENT.sessionId = sessionId
+          // The optional sidebar list highlights the Session a CLI panel shows.
+          publishViewer(sessionId)
+          return () => { if (VIEWER.sessionId === sessionId) publishViewer(null) }
+        }, [sessionId])
         React.useEffect(() => {
           if (typeof sessionId === 'string' && sessionId !== '' && typeof props.onSession === 'function') props.onSession(sessionId)
         }, [sessionId])
@@ -10693,7 +10975,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         const actionApi = {
           t, ctx, sessions, props, fixedSessionId, faceRef, readyIdRef, pendingRef, panelIdRef,
-          shellApi, cwdNow: () => cwdRef.current,
+          shellApi, sidebar: SIDEBAR_CTRL, cwdNow: () => cwdRef.current,
           sessionId, entries, displayRows, allRows, rows, summary, title, ids, byId,
           local, skills, PROBLEMS, TABS, VERSION, branchEchoRef, life, cwdRef,
           queued, pastes, getDraft: draft.get, targets, tabTitles, remoteHits, histScope, query,
@@ -11376,6 +11658,38 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     const DICTIONARIES = {
       en: {
         'panel.label': 'CLI',
+        'sidebar.currentProject': 'current project · {title}',
+        'sidebar.pinned': 'pinned',
+        'sidebar.archived': 'archived · {n}',
+        'sidebar.empty': 'no sessions',
+        'sidebar.untitled': 'untitled',
+        'sidebar.rename': 'Rename',
+        'sidebar.pin': 'Pin',
+        'sidebar.unpin': 'Unpin',
+        'sidebar.archive': 'Archive',
+        'sidebar.unarchive': 'Restore',
+        'sidebar.crossGroup': 'cross-project drag is not supported: the host has no move-session API',
+        'sidebar.archivedNotOpenable': 'an archived session cannot be opened — restore it first',
+        'sidebar.archiveFailed': 'archive failed: {message}',
+        'sidebar.restoreFailed': 'restore failed: {message}',
+        'sidebar.pinFailed': 'pin failed: {message}',
+        'sidebar.unpinFailed': 'unpin failed: {message}',
+        'sidebar.renameFailed': 'rename failed: {message}',
+        'sidebar.moveFailed': 'reorder failed: {message}',
+        'sidebar.openFailed': 'open failed: {message}',
+        'sidebar.time.now': 'now',
+        'sidebar.time.minutes': '{n}min ago',
+        'sidebar.time.days': '{n}d ago',
+        'sidebar.running': 'running',
+        'sidebar.menu': 'Session actions',
+        'sidebar.archivedToggle': 'Show archived sessions',
+        'sidebar.row': 'Session {name}',
+        'cmd.sidebar': 'sidebar session list: cli / host',
+        'cmd.sidebarUsage': 'usage: /sidebar [cli|host]',
+        'cmd.sidebarStatus': 'sidebar: {mode} (cli = this plugin three-layer list, host = native host list)',
+        'cmd.sidebarCli': 'sidebar switched to the CLI list',
+        'cmd.sidebarHost': 'sidebar restored to the host native list',
+        'cmd.sidebarUnavailable': 'sidebar slot unavailable — the host native list stays',
         'panel.bar': '{title}',
         'panel.switch': 'Switch session',
         'panel.new': 'New',
@@ -11720,6 +12034,38 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       },
       zh: {
         'panel.label': 'CLI',
+        'sidebar.currentProject': '当前项目 · {title}',
+        'sidebar.pinned': '置顶',
+        'sidebar.archived': '归档 · {n}',
+        'sidebar.empty': '没有会话',
+        'sidebar.untitled': '未命名',
+        'sidebar.rename': '重命名',
+        'sidebar.pin': '置顶',
+        'sidebar.unpin': '取消置顶',
+        'sidebar.archive': '归档',
+        'sidebar.unarchive': '恢复',
+        'sidebar.crossGroup': '跨项目拖拽不支持：宿主没有移动会话的接口',
+        'sidebar.archivedNotOpenable': '归档会话不可打开，请先恢复',
+        'sidebar.archiveFailed': '归档失败：{message}',
+        'sidebar.restoreFailed': '恢复失败：{message}',
+        'sidebar.pinFailed': '置顶失败：{message}',
+        'sidebar.unpinFailed': '取消置顶失败：{message}',
+        'sidebar.renameFailed': '重命名失败：{message}',
+        'sidebar.moveFailed': '排序失败：{message}',
+        'sidebar.openFailed': '打开失败：{message}',
+        'sidebar.time.now': '刚刚',
+        'sidebar.time.minutes': '{n} 分钟前',
+        'sidebar.time.days': '{n} 天前',
+        'sidebar.running': '运行中',
+        'sidebar.menu': '会话操作',
+        'sidebar.archivedToggle': '展开归档会话',
+        'sidebar.row': '会话 {name}',
+        'cmd.sidebar': '侧栏会话列表：cli / host',
+        'cmd.sidebarUsage': '用法：/sidebar [cli|host]',
+        'cmd.sidebarStatus': '侧栏：{mode}（cli = 本插件三层列表，host = 宿主原生列表）',
+        'cmd.sidebarCli': '侧栏已切换为 CLI 列表',
+        'cmd.sidebarHost': '侧栏已恢复宿主原生列表',
+        'cmd.sidebarUnavailable': '侧栏槽位不可用，保持宿主原生列表',
         'panel.bar': '{title}',
         'panel.switch': '切换会话',
         'panel.new': '新建',
@@ -12134,6 +12480,629 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
 
       const CliPanel = createPanel(ctx, t)
+
+      // ------------------------------------------- optional sidebar session list
+      // Off unless localStorage['dsh-cli.sidebar'] === 'cli'. The registration
+      // shadows the host browser at priority -1 in the single `sidebar.workspaces`
+      // cell; every failure path (register, render, 3 s without a root) disposes
+      // that one entry so the still-registered host browser takes the seat back.
+      const SIDEBAR_KEY = 'dsh-cli.sidebar'
+      const SIDEBAR_ARCHIVE_KEY = 'dsh-cli.sidebar.archive'
+      function useViewerSession() {
+        const [value, setValue] = React.useState(() => VIEWER.sessionId)
+        React.useEffect(() => {
+          const update = () => setValue(VIEWER.sessionId)
+          VIEWER.listeners.add(update)
+          update()
+          return () => { VIEWER.listeners.delete(update) }
+        }, [])
+        return value
+      }
+      function readSidebarMode() {
+        try {
+          if (typeof localStorage === 'undefined' || !localStorage) return 'host'
+          return CORE.sidebarModeOf(localStorage.getItem(SIDEBAR_KEY))
+        } catch { return 'host' }
+      }
+      function writeSidebarMode(value) {
+        try {
+          if (typeof localStorage !== 'undefined' && localStorage) {
+            localStorage.setItem(SIDEBAR_KEY, CORE.sidebarModeOf(value))
+          }
+        } catch { /* storage optional */ }
+      }
+      function readArchiveCollapsed() {
+        try {
+          if (typeof localStorage === 'undefined' || !localStorage) return true
+          return localStorage.getItem(SIDEBAR_ARCHIVE_KEY) !== 'open'
+        } catch { return true }
+      }
+      function writeArchiveCollapsed(collapsed) {
+        try {
+          if (typeof localStorage !== 'undefined' && localStorage) {
+            localStorage.setItem(SIDEBAR_ARCHIVE_KEY, collapsed ? 'closed' : 'open')
+          }
+        } catch { /* storage optional */ }
+      }
+      /** Diagnostic: `?sidebarCrash=1` or `window.__DSH_CLI_SIDEBAR_CRASH__` throws in the entry. */
+      function sidebarCrashRequested() {
+        try {
+          if (typeof window !== 'undefined' && window.__DSH_CLI_SIDEBAR_CRASH__ === true) return true
+          return typeof location !== 'undefined' && typeof URLSearchParams === 'function'
+            && new URLSearchParams(location.search).get('sidebarCrash') === '1'
+        } catch { return false }
+      }
+      /** A hook over a bare snapshot source, for hosts without the standard hooks. */
+      function makeSourceHook(source, initial) {
+        return selector => {
+          const read = () => {
+            try { return source && typeof source.getSnapshot === 'function' ? source.getSnapshot() : initial } catch { return initial }
+          }
+          const [value, setValue] = React.useState(read)
+          React.useEffect(() => {
+            if (!source || typeof source.subscribe !== 'function') return undefined
+            let alive = true
+            const pull = () => { if (alive) setValue(read()) }
+            pull()
+            let stop = null
+            try { stop = source.subscribe(pull) } catch { stop = null }
+            return () => {
+              alive = false
+              if (typeof stop === 'function') { try { stop() } catch { /* already gone */ } }
+            }
+          }, [source])
+          return typeof selector === 'function' ? selector(value) : value
+        }
+      }
+      const FALLBACK_SESSIONS_HOOK = makeSourceHook(
+        ctx.sessions && ctx.sessions.list ? ctx.sessions.list : null,
+        { ids: [], byId: {} },
+      )
+      const FALLBACK_WORKSPACES_HOOK = makeSourceHook(
+        serviceOf(ctx, 'workspaces') && serviceOf(ctx, 'workspaces').list ? serviceOf(ctx, 'workspaces').list : null,
+        { items: [], archivedSessionIds: [], pinnedSessionIds: [] },
+      )
+      function currentCwdOf(sessions) {
+        if (typeof CURRENT.cwd === 'string' && CURRENT.cwd !== '') return CURRENT.cwd
+        const byId = sessions && sessions.byId && typeof sessions.byId === 'object' ? sessions.byId : {}
+        for (const row of Object.values(byId)) {
+          if (row && row.retainedBy && Number(row.retainedBy.mainView) > 0 && typeof row.cwd === 'string') return row.cwd
+        }
+        const viewer = VIEWER.sessionId
+        const row = viewer !== null && byId[viewer] ? byId[viewer] : null
+        return row && typeof row.cwd === 'string' ? row.cwd : ''
+      }
+      /** One sidebar callback set, shared by the inject face and the closure fallback. */
+      function sidebarAttempt(operation, label) {
+        return Promise.resolve().then(operation).then(
+          () => ({ ok: true }),
+          error => ({ ok: false, message: `${label}: ${String(error && error.message ? error.message : error)}` }),
+        )
+      }
+      function sidebarOpen(sessionId) {
+        try {
+          const ui = serviceOf(ctx, 'uiWorkspace')
+          if (ui && typeof ui.openSession === 'function') {
+            ui.openSession(sessionId)
+            return { ok: true }
+          }
+        } catch (error) {
+          return { ok: false, message: String(error && error.message ? error.message : error) }
+        }
+        return { ok: false, message: 'uiWorkspace.openSession is not available' }
+      }
+      const SIDEBAR_ACTIONS = {
+        openSession: sidebarOpen,
+        renameSession: (sessionId, title) => sidebarAttempt(async () => {
+          const sessions = serviceOf(ctx, 'sessions')
+          if (!sessions || typeof sessions.using !== 'function') throw new Error('sessions.using is not available')
+          const result = await sessions.using(sessionId, { source: 'workspaceOperation' }, reference => reference.binding.session.rename(title))
+          if (result && result.ok === false) throw new Error(`${result.error.code}: ${result.error.message}`)
+        }, 'renameSession'),
+        archiveSession: sessionId => sidebarAttempt(() => {
+          const workspaces = serviceOf(ctx, 'workspaces')
+          if (!workspaces || typeof workspaces.archiveSession !== 'function') throw new Error('workspaces.archiveSession is not available')
+          return workspaces.archiveSession(sessionId)
+        }, 'archiveSession'),
+        unarchiveSession: sessionId => sidebarAttempt(() => {
+          const workspaces = serviceOf(ctx, 'workspaces')
+          if (!workspaces || typeof workspaces.unarchiveSession !== 'function') throw new Error('workspaces.unarchiveSession is not available')
+          return workspaces.unarchiveSession(sessionId)
+        }, 'unarchiveSession'),
+        pinSession: sessionId => sidebarAttempt(() => {
+          const workspaces = serviceOf(ctx, 'workspaces')
+          if (!workspaces || typeof workspaces.pinSession !== 'function') throw new Error('workspaces.pinSession is not available')
+          return workspaces.pinSession(sessionId)
+        }, 'pinSession'),
+        unpinSession: sessionId => sidebarAttempt(() => {
+          const workspaces = serviceOf(ctx, 'workspaces')
+          if (!workspaces || typeof workspaces.unpinSession !== 'function') throw new Error('workspaces.unpinSession is not available')
+          return workspaces.unpinSession(sessionId)
+        }, 'unpinSession'),
+        reorderSession: (workspaceId, sessionId, beforeSessionId) => sidebarAttempt(() => {
+          const workspaces = serviceOf(ctx, 'workspaces')
+          if (!workspaces || typeof workspaces.insertSessionBefore !== 'function') throw new Error('workspaces.insertSessionBefore is not available')
+          // The Host API is positional: (workspaceId, sessionId, beforeSessionId?).
+          return workspaces.insertSessionBefore(workspaceId, sessionId, beforeSessionId)
+        }, 'reorderSession'),
+      }
+
+      class SidebarBoundary extends React.Component {
+        constructor(props) {
+          super(props)
+          this.state = { error: null }
+        }
+        static getDerivedStateFromError(error) {
+          return { error }
+        }
+        componentDidCatch(error) {
+          sidebarFallback(error)
+        }
+        render() {
+          return this.state.error ? null : this.props.children
+        }
+      }
+
+      function SidebarSessionList(props) {
+        const injected = props && typeof props.openSession === 'function' ? props : SIDEBAR_ACTIONS
+        if (sidebarCrashRequested()) throw new Error('sidebar crash probe (?sidebarCrash=1)')
+        const sessions = (typeof props.useSessions === 'function' ? props.useSessions : FALLBACK_SESSIONS_HOOK)(state => state) || {}
+        const workspaceState = (typeof props.useWorkspaces === 'function' ? props.useWorkspaces : FALLBACK_WORKSPACES_HOOK)(state => state) || {}
+        const viewer = useViewerSession()
+        const sectionScroller = typeof props.useSectionScroller === 'function' ? props.useSectionScroller() : null
+        const bindScrollerRef = sectionScroller && typeof sectionScroller.bindScrollerRef === 'function'
+          ? sectionScroller.bindScrollerRef : undefined
+        const rootRef = React.useRef(null)
+        const [collapsed, setCollapsed] = React.useState(readArchiveCollapsed)
+        const [menu, setMenu] = React.useState(null)
+        const [renaming, setRenaming] = React.useState(null)
+        const [notice, setNotice] = React.useState('')
+        const noticeTimer = React.useRef(0)
+        const [drag, setDrag] = React.useState(null)
+        const [dropId, setDropId] = React.useState(null)
+        const [cursor, setCursor] = React.useState(-1)
+        const showNotice = text => {
+          setNotice(text)
+          if (noticeTimer.current) clearTimeout(noticeTimer.current)
+          noticeTimer.current = setTimeout(() => setNotice(''), 4000)
+        }
+        React.useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current) }, [])
+        React.useEffect(() => {
+          // The requirement is a rendered list; a seat that never commits is a
+          // failed takeover, so give the host its list back after three seconds.
+          const timer = setTimeout(() => {
+            if (!rootRef.current) sidebarFallback(new Error('sidebar list did not render within 3 s'))
+          }, 3000)
+          return () => clearTimeout(timer)
+        }, [])
+        React.useEffect(() => {
+          if (menu === null || typeof document === 'undefined') return undefined
+          const close = event => {
+            const target = event.target
+            if (target && typeof target.closest === 'function' && target.closest('.dsh-cli-sb-menu')) return
+            setMenu(null)
+          }
+          const escape = event => { if (event.key === 'Escape') setMenu(null) }
+          document.addEventListener('mousedown', close)
+          document.addEventListener('keydown', escape)
+          return () => {
+            document.removeEventListener('mousedown', close)
+            document.removeEventListener('keydown', escape)
+          }
+        }, [menu])
+        const byId = sessions.byId && typeof sessions.byId === 'object' ? sessions.byId : {}
+        const archivedSet = new Set(Array.isArray(workspaceState.archivedSessionIds) ? workspaceState.archivedSessionIds : [])
+        const sections = CORE.sidebarSections({ sessions, workspaces: workspaceState, cwd: currentCwdOf(sessions) })
+        const activeId = (() => {
+          if (viewer !== null && byId[viewer] && !archivedSet.has(viewer)) return viewer
+          for (const row of Object.values(byId)) {
+            if (row && row.retainedBy && Number(row.retainedBy.mainView) > 0) return row.id
+          }
+          return null
+        })()
+        const titleOf = id => CORE.sidebarRowTitle(byId[id]) || t('sidebar.untitled')
+        const timeOf = id => {
+          const info = CORE.sidebarTimeLabel(byId[id] ? byId[id].updatedAt : 0, Date.now())
+          if (info.kind === 'now') return t('sidebar.time.now')
+          if (info.kind === 'minutes') return t('sidebar.time.minutes', { n: info.n })
+          if (info.kind === 'clock') return info.clock
+          if (info.kind === 'days') return t('sidebar.time.days', { n: info.n })
+          return info.date
+        }
+        const rows = []
+        for (const id of sections.pinned) rows.push({ id, section: 'pinned', workspaceId: '' })
+        for (const group of sections.groups) {
+          for (const id of group.sessionIds) rows.push({ id, section: 'workspace', workspaceId: group.workspaceId })
+        }
+        if (!collapsed) for (const id of sections.archived) rows.push({ id, section: 'archived', workspaceId: '' })
+        const openRow = row => {
+          if (!row) return
+          if (row.section === 'archived') { showNotice(t('sidebar.archivedNotOpenable')); return }
+          const result = injected.openSession(row.id)
+          if (result && result.ok === false) showNotice(t('sidebar.openFailed', { message: result.message }))
+        }
+        const openMenu = (id, x, y) => {
+          const width = 150
+          const left = Math.max(8, Math.min(Number(x) || 8, (typeof window !== 'undefined' ? window.innerWidth : 1024) - width - 8))
+          setMenu({ id, x: left, y: Math.max(8, Number(y) || 8) })
+        }
+        const runAction = async (action, id) => {
+          setMenu(null)
+          if (action === 'rename') {
+            setRenaming({ id, text: titleOf(id) })
+            return
+          }
+          const result = action === 'pin' ? await injected.pinSession(id)
+            : action === 'unpin' ? await injected.unpinSession(id)
+              : action === 'archive' ? await injected.archiveSession(id)
+                : await injected.unarchiveSession(id)
+          if (result && result.ok === false) {
+            const key = action === 'pin' ? 'sidebar.pinFailed'
+              : action === 'unpin' ? 'sidebar.unpinFailed'
+                : action === 'archive' ? 'sidebar.archiveFailed' : 'sidebar.restoreFailed'
+            showNotice(t(key, { message: result.message }))
+          }
+        }
+        const commitRename = async () => {
+          const current = renaming
+          if (!current) return
+          const title = String(current.text || '').trim()
+          setRenaming(null)
+          if (title === '' || title === titleOf(current.id)) return
+          const result = await injected.renameSession(current.id, title)
+          if (result && result.ok === false) showNotice(t('sidebar.renameFailed', { message: result.message }))
+        }
+        const dropOnRow = async (target, event) => {
+          if (event && typeof event.preventDefault === 'function') event.preventDefault()
+          const moving = drag
+          setDropId(null)
+          setDrag(null)
+          if (!moving || !target || moving.id === target.id) return
+          if (moving.section !== 'workspace' || target.section !== 'workspace') {
+            showNotice(t('sidebar.crossGroup'))
+            return
+          }
+          if (moving.workspaceId !== target.workspaceId) {
+            showNotice(t('sidebar.crossGroup'))
+            return
+          }
+          const result = await injected.reorderSession(moving.workspaceId, moving.id, target.id)
+          if (result && result.ok === false) showNotice(t('sidebar.moveFailed', { message: result.message }))
+        }
+        const rowNode = row => {
+          const summary = byId[row.id] || {}
+          const selected = row.id === activeId
+          const renamingThis = renaming !== null && renaming.id === row.id
+          const dragging = drag !== null && drag.id === row.id
+          return h('div', {
+            key: `${row.section}:${row.id}`,
+            role: 'treeitem',
+            tabIndex: -1,
+            className: `dsh-cli-sb-row${selected ? ' selected' : ''}${row.section === 'archived' ? ' archived' : ''}${dropId === row.id ? ' drop-before' : ''}${dragging ? ' dragging' : ''}${menu !== null && menu.id === row.id ? ' menu-open' : ''}`,
+            'data-dsh-cli-session-row': '',
+            'data-session-id': row.id,
+            'data-dsh-cli-section': row.section,
+            'data-dsh-cli-workspace-id': row.workspaceId === '' ? undefined : row.workspaceId,
+            'data-running': summary.running === true ? '1' : undefined,
+            'aria-selected': selected ? 'true' : 'false',
+            'aria-label': t('sidebar.row', { name: titleOf(row.id) }),
+            title: titleOf(row.id),
+            draggable: row.section === 'workspace',
+            onClick: () => openRow(row),
+            onContextMenu: event => {
+              event.preventDefault()
+              event.stopPropagation()
+              openMenu(row.id, event.clientX, event.clientY)
+            },
+            onDoubleClick: event => {
+              if (row.section === 'archived') return
+              event.stopPropagation()
+              setRenaming({ id: row.id, text: titleOf(row.id) })
+            },
+            onDragStart: event => {
+              if (row.section !== 'workspace') return
+              try {
+                if (event.dataTransfer) {
+                  event.dataTransfer.effectAllowed = 'move'
+                  event.dataTransfer.setData('text/plain', row.id)
+                }
+              } catch { /* a synthetic event may carry none */ }
+              setDrag({ id: row.id, workspaceId: row.workspaceId, section: row.section })
+            },
+            onDragEnd: () => { setDrag(null); setDropId(null) },
+            onDragOver: event => {
+              if (drag === null) return
+              if (typeof event.preventDefault === 'function') event.preventDefault()
+              try { if (event.dataTransfer) event.dataTransfer.dropEffect = 'move' } catch { /* ignore */ }
+              if (drag.section === 'workspace' && row.section === 'workspace' && drag.workspaceId === row.workspaceId) setDropId(row.id)
+              else setDropId(null)
+            },
+            onDrop: event => { dropOnRow(row, event) },
+          }, [
+            renamingThis
+              ? h('input', {
+                key: 'rename',
+                className: 'dsh-cli-sb-rename',
+                type: 'text',
+                value: renaming.text,
+                'aria-label': t('sidebar.rename'),
+                ref: node => {
+                  if (node && node.__dshCliFocused !== true) {
+                    node.__dshCliFocused = true
+                    try { node.focus(); node.select() } catch { /* detached */ }
+                  }
+                },
+                onChange: event => {
+                  const value = event.target && typeof event.target.value === 'string' ? event.target.value : ''
+                  setRenaming(current => (current === null ? current : { ...current, text: value }))
+                },
+                onClick: event => event.stopPropagation(),
+                onKeyDown: event => {
+                  if (event.key === 'Enter') { event.preventDefault(); commitRename() }
+                  else if (event.key === 'Escape') { event.preventDefault(); setRenaming(null) }
+                },
+                onBlur: () => { setRenaming(null) },
+              })
+              : h('span', { key: 'title', className: 'dsh-cli-sb-title' }, titleOf(row.id)),
+            renamingThis ? null : h('span', { key: 'time', className: 'dsh-cli-sb-time' }, timeOf(row.id)),
+            summary.running === true
+              ? h('span', { key: 'dot', className: 'dsh-cli-sb-dot', title: t('sidebar.running'), 'aria-label': t('sidebar.running') })
+              : null,
+            renamingThis
+              ? null
+              : h('button', {
+                key: 'menu',
+                type: 'button',
+                className: 'dsh-cli-sb-menu-btn',
+                'aria-label': t('sidebar.menu'),
+                onClick: event => {
+                  event.stopPropagation()
+                  const rect = event.currentTarget && typeof event.currentTarget.getBoundingClientRect === 'function'
+                    ? event.currentTarget.getBoundingClientRect() : { left: 0, bottom: 0 }
+                  openMenu(row.id, rect.left, rect.bottom)
+                },
+              }, '⋯'),
+          ])
+        }
+        const headNode = (key, label, extra) => h('div', {
+          key,
+          className: `dsh-cli-sb-head${key === 'pinned' ? ' pinned' : ''}`,
+          'data-dsh-cli-group-title': '',
+          'data-dsh-cli-section-head': key,
+        }, [h('span', { key: 'label', className: 'dsh-cli-sb-head-label' }, label)].concat(extra || []))
+        const nodes = []
+        nodes.push(h('style', { key: 'css' }, SIDEBAR_CSS))
+        if (notice !== '') nodes.push(h('div', { key: 'notice', className: 'dsh-cli-sb-notice', role: 'status' }, notice))
+        // A stable marker even when nothing is pinned: O2 reads this seat.
+        if (sections.pinned.length === 0) {
+          nodes.push(h('div', {
+            key: 'pinned-empty',
+            'data-dsh-cli-section': 'pinned',
+            'data-dsh-cli-pinned': '',
+            'data-dsh-cli-pinned-empty': '',
+            style: { display: 'none' },
+          }))
+        } else {
+          nodes.push(h('div', { key: 'pinned', className: 'dsh-cli-sb-section', 'data-dsh-cli-section': 'pinned', 'data-dsh-cli-pinned': '' }, [
+            headNode('pinned', `★ ${t('sidebar.pinned')}`, [h('span', { key: 'count', className: 'dsh-cli-sb-head-count' }, String(sections.pinned.length))]),
+            ...sections.pinned.map(id => rowNode({ id, section: 'pinned', workspaceId: '' })),
+          ]))
+        }
+        for (const group of sections.groups) {
+          nodes.push(h('section', {
+            key: `group:${group.workspaceId}`,
+            className: 'dsh-cli-sb-section',
+            'data-dsh-cli-group': 'workspace',
+            'data-dsh-cli-workspace-id': group.workspaceId,
+          }, [
+            headNode(`group:${group.workspaceId}`, group.current ? t('sidebar.currentProject', { title: group.title }) : group.title),
+            ...group.sessionIds.map(id => rowNode({ id, section: 'workspace', workspaceId: group.workspaceId })),
+          ]))
+        }
+        if (sections.groups.length === 0 && sections.pinned.length === 0 && sections.archived.length === 0) {
+          nodes.push(h('div', { key: 'empty', className: 'dsh-cli-sb-empty', 'data-dsh-cli-empty': '' }, t('sidebar.empty')))
+        }
+        const archiveRows = collapsed ? [] : sections.archived.map(id => rowNode({ id, section: 'archived', workspaceId: '' }))
+        nodes.push(h('section', {
+          key: 'archived',
+          className: 'dsh-cli-sb-section',
+          'data-dsh-cli-group': 'archived',
+          'data-dsh-cli-collapsed': collapsed ? '1' : '0',
+        }, [
+          h('button', {
+            key: 'toggle',
+            type: 'button',
+            className: 'dsh-cli-sb-arch-toggle',
+            'data-dsh-cli-archive-toggle': '',
+            'aria-expanded': collapsed ? 'false' : 'true',
+            'aria-label': t('sidebar.archivedToggle'),
+            onClick: () => {
+              setCollapsed(current => {
+                writeArchiveCollapsed(!current)
+                return !current
+              })
+            },
+          }, [
+            h('span', { key: 'caret', className: 'dsh-cli-sb-caret' }, collapsed ? '▸' : '▾'),
+            h('span', { key: 'label', className: 'dsh-cli-sb-head-label' }, t('sidebar.archived', { n: sections.archived.length })),
+          ]),
+          ...archiveRows,
+        ]))
+        const onKeyDown = event => {
+          const target = event.target
+          if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
+            if (event.key === 'Enter' && cursor >= 0 && rows[cursor]) {
+              event.preventDefault()
+              openRow(rows[cursor])
+            }
+            return
+          }
+          event.preventDefault()
+          setCursor(current => {
+            const next = event.key === 'ArrowDown'
+              ? Math.min(rows.length - 1, current + 1)
+              : Math.max(0, current - 1)
+            return rows.length === 0 ? -1 : next
+          })
+        }
+        if (props.wide === false) {
+          // The 56px rail gets one launcher: the full list only renders wide.
+          return h('div', {
+            className: 'dsh-cli-sb dsh-cli-sb-rail',
+            'data-dsh-cli-sidebar': '',
+            'data-dsh-cli-sidebar-mode': 'cli',
+            'data-dsh-cli-sidebar-rail': '',
+          }, [
+            h('style', { key: 'css' }, SIDEBAR_CSS),
+            h('button', {
+              key: 'expand',
+              type: 'button',
+              className: 'dsh-cli-sb-rail-btn',
+              title: t('panel.label'),
+              'aria-label': t('panel.label'),
+              onClick: () => { if (typeof props.expandSidebar === 'function') props.expandSidebar() },
+            }, '>_'),
+          ])
+        }
+        return h('div', {
+          className: 'dsh-cli-sb',
+          'data-dsh-cli-sidebar': '',
+          'data-dsh-cli-sidebar-mode': 'cli',
+          role: 'tree',
+          tabIndex: 0,
+          onKeyDown,
+          onContextMenu: event => event.preventDefault(),
+        }, [
+          nodes[0],
+          h('div', {
+            key: 'scroll',
+            className: 'dsh-cli-sb-scroll',
+            ref: node => {
+              rootRef.current = node
+              if (node && node.__dshCliScroller !== true) {
+                node.__dshCliScroller = true
+                if (typeof bindScrollerRef === 'function') bindScrollerRef(node)
+              }
+            },
+          }, nodes.slice(1)),
+          menu === null ? null : h('div', {
+            key: 'menu',
+            className: 'dsh-cli-sb-menu',
+            role: 'menu',
+            'data-dsh-cli-menu': '',
+            style: { left: `${menu.x}px`, top: `${menu.y}px` },
+          }, [
+            h('button', {
+              key: 'rename', type: 'button', role: 'menuitem', className: 'dsh-cli-sb-menu-item',
+              onClick: () => { runAction('rename', menu.id) },
+            }, t('sidebar.rename')),
+            h('button', {
+              key: 'pin', type: 'button', role: 'menuitem', className: 'dsh-cli-sb-menu-item',
+              onClick: () => {
+                const workspaceStatePinned = new Set(Array.isArray(workspaceState.pinnedSessionIds) ? workspaceState.pinnedSessionIds : [])
+                runAction(workspaceStatePinned.has(menu.id) ? 'unpin' : 'pin', menu.id)
+              },
+            }, new Set(Array.isArray(workspaceState.pinnedSessionIds) ? workspaceState.pinnedSessionIds : []).has(menu.id)
+              ? t('sidebar.unpin') : t('sidebar.pin')),
+            h('button', {
+              key: 'archive', type: 'button', role: 'menuitem', className: 'dsh-cli-sb-menu-item',
+              onClick: () => { runAction(archivedSet.has(menu.id) ? 'unarchive' : 'archive', menu.id) },
+            }, archivedSet.has(menu.id) ? t('sidebar.unarchive') : t('sidebar.archive')),
+          ]),
+        ])
+      }
+
+      function SidebarEntry(props) {
+        return h(SidebarBoundary, null, h(SidebarSessionList, props))
+      }
+
+      /**
+       * The sidebar switch/installation controller. `/sidebar cli|host`, the
+       * localStorage key and the runtime fallback all go through this one
+       * object, so there is exactly one live registration at a time.
+       */
+      const sidebar = {
+        mode: readSidebarMode(),
+        failed: false,
+        injectDispose: null,
+        registerDispose: null,
+        getMode() { return this.mode },
+        install() {
+          if (this.mode !== 'cli' || this.failed || this.injectDispose !== null) return
+          try {
+            const dispose = ctx.slots.inject('sidebar.workspaces', () => {
+              if (sidebar.failed || sidebar.mode !== 'cli' || sidebar.registerDispose !== null) {
+                return () => {}
+              }
+              let disposeRegister = null
+              try {
+                disposeRegister = ctx.slots.register(
+                  { name: 'sidebar.workspaces', priority: -1, inject: () => SIDEBAR_ACTIONS },
+                  SidebarEntry,
+                )
+              } catch (error) {
+                sidebar.failed = true
+                sidebar.mode = 'host'
+                writeSidebarMode('host')
+                console.info('[dsh-cli-panel] sidebar: fallback to host')
+                console.info(`[dsh-cli-panel] sidebar register failed: ${error && error.message ? error.message : String(error)}`)
+                return () => {}
+              }
+              sidebar.registerDispose = disposeRegister
+              console.info('[dsh-cli-panel] sidebar: cli')
+              return () => {
+                if (sidebar.registerDispose === disposeRegister) sidebar.registerDispose = null
+                try { disposeRegister() } catch { /* already disposed */ }
+              }
+            })
+            this.injectDispose = typeof dispose === 'function' ? dispose : null
+          } catch (error) {
+            this.failed = true
+            this.mode = 'host'
+            writeSidebarMode('host')
+            console.info('[dsh-cli-panel] sidebar: fallback to host')
+            console.info(`[dsh-cli-panel] sidebar install failed: ${error && error.message ? error.message : String(error)}`)
+          }
+        },
+        uninstall() {
+          const register = this.registerDispose
+          this.registerDispose = null
+          if (typeof register === 'function') { try { register() } catch { /* already disposed */ } }
+          const inject = this.injectDispose
+          this.injectDispose = null
+          if (typeof inject === 'function') { try { inject() } catch { /* already disposed */ } }
+        },
+        setMode(value) {
+          this.mode = CORE.sidebarModeOf(value)
+          writeSidebarMode(this.mode)
+          if (this.mode === 'cli') {
+            this.failed = false
+            this.install()
+            return this.failed ? { ok: false } : { ok: true }
+          }
+          this.uninstall()
+          return { ok: true }
+        },
+      }
+
+      /** Dispose the entry so the host browser wins again; persists the safe default. */
+      SIDEBAR_CTRL = sidebar
+
+      function sidebarFallback(reason) {
+        console.info('[dsh-cli-panel] sidebar: fallback to host')
+        if (reason !== undefined) {
+          console.info(`[dsh-cli-panel] sidebar fallback reason: ${reason && reason.message ? reason.message : String(reason)}`)
+        }
+        sidebar.failed = true
+        sidebar.mode = 'host'
+        writeSidebarMode('host')
+        sidebar.uninstall()
+      }
+      // Same panel lifecycle: a plugin unload must release the seat too.
+      ctx.effect(() => () => { sidebar.uninstall() }, 'dsh-cli: sidebar registration')
+      if (sidebar.mode === 'cli') sidebar.install()
+
       // The main panel can host more than one session side by side. Each extra
       // pane is a full CliPanel bound to a fixed session.
       // Panes are the only layout unit: each owns its own tab group. Splitting
@@ -12728,7 +13697,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     }
 
     return {
-      inject: ['slots', 'sessions', 'locale', 'shortcuts'],
+      inject: ['slots', 'sessions', 'workspaces', 'locale', 'shortcuts'],
       apply,
     }
   },

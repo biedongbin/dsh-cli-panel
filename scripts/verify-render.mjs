@@ -3187,6 +3187,80 @@ check('N3', 'Ctrl+C: killed row and process gone within 2s', async ctx => {
   }
 })
 
+/* ------------------------------------------------- sidebar session list ---- */
+
+/**
+ * Set `localStorage['dsh-cli.sidebar']` and boot the app again. The switch is
+ * read once per app start, so a reload is the same path a human takes after
+ * flipping it (the `/sidebar` command installs at runtime too, but O exercises
+ * the persisted default).
+ */
+async function bootWithSidebar(page, url, mode) {
+  await page.evaluate(value => {
+    try { localStorage.setItem('dsh-cli.sidebar', value) } catch { /* storage optional */ }
+  }, mode)
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
+  await page.waitForTimeout(7000)
+  // The shell remembers a collapsed sidebar; O1/O2 need the wide region.
+  await page.evaluate(() => {
+    const expand = Array.from(document.querySelectorAll('button'))
+      .find(node => /展开|Expand/.test(node.getAttribute('aria-label') || ''))
+    if (expand) expand.click()
+  })
+  await page.waitForTimeout(1200)
+}
+
+/** Everything the O checks read; ids come from our own registrations and the host's stable attributes. */
+const readSidebar = page => page.evaluate(() => ({
+  ours: document.querySelectorAll('[data-dsh-cli-sidebar]').length,
+  mode: document.querySelector('[data-dsh-cli-sidebar]')?.getAttribute('data-dsh-cli-sidebar-mode') || '',
+  hostArea: document.querySelectorAll('[data-sidebar-list-area]').length,
+  hostRows: document.querySelectorAll('[data-row-key^="session:"]').length,
+  pinned: document.querySelectorAll('[data-dsh-cli-pinned]').length,
+  groupTitles: document.querySelectorAll('[data-dsh-cli-group-title]').length,
+  groups: document.querySelectorAll('[data-dsh-cli-group="workspace"]').length,
+  archived: document.querySelectorAll('[data-dsh-cli-group="archived"]').length,
+  rows: document.querySelectorAll('[data-dsh-cli-session-row]').length,
+  stored: (() => { try { return localStorage.getItem('dsh-cli.sidebar') } catch { return null } })(),
+}))
+
+/** O1 · the default switch value renders the host's own browser, not ours. */
+check('O1', 'default state keeps the host native sidebar', async ctx => {
+  const page = ctx.page
+  await bootWithSidebar(page, ctx.url, 'host')
+  const data = await pollValue(page, () => readSidebar(page), value => value.hostArea > 0 || value.hostRows > 0, 10000)
+  await page.screenshot({ path: '/tmp/sidebar-host.png' }).catch(() => {})
+  return {
+    ok: data.ours === 0 && data.hostArea >= 1 && data.hostRows >= 1 && data.stored === 'host',
+    measured: `ours=${data.ours} hostArea=${data.hostArea} hostRows=${data.hostRows} stored=${JSON.stringify(data.stored)}`,
+  }
+})
+
+/** O2 · `cli` renders our three layers: a pinned seat, workspace titles and the archived seat. */
+check('O2', 'cli state renders the three-layer list', async ctx => {
+  const page = ctx.page
+  await bootWithSidebar(page, ctx.url, 'cli')
+  const data = await pollValue(page, () => readSidebar(page), value => value.ours === 1, 12000)
+  await page.screenshot({ path: '/tmp/sidebar-cli.png' }).catch(() => {})
+  return {
+    ok: data.ours === 1 && data.mode === 'cli' && data.hostArea === 0
+      && data.pinned >= 1 && data.groupTitles >= 1 && data.groups >= 1 && data.archived === 1 && data.rows >= 1,
+    measured: `ours=${data.ours} mode=${JSON.stringify(data.mode)} hostArea=${data.hostArea} pinned=${data.pinned}`
+      + ` titles=${data.groupTitles} groups=${data.groups} archived=${data.archived} rows=${data.rows}`,
+  }
+})
+
+/** O3 · switching back to `host` restores the host browser (and persists the default). */
+check('O3', 'switching back to host restores the native list', async ctx => {
+  const page = ctx.page
+  await bootWithSidebar(page, ctx.url, 'host')
+  const data = await pollValue(page, () => readSidebar(page), value => value.ours === 0 && value.hostArea > 0, 10000)
+  return {
+    ok: data.ours === 0 && data.hostArea >= 1 && data.hostRows >= 1 && data.stored === 'host',
+    measured: `ours=${data.ours} hostArea=${data.hostArea} hostRows=${data.hostRows} stored=${JSON.stringify(data.stored)}`,
+  }
+})
+
 /* ---------------------------------------------------------------- main ---- */
 
 function summarize(fixture, fixtureState) {
@@ -3323,10 +3397,11 @@ async function main() {
      * the primary. `notes` records which session each switch actually opened.
      */
     const fixtureFor = item => {
-      // N drives the composer and the local shell rows only; it must not open
-      // or resume a transcript fixture first (a fixture from another profile
-      // would fail the /resume picker and delay every N check).
-      if (item.cat === 'N') return null
+      // N drives the composer and the local shell rows only; O reloads the whole
+      // app and reads the sidebar. Neither may open a transcript fixture first
+      // (a fixture from another profile would fail the /resume picker and delay
+      // every check).
+      if (item.cat === 'N' || item.cat === 'O') return null
       // A blind fence never highlights; I3 needs a session whose tail window
       // carries an assistant text fence with a language.
       if (item.id === 'I3') return shikiFixture || primary

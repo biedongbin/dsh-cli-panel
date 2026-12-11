@@ -2656,6 +2656,17 @@ await (async () => {
 expect('O8: unmount disposes the live stream and kills the process', SRC.includes('shellApiRef.current.dispose()')
   && SRC.includes('keepalive: true'))
 
+// P1-P3: the optional sidebar list is off by default and only a priority -1
+// registration in the host's single cell can replace it.
+expect('P1: the sidebar replacement registers at priority -1', SRC.includes("name: 'sidebar.workspaces', priority: -1")
+  && SRC.includes("ctx.slots.inject('sidebar.workspaces'"))
+expect('P2: every fallback path logs the host fallback line',
+  SRC.includes("console.info('[dsh-cli-panel] sidebar: fallback to host')"))
+expect('P3: /sidebar switches cli/host through the one controller',
+  SRC.includes("name: 'sidebar', hintKey: 'cmd.sidebar'")
+  && SRC.includes('async function runSidebar(cmd, arg)')
+  && SRC.includes("localStorage.getItem(SIDEBAR_KEY)"))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

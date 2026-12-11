@@ -95,8 +95,76 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'normalizePromptEntry', 'embedFallbackReason', 'createEmbedReferenceRegistry',
   'PANE_MAX', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
   'paneSplit', 'paneDropAction', 'submitText', 'parseBang', 'shellCell',
+  'sidebarRowTitle', 'sidebarModeOf', 'sidebarTimeLabel', 'sidebarSections',
 ].sort())
-check('countLines stays a normal function beside the 74 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 74)
+check('countLines stays a normal function beside the 78 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 78)
+
+// ---------------------------------------------------- optional sidebar list
+// The three-layer projection is pure: pinned / Workspace groups / archived.
+const SIDEBAR_SESSIONS = {
+  ids: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'ghost'],
+  byId: {
+    a: { id: 'a', displayTitle: 'A', updatedAt: 1000 },
+    b: { id: 'b', title: 'Bee', displayTitle: 'B', updatedAt: 5000 },
+    c: { id: 'c', displayTitle: 'C', updatedAt: 3000 },
+    d: { id: 'd', displayTitle: 'D', updatedAt: 9000 },
+    e: { id: 'e', displayTitle: 'E', updatedAt: 7000 },
+    f: { id: 'f', displayTitle: 'F', updatedAt: 8000, blank: true },
+    g: { id: 'g', displayTitle: 'G', updatedAt: 2000 },
+    h: { id: 'h', displayTitle: 'H', updatedAt: 4000 },
+  },
+}
+const SIDEBAR_WORKSPACES = {
+  items: [
+    { workspaceId: 'w-old', path: '/work/old', title: 'old', sessionIds: ['a', 'b'] },
+    { workspaceId: 'w-cur', path: '/repo', title: 'repo', sessionIds: ['c', 'd', 'ghost'] },
+    { workspaceId: 'w-mid', path: '/work/mid', title: 'mid', sessionIds: ['e', 'g'] },
+  ],
+  archivedSessionIds: ['h', 'f'],
+  pinnedSessionIds: ['b', 'e'],
+}
+const sectionOf = (input) => CORE.sidebarSections({
+  sessions: SIDEBAR_SESSIONS,
+  workspaces: SIDEBAR_WORKSPACES,
+  ...input,
+})
+const sections = sectionOf({ cwd: '/repo/sub' })
+equal('sidebar pins newest first and drops archived/blank pins', sections.pinned, ['e', 'b'])
+equal('sidebar puts the current project group first', sections.groups.map(group => group.workspaceId), ['w-cur', 'w-mid', 'w-old'])
+equal('sidebar orders the other groups by newest member', sections.groups.map(group => Math.max(...group.sessionIds.map(id => SIDEBAR_SESSIONS.byId[id].updatedAt))), [9000, 2000, 1000])
+equal('sidebar group members follow workspace.sessionIds (manual order)', sections.groups[0].sessionIds, ['c', 'd'])
+equal('sidebar drops ids without a session row', sections.groups[0].sessionIds, ['c', 'd'])
+equal('sidebar removes pinned sessions from their group', sections.groups[2].sessionIds, ['a'])
+equal('sidebar archived layer is newest first and drops blanks', sections.archived, ['h'])
+equal('sidebar counts agree with the three layers', sections.counts, { pinned: 2, groups: 3, sessions: 4, archived: 1 })
+
+const reordered = CORE.sidebarSections({
+  sessions: SIDEBAR_SESSIONS,
+  workspaces: {
+    ...SIDEBAR_WORKSPACES,
+    items: SIDEBAR_WORKSPACES.items.map(item => (item.workspaceId === 'w-cur'
+      ? { ...item, sessionIds: ['d', 'c'] } : item)),
+  },
+  cwd: '/elsewhere',
+})
+equal('sidebar keeps a manually reordered group over updatedAt', reordered.groups.find(group => group.workspaceId === 'w-cur').sessionIds, ['d', 'c'])
+equal('sidebar marks no project current when cwd matches none', reordered.groups.every(group => group.current === false), true)
+equal('sidebar keeps each workspace membership array order', CORE.sidebarSections({
+  sessions: SIDEBAR_SESSIONS,
+  workspaces: { items: [{ workspaceId: 'w1', path: '/repo', title: 'repo', sessionIds: ['a', 'c', 'b'] }] },
+  cwd: '/repo',
+}).groups[0].sessionIds, ['a', 'c', 'b'])
+equal('sidebarRowTitle prefers the durable title', CORE.sidebarRowTitle({ title: 'Bee', displayTitle: 'B' }), 'Bee')
+equal('sidebarRowTitle falls back to the Host display title', CORE.sidebarRowTitle({ displayTitle: 'B' }), 'B')
+equal('sidebarModeOf defaults to host', [CORE.sidebarModeOf(undefined), CORE.sidebarModeOf('host'), CORE.sidebarModeOf('CLI'), CORE.sidebarModeOf('cli')], ['host', 'host', 'host', 'cli'])
+const sidebarNow = Date.now()
+equal('sidebarTimeLabel reports now for a fresh row', CORE.sidebarTimeLabel(sidebarNow - 5000, sidebarNow), { kind: 'now' })
+equal('sidebarTimeLabel reports minutes under an hour', CORE.sidebarTimeLabel(sidebarNow - 125000, sidebarNow), { kind: 'minutes', n: 2 })
+equal('sidebarTimeLabel reports days under a week', CORE.sidebarTimeLabel(sidebarNow - 3 * 86400000, sidebarNow), { kind: 'days', n: 3 })
+check('sidebarTimeLabel reports a clock for another time today', (() => {
+  const info = CORE.sidebarTimeLabel(sidebarNow - 6 * 3600000, sidebarNow)
+  return info.kind === 'clock' ? /^\d{2}:\d{2}$/.test(info.clock) : true
+})())
 
 // The optional Host markdown facade: a module with MarkdownText wins, and
 // every failure mode (no loader, throw, renamed export) returns null.

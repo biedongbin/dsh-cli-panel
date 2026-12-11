@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.25" src="https://img.shields.io/badge/release-v1.0.25-blue?style=flat-square">
+  <img alt="release v1.0.26" src="https://img.shields.io/badge/release-v1.0.26-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="1,324 条测试断言" src="https://img.shields.io/badge/tests-1324%20assertions-brightgreen?style=flat-square">
+  <img alt="1,350 条测试断言" src="https://img.shields.io/badge/tests-1350%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel 演示：发提示词、markdown 表格与代码复制、Ctrl+R 历史搜索、/ 命令面板、? 快捷键表、卡片／日志／原生三种模式" width="900">
 </p>
 
-一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.25`。
+一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.26`。
 
 | 卡片模式 | 日志模式 |
 | --- | --- |
@@ -96,6 +96,16 @@
 - **`/` 打开命令面板**（内置命令 + 宿主命令 + 技能）；`Tab` 补全高亮项，输入完整 `/命令` 按一次 `Enter` 立即执行。
 - **`@` 补全文件路径**，走宿主的 workspace 目录服务（宿主没暴露时浮层会直说，而不是静默失败）；点击路径在面板内预览，带行数与字节数——目录与不存在的路径会明确提示。
 
+### 侧栏会话列表（可选）
+
+宿主的会话浏览区可以换成三层列表：置顶会话、按项目分组、归档区。**默认关闭**——升级后侧栏仍是宿主原生列表，除非你显式打开。
+
+`/sidebar cli` 在当前运行的 app 里装上我们的列表并记住选择；`/sidebar host` 恢复宿主浏览器；`/sidebar` 显示当前值和用法。同一个开关是 `localStorage['dsh-cli.sidebar']`（`'cli'` 或 `'host'`）。实现上插件注册进宿主声明为 single 的 `sidebar.workspaces` 槽，`priority: -1`；宿主自己的注册保持默认 0，所以卸载我们的条目后宿主列表立刻回到同一个座位。品牌行、面板图标行、New Session、设置和 footer 都不动。
+
+列表由纯函数 `CORE.sidebarSections` 生成：置顶层取 `pinnedSessionIds` 中未归档者（新的在前）；项目组取 `workspaces.items`，当前 cwd 所属项目排最前，其余按组内最新会话排；组内成员保持宿主保存的 `workspace.sessionIds` 顺序；归档层按 `archivedSessionIds`（默认折叠，折叠状态存在 `dsh-cli.sidebar.archive`）。行高 28px、标题 13/20、相对时间、运行中右侧绿点；显示名是 `title || displayTitle`（DSH 没有单独的 customTitle 字段）。单击行通过宿主自己的 `uiWorkspace.openSession` 打开；右键或 `⋯` 提供重命名（行内输入框）、置顶/取消、归档/恢复。同项目内拖拽调用 `workspaces.insertSessionBefore` 并持久化；跨项目拖拽只给提示，因为宿主没有跨项目移动接口。
+
+任何失败路径都会恢复宿主列表并打印 `[dsh-cli-panel] sidebar: fallback to host`：注册抛错（不接管）、我们条目外层的 React error boundary 捕获渲染异常、或 3 秒内没有渲染出列表。回退同时把开关写回 `host`，因此崩溃不会把人困在可选列表上。`window.__DSH_CLI_SIDEBAR_CRASH__ = true`（或 `?sidebarCrash=1`）是触发 boundary 的诊断入口。
+
 ### 本地 shell（`!命令`）
 
 `/shell status|on|off` 是开关。Host 是唯一权威——每条 `!` 命令执行前都重新读回开关状态——开关文件（`~/.dsh/profiles/desktop/dsh-cli.shell.json`）**fail-closed**：文件缺失、损坏或不可读一律视为关闭。关闭时 `!` 开头只打一行 `shell 未启用，输入 /shell on 开启`，不执行、不发模型。
@@ -139,7 +149,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **刷新页面没有用。** 客户端插件只在应用启动时读一次，所以改完 `client.js` 必须完全退出应用再开才会生效。如果改代码看起来毫无反应，原因就是这个。
 
-**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.25`。
+**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.26`。
 
 ## 用法
 
@@ -210,7 +220,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | --- | --- |
 | `/help` | 命令列表，按组显示 |
 
-**诊断（5）**
+**诊断（6）**
 
 | 命令 | 作用 |
 | --- | --- |
@@ -219,6 +229,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | `/probe` | 列出会话方法与快照字段 |
 | `/init` | 起草项目说明提示词 |
 | `/shell` | `!命令` 的本地 shell 开关：`status`、`on`、`off` |
+| `/sidebar` | 可选的侧栏三层会话列表：`cli`、`host`、`status` |
 
 ## 兼容性与限制
 
@@ -234,6 +245,9 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | 没有文件级 rewind | 没有文件快照；rewind 只分叉会话 |
 | 没有后台任务／子代理面板 | 宿主只有 `plan` 投影 |
 | 窗格不能拖拽重排 | 两次实现分别「收不到事件」和「丢布局」，都已回滚 |
+| 可选侧栏列表不能把会话移到别的项目 | 宿主的 `insertSessionBefore` 只在单个 Workspace 内生效，跨项目拖拽只提示、不写 |
+| 宿主没有删除会话接口 | 最接近的动作是归档，所以行菜单只提供归档/恢复 |
+| 可选侧栏列表只显示已分组的会话 | 未分组会话和没有可见会话的项目没有对应层；切回 `host` 时宿主浏览器仍会显示 |
 | 长粘贴的原文只在内存 | 页面重载后会提示重新粘贴，而不是把占位符发给模型 |
 | 改客户端必须完全重启应用 | bundle 在启动时读取，刷新页面不会重新加载 |
 
@@ -243,18 +257,20 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 npm run check                                              # 语法 + 冒烟 + 宿主 + 纯核心 + 注册表 + 渲染
 scripts/audit.sh 52050                                     # 起隔离实例，打印带 token 的 URL
 node scripts/verify-history.mjs --port 52050 --token <tok>  # 真浏览器：Ctrl+R 保留真人输入、滤掉宿主通知
+node scripts/verify-render.mjs --port 52050 --token <tok>   # 真浏览器：56 条，含侧栏开关的 O1–O3
 ```
 
 ## 架构
 
 ```
 index.js    Host 半边：probe 命令、10 条 exact 路由、/file 白名单
-client.js   Client 半边：纯核心、四张注册表、React 组件、apply()
+client.js   Client 半边：纯核心、四张注册表、React 组件、apply()、可选侧栏列表
 search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 ```
 
 - **`CORE`**——文件顶层的 IIFE，不碰 React、DOM 或宿主服务：文本／裁剪助手、`buildRows`、`ansiSegments`、markdown 渲染。Node 可以直接 `import('./client.js')` 后读 `globalThis.__DSH_CLI_CORE__`，所以测试跑的就是面板真正执行的同一份函数。
-- **四张注册表**——`MODES`（3）、`COMMAND_SPECS`（25）、`OVERLAY_SPECS`（11）、`KEY_SPECS`（21）。它们不持有任何面板状态；每个 runner 收到的是每次渲染现组装的显式 context。
+- **四张注册表**——`MODES`（3）、`COMMAND_SPECS`（26）、`OVERLAY_SPECS`（11）、`KEY_SPECS`（21）。它们不持有任何面板状态；每个 runner 收到的是每次渲染现组装的显式 context。
+- **可选的侧栏列表**——`CORE.sidebarSections` 是纯投影（置顶／项目组／归档）；只有 `localStorage['dsh-cli.sidebar'] === 'cli'` 时才在 `sidebar.workspaces` 注册 `priority: -1` 的条目，任何失败路径都会卸载它、把宿主浏览器放回座位。
 - **`useAlive`**——一个生命周期门；异步路径（`openResource`、模型目录、会话创建／分叉、`/commands`、`/catalog`）在 `setState` 前先过这道门，卸载后的窗格写不进状态。
 - **`rowsOfEntry` / `buildRows`**——共享数据层：只产出中性 cell 与稳定 `rowId`；卡片与日志各自 `buildCardRows` / `buildLogRows` 建行、各自渲染，展开状态每种模式一份 Set。native 改为嵌入宿主 Conversation（`renderFactorySlot('conversation.content', { variant: 'embedded' })`，由 pane 持有的 `SessionProvider` 包裹），`renderNative` 保留为回落。
 - **单文件、无依赖、无构建步骤**——这是 manifest 的契约；React 由宿主注入。模块有两个出口，同一个文件既服务浏览器也服务 Node 测试。
@@ -263,18 +279,18 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 
 | 指标 | 数值 | 出处 |
 | --- | --- | --- |
-| 版本 | 1.0.25 | 本次发布 |
-| 测试断言 | **1,324** —— core 376、registry 488、render 460 | `npm run check`；render 条数见 `test/render.mjs` |
+| 版本 | 1.0.26 | 本次发布 |
+| 测试断言 | **1,350** —— core 394、registry 493、render 463 | `npm run check`；render 条数见 `test/render.mjs` |
 | Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | transcript 模式 | 3 —— native、cards、log | `MODES` |
 | 单窗口格数 | 最多 9（3×3） | `client.js` 分屏上限 |
 | Host 路由 | 10 | `index.js` |
-| 内置斜杠命令 | 25 | `COMMAND_SPECS` |
+| 内置斜杠命令 | 26 | `COMMAND_SPECS` |
 | 浮层 | 11 | `OVERLAY_SPECS` |
 | 键盘绑定 | 21 | `KEY_SPECS` |
-| `client.js` | 12,736 行 | `wc -l` |
-| 翻译键 | 249 | `test/smoke.mjs` |
+| `client.js` | 13,705 行 | `wc -l` |
+| 翻译键 | 268 | `test/smoke.mjs` |
 
 上表数字随每次发版手工更新，并由 CI 校验；当前 checkout 的实际读数请跑 `npm run check`。
 
@@ -286,7 +302,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 npm run check
 ```
 
-它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,324 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
+它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,350 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
 
 ## 社区
 
