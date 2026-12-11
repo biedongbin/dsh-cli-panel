@@ -49,9 +49,9 @@ const ctx = {
 }
 mod.apply(ctx)
 assert(captured && captured.name === 'dsh-cli-probe', 'probe command registered')
-assert(routes.size === 5, 'five routes registered')
-assert(effectLabels.length === 5 && effectLabels.every(label => label.startsWith('dsh-cli: ')), 'every route has a label')
-for (const route of ['/api/dsh-cli/catalog', '/api/dsh-cli/file', '/api/dsh-cli/search', '/api/dsh-cli/commands', '/api/dsh-cli/attachment']) {
+assert(routes.size === 10, 'ten routes registered')
+assert(effectLabels.length === 10 && effectLabels.every(label => label.startsWith('dsh-cli: ')), 'every route has a label')
+for (const route of ['/api/dsh-cli/catalog', '/api/dsh-cli/file', '/api/dsh-cli/search', '/api/dsh-cli/commands', '/api/dsh-cli/attachment', '/api/dsh-cli/shell', '/api/dsh-cli/shell/state', '/api/dsh-cli/shell/enable', '/api/dsh-cli/shell/stream', '/api/dsh-cli/shell/kill']) {
   assert(routes.has(route), `route ${route} exists`)
 }
 
@@ -142,12 +142,259 @@ assert(tooBig.code === 413, 'oversized file is 413')
 const directory = await call('/api/dsh-cli/file', `path=${encodeURIComponent(base)}`)
 assert(directory.code === 400, 'directory is 400')
 
+// --------------------------------------------------------- shell route tests
+// The shell channel is driven through the same in-process route table as the
+// other host routes: no network port is opened, requests and SSE responses are
+// tiny stubs that mirror the Node IncomingMessage/ServerResponse surface.
+
+function makeRequest({ method = 'GET', pathname, query, body }) {
+  const listeners = new Map()
+  const request = {
+    url: `${pathname}${query ? `?${query}` : ''}`,
+    method,
+    headers: {},
+    socket: { destroyed: false },
+    on(event, listener) {
+      if (!listeners.has(event)) listeners.set(event, [])
+      listeners.get(event).push(listener)
+      return request
+    },
+    emit(event, value) {
+      for (const listener of listeners.get(event) || []) listener(value)
+    },
+    async *[Symbol.asyncIterator]() {
+      if (body !== undefined) {
+        const text = typeof body === 'string' ? body : JSON.stringify(body)
+        yield Buffer.from(text, 'utf8')
+      }
+    },
+  }
+  return request
+}
+
+function callJson(pathname, { method = 'GET', body, query } = {}) {
+  const def = routes.get(pathname)
+  assert(def !== undefined, `route ${pathname} registered`)
+  return new Promise(resolve => {
+    let settled = false
+    const finish = result => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
+    const result = { code: 0, headers: {}, body: '' }
+    const append = chunk => {
+      result.body += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
+    }
+    const response = {
+      writeHead(code, headers) {
+        result.code = code
+        result.headers = headers || {}
+      },
+      write: append,
+      end(chunk) {
+        if (chunk !== undefined) append(chunk)
+        finish(result)
+      },
+    }
+    const request = makeRequest({ method, pathname, query, body })
+    Promise.resolve(def.handler(request, response)).catch(error => {
+      result.code = 500
+      result.body = String(error && error.stack || error)
+      finish(result)
+    })
+  })
+}
+
+function openStream(id) {
+  const def = routes.get('/api/dsh-cli/shell/stream')
+  assert(def !== undefined, 'stream route registered')
+  const state = { code: 0, headers: {}, events: [], ended: false, error: null, pending: '', flushed: false }
+  const response = {
+    writeHead(code, headers) {
+      state.code = code
+      state.headers = headers || {}
+    },
+    flushHeaders() {
+      state.flushed = true
+    },
+    write(chunk) {
+      state.pending += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
+      let index = state.pending.indexOf('\n\n')
+      while (index >= 0) {
+        const frame = state.pending.slice(0, index)
+        state.pending = state.pending.slice(index + 2)
+        let event = 'message'
+        let data = ''
+        for (const line of frame.split('\n')) {
+          if (line.startsWith('event: ')) event = line.slice('event: '.length)
+          else if (line.startsWith('data: ')) data += line.slice('data: '.length)
+        }
+        state.events.push({ event, data: data === '' ? null : JSON.parse(data) })
+        index = state.pending.indexOf('\n\n')
+      }
+    },
+    end() {
+      state.ended = true
+    },
+  }
+  state.request = makeRequest({ method: 'GET', pathname: '/api/dsh-cli/shell/stream', query: `id=${encodeURIComponent(id)}` })
+  Promise.resolve(def.handler(state.request, response)).catch(error => {
+    state.error = error
+  })
+  state.waitFor = (predicate, timeoutMs = 5000) => new Promise(resolve => {
+    const deadline = Date.now() + timeoutMs
+    const tick = () => {
+      if (predicate(state)) return resolve(true)
+      if (Date.now() >= deadline) return resolve(false)
+      setTimeout(tick, 10)
+    }
+    tick()
+  })
+  state.chunks = () => state.events.filter(entry => entry.event === 'chunk')
+  state.exit = () => state.events.find(entry => entry.event === 'exit')
+  return state
+}
+
+const textOf = entries => entries.map(entry => entry.data.text).join('')
+
+// The switch file is plugin-local: point the profile dir at the temp tree so
+// the developer's real ~/.dsh/profiles/<profile>/ is never touched.
+const savedProfileDir = process.env.DSH_PROFILE_DIR
+const savedHome = process.env.HOME
+const savedProfile = process.env.DSH_PROFILE
+const shellProfileDir = path.join(base, 'profile-state')
+process.env.DSH_PROFILE_DIR = shellProfileDir
+const shellStateFile = path.join(shellProfileDir, 'dsh-cli.shell.json')
+assert(!fs.existsSync(shellStateFile), 'shell state file starts absent')
+
+// 1. disabled by default -> 403
+const stateOff = await callJson('/api/dsh-cli/shell/state')
+assert(stateOff.code === 200, 'shell state 200')
+const stateOffBody = JSON.parse(stateOff.body)
+assert(stateOffBody.ok === true && stateOffBody.enabled === false, 'shell starts disabled')
+const runWhileOff = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: 'printf hi' } })
+assert(runWhileOff.code === 403, 'shell run while disabled is 403')
+const runWhileOffBody = JSON.parse(runWhileOff.body)
+assert(runWhileOffBody.ok === false && runWhileOffBody.error === 'shell-disabled', '403 body is shell-disabled')
+
+// 2. enable persists into the plugin state file and state reads it back
+const enableResult = await callJson('/api/dsh-cli/shell/enable', { method: 'POST', body: { on: true } })
+assert(enableResult.code === 200, 'shell enable 200')
+const enableBody = JSON.parse(enableResult.body)
+assert(enableBody.ok === true && enableBody.enabled === true, 'enable reports enabled true')
+assert(fs.existsSync(shellStateFile), 'shell state file exists')
+assert(JSON.parse(fs.readFileSync(shellStateFile, 'utf8')).enabled === true, 'state file stores enabled true')
+const stateOn = await callJson('/api/dsh-cli/shell/state')
+const stateOnBody = JSON.parse(stateOn.body)
+assert(stateOnBody.enabled === true, 'state route reads enabled true')
+
+// 3. printf -> stdout chunk + exit 0 over SSE
+const runResult = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: "printf 'hi'", cwd: base } })
+assert(runResult.code === 200, 'shell run 200')
+const runBody = JSON.parse(runResult.body)
+assert(runBody.ok === true && /^[0-9a-f]{32}$/.test(runBody.id), 'shell run returns a random id')
+const hiStream = openStream(runBody.id)
+assert(hiStream.code === 200, 'stream 200')
+assert(String(hiStream.headers['content-type']).startsWith('text/event-stream'), 'stream content type')
+assert(hiStream.flushed === true, 'stream flushes its headers before the first chunk')
+assert(await hiStream.waitFor(s => s.exit() !== undefined), 'stream saw exit')
+const hiStdout = textOf(hiStream.chunks().filter(entry => entry.data.stream === 'stdout'))
+assert(hiStdout === 'hi', 'stdout chunk is hi')
+const hiExit = hiStream.exit()
+assert(hiExit.data.code === 0 && hiExit.data.signal === null, 'exit code 0')
+assert(hiExit.data.truncated === false, 'exit reports truncated false')
+// A finished job is retained, so a second reconnect replays the same events.
+const replay = openStream(runBody.id)
+assert(replay.events.length === hiStream.events.length && replay.ended === true, 'finished job replays for reconnect')
+
+// 4. stdout and stderr stay on separate streams
+const errResult = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: 'echo oops 1>&2', cwd: base } })
+const errBody = JSON.parse(errResult.body)
+const errStream = openStream(errBody.id)
+assert(await errStream.waitFor(s => s.exit() !== undefined), 'stderr run exited')
+const stderrChunks = errStream.chunks().filter(entry => entry.data.stream === 'stderr')
+assert(textOf(stderrChunks).includes('oops'), 'stderr chunk carries oops')
+assert(!textOf(errStream.chunks().filter(entry => entry.data.stream === 'stdout')).includes('oops'), 'oops is not on stdout')
+assert(errStream.exit().data.code === 0, 'stderr run exits 0')
+
+// 5. cwd boundary (same roots as /file) -> 400
+const badCwd = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: 'echo hi', cwd: '/etc' } })
+assert(badCwd.code === 400, 'cwd outside the allowed roots is 400')
+const badCwdBody = JSON.parse(badCwd.body)
+assert(badCwdBody.ok === false && !badCwdBody.error.includes('/etc'), 'cwd error does not echo the path')
+const missingCwd = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: 'echo hi', cwd: '/definitely/not/a/dir' } })
+assert(missingCwd.code === 400, 'missing cwd is 400')
+const fileCwd = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: 'echo hi', cwd: tmpFile } })
+assert(fileCwd.code === 400, 'cwd that is a file is 400')
+const emptyCmd = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: '   ', cwd: base } })
+assert(emptyCmd.code === 400, 'empty cmd is 400')
+const longCmd = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: 'x'.repeat(4001), cwd: base } })
+assert(longCmd.code === 400, 'cmd over 4000 chars is 400')
+
+// 6. kill: sleep 30 then POST /shell/kill -> exit with a signal within 500ms
+const sleepResult = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: 'sleep 30', cwd: base } })
+const sleepBody = JSON.parse(sleepResult.body)
+const sleepStream = openStream(sleepBody.id)
+const killStart = Date.now()
+const killResult = await callJson('/api/dsh-cli/shell/kill', { method: 'POST', body: { id: sleepBody.id } })
+assert(killResult.code === 200, 'kill 200')
+assert(JSON.parse(killResult.body).ok === true, 'kill returns ok')
+assert(await sleepStream.waitFor(s => s.exit() !== undefined, 2000), 'kill produced an exit event')
+const killMs = Date.now() - killStart
+assert(killMs <= 500, `exit arrives within 500ms (${killMs}ms)`)
+const killExit = sleepStream.exit()
+assert(typeof killExit.data.signal === 'string' && killExit.data.signal !== '', 'killed job reports a signal')
+
+// 7. output above 1MB is capped and flagged truncated
+const bigResult = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: "head -c 1200000 /dev/zero | tr '\\0' x", cwd: base } })
+const bigBody = JSON.parse(bigResult.body)
+const bigStream = openStream(bigBody.id)
+assert(await bigStream.waitFor(s => s.exit() !== undefined, 10000), 'big output run exited')
+const bigExit = bigStream.exit()
+assert(bigExit.data.truncated === true, 'output above 1MB is truncated')
+const pushedBytes = bigStream.chunks().reduce((sum, entry) => sum + Buffer.byteLength(entry.data.text), 0)
+assert(pushedBytes <= 1024 * 1024, 'pushed output stays within the 1MB cap')
+
+// 8. a dropped SSE client SIGKILLs the process group
+const dropResult = await callJson('/api/dsh-cli/shell', { method: 'POST', body: { cmd: 'sleep 30', cwd: base } })
+const dropBody = JSON.parse(dropResult.body)
+const dropStream = openStream(dropBody.id)
+dropStream.request.emit('close')
+const reconnect = openStream(dropBody.id)
+assert(await reconnect.waitFor(s => s.exit() !== undefined, 3000), 'reconnect after a dropped client saw the exit')
+const dropExit = reconnect.exit()
+assert(dropExit.data.signal === 'SIGKILL', 'a dropped SSE client SIGKILLs the process group')
+
+// 9. without DSH_PROFILE_DIR the switch file still lands under ~/.dsh/profiles/<profile>
+delete process.env.DSH_PROFILE_DIR
+process.env.HOME = path.join(base, 'fake-home')
+process.env.DSH_PROFILE = 'smoke-profile'
+const fallbackEnable = await callJson('/api/dsh-cli/shell/enable', { method: 'POST', body: { on: true } })
+assert(fallbackEnable.code === 200, 'fallback profile enable 200')
+const fallbackStateFile = path.join(base, 'fake-home', '.dsh', 'profiles', 'smoke-profile', 'dsh-cli.shell.json')
+assert(fs.existsSync(fallbackStateFile), 'state file follows homedir/.dsh/profiles/<profile>')
+assert(JSON.parse(fs.readFileSync(fallbackStateFile, 'utf8')).enabled === true, 'fallback state file says enabled')
+
+// restore the environment the rest of the checks and the shell used
+process.env.DSH_PROFILE_DIR = shellProfileDir
+if (savedHome === undefined) delete process.env.HOME
+else process.env.HOME = savedHome
+if (savedProfile === undefined) delete process.env.DSH_PROFILE
+else process.env.DSH_PROFILE = savedProfile
+
 console.log('host commands:', captured.name)
 console.log('routes:', [...routes.keys()].join(','))
 console.log('route labels:', effectLabels.join(' | '))
 console.log('file 403:', forbiddenBody.error)
 console.log('search truncated:', capped.truncated, 'cwd:', searchHits[0].cwd)
 console.log('search hits:', searchHits.length, 'kinds:', searchHits.map(hit => hit.sourceKind).join(','))
+console.log('shell state file:', shellStateFile)
+console.log('shell stdout:', JSON.stringify(hiStdout), 'exit:', hiExit.data.code, 'signal:', hiExit.data.signal)
+console.log('shell stderr chunks:', stderrChunks.length, 'text:', JSON.stringify(textOf(stderrChunks)))
+console.log('shell kill exit:', JSON.stringify(killExit.data), `latencyMs=${killMs}`)
+console.log('shell big output:', `bytes=${pushedBytes}`, 'truncated:', bigExit.data.truncated)
+console.log('shell drop signal:', dropExit.data.signal)
 fs.rmSync(base, { recursive: true, force: true })
 if (previousDshHome === undefined) delete process.env.DSH_HOME
 else process.env.DSH_HOME = previousDshHome

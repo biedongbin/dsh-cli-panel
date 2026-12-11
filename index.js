@@ -2,14 +2,23 @@
  * Host half of the `dsh-cli-panel` bundle.
  *
  * The terminal panel lives in the Client half. This half registers the
- * `dsh-cli-probe` liveness command and five exact HTTP routes: search,
- * attachment, commands, file preview and skill catalog. The routes share one
- * table and one registration wrapper; the handlers keep their original paths,
- * status codes and payload shapes.
+ * `dsh-cli-probe` liveness command and ten exact HTTP routes: search,
+ * attachment, commands, file preview, skill catalog, plus five local shell
+ * routes (`!command`): state, enable, run, stream and kill. The routes share
+ * one table and one registration wrapper; the handlers keep their original
+ * paths, status codes and payload shapes.
+ *
+ * The shell channel never touches the host configuration: the on/off switch
+ * lives in this bundle's own state file, and command output only exists in the
+ * in-memory job buffer that the SSE stream drains. It is not logged and never
+ * enters a conversation.
  */
-import { appendFileSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import { searchSessions } from './search.js'
 
 /** The three host services this half uses. */
@@ -21,7 +30,19 @@ const FILE_PATH = '/api/dsh-cli/file'
 const SEARCH_PATH = '/api/dsh-cli/search'
 const COMMANDS_PATH = '/api/dsh-cli/commands'
 const ATTACH_PATH = '/api/dsh-cli/attachment'
+const SHELL_PATH = '/api/dsh-cli/shell'
+const SHELL_STATE_PATH = '/api/dsh-cli/shell/state'
+const SHELL_ENABLE_PATH = '/api/dsh-cli/shell/enable'
+const SHELL_STREAM_PATH = '/api/dsh-cli/shell/stream'
+const SHELL_KILL_PATH = '/api/dsh-cli/shell/kill'
 const FILE_LIMIT = 256 * 1024
+const SHELL_CMD_LIMIT = 4000
+const SHELL_BODY_LIMIT = 64 * 1024
+const SHELL_OUTPUT_LIMIT = 1024 * 1024
+const SHELL_TIMEOUT_MS = 300 * 1000
+const SHELL_RETAIN_MS = 60 * 1000
+const SHELL_MAX_JOBS = 32
+const SHELL_KILL_GRACE_MS = 1000
 
 /** Best-effort read of the global skill catalog. */
 async function readSkills(ctx) {
@@ -64,6 +85,248 @@ function isWithin(root, target) {
 
 function nameOf(path) {
   return basename(String(path || '')) || 'file'
+}
+
+// ------------------------------------------------------- shell state (switch)
+
+/**
+ * The bundle's own switch file. It deliberately mirrors the profile layout of
+ * the host (`~/.dsh/profiles/<profile>/`) but stays a plugin-local file: the
+ * host configuration is never read or written here.
+ */
+function shellStateFile() {
+  const profileDir = process.env.DSH_PROFILE_DIR
+  if (typeof profileDir === 'string' && profileDir.startsWith('/')) {
+    return join(profileDir, 'dsh-cli.shell.json')
+  }
+  const profileRaw = process.env.DSH_PROFILE || ''
+  const profile = /^[A-Za-z0-9._-]{1,64}$/.test(profileRaw) ? profileRaw : 'desktop'
+  return join(homedir(), '.dsh', 'profiles', profile, 'dsh-cli.shell.json')
+}
+
+/** Fail-closed: missing, corrupt or unreadable state means "disabled". */
+function readShellEnabled() {
+  try {
+    const parsed = JSON.parse(readFileSync(shellStateFile(), 'utf8'))
+    return parsed !== null && typeof parsed === 'object' && parsed.enabled === true
+  } catch {
+    return false
+  }
+}
+
+/** Writes the switch atomically enough for a boolean; false means fail-closed. */
+function writeShellEnabled(enabled) {
+  try {
+    const file = shellStateFile()
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, JSON.stringify({ enabled: enabled === true }), 'utf8')
+    return true
+  } catch {
+    return false
+  }
+}
+
+// ------------------------------------------------------------ shell job pool
+
+/** Live/finished shell jobs, bounded to SHELL_MAX_JOBS entries. */
+const shellJobs = new Map()
+
+function sendJson(response, code, payload) {
+  const body = JSON.stringify(payload)
+  response.writeHead(code, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': String(Buffer.byteLength(body)),
+  })
+  response.end(body)
+}
+
+function sendMethodOnly(response, allow) {
+  response.writeHead(405, { allow })
+  response.end()
+}
+
+/** `detached: true` makes the child a process-group leader, so -pid hits all. */
+function killProcessGroup(child, signal) {
+  if (!child || typeof child.pid !== 'number') return false
+  try {
+    process.kill(-child.pid, signal)
+    return true
+  } catch {
+    try {
+      return child.kill(signal)
+    } catch {
+      return false
+    }
+  }
+}
+
+function writeSse(response, entry) {
+  if (response.writableEnded === true || response.destroyed === true) return
+  try {
+    response.write(`event: ${entry.event}\ndata: ${JSON.stringify(entry.data)}\n\n`)
+  } catch {
+    // The request 'close' handler owns the cleanup of a vanished client.
+  }
+}
+
+function recordShellEvent(job, event, data) {
+  const entry = { event, data }
+  job.events.push(entry)
+  for (const response of job.streams) writeSse(response, entry)
+}
+
+/** Appends decoded text under the 1 MiB cumulative cap, then stops pushing. */
+function emitShellText(job, stream, text) {
+  if (job.finished || job.truncated || text === '') return
+  if (job.bytes + Buffer.byteLength(text) > SHELL_OUTPUT_LIMIT) {
+    const allowed = Math.max(0, SHELL_OUTPUT_LIMIT - job.bytes)
+    text = Buffer.from(text, 'utf8').subarray(0, allowed).toString('utf8')
+    job.truncated = true
+  }
+  if (text === '') return
+  job.bytes += Buffer.byteLength(text)
+  recordShellEvent(job, 'chunk', { stream, text })
+}
+
+function finishShellJob(job, info) {
+  if (job.finished) return
+  // Flush the decoders before flipping `finished`, or the tail is dropped.
+  for (const stream of ['stdout', 'stderr']) {
+    if (job.truncated) break
+    emitShellText(job, stream, job.decoders[stream].end())
+  }
+  job.finished = true
+  job.ms = Date.now() - job.startedAt
+  job.code = typeof info.code === 'number' ? info.code : null
+  job.signal = info.signal || null
+  if (job.timer) clearTimeout(job.timer)
+  if (job.killTimer) clearTimeout(job.killTimer)
+  job.timer = null
+  job.killTimer = null
+  if (info.errorMessage) {
+    recordShellEvent(job, 'error', { message: info.errorMessage })
+  }
+  recordShellEvent(job, 'exit', {
+    code: job.code,
+    signal: job.signal,
+    ms: job.ms,
+    truncated: job.truncated === true,
+  })
+  for (const response of [...job.streams]) {
+    try {
+      response.end()
+    } catch {
+      // already gone
+    }
+  }
+  job.streams.clear()
+  // Finished jobs linger so a reconnecting SSE client can replay the result.
+  job.gcTimer = setTimeout(() => {
+    shellJobs.delete(job.id)
+  }, SHELL_RETAIN_MS)
+  job.gcTimer.unref?.()
+}
+
+function startShellJob(cwd, cmd) {
+  const id = randomBytes(16).toString('hex')
+  const child = spawn('/bin/bash', ['-lc', cmd], {
+    cwd,
+    env: { ...process.env },
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const job = {
+    id,
+    cmd,
+    cwd,
+    child,
+    startedAt: Date.now(),
+    events: [],
+    bytes: 0,
+    truncated: false,
+    finished: false,
+    timedOut: false,
+    code: null,
+    signal: null,
+    ms: 0,
+    streams: new Set(),
+    decoders: { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') },
+    timer: null,
+    killTimer: null,
+    gcTimer: null,
+  }
+  shellJobs.set(id, job)
+  // Bound the pool: drop the oldest job and kill it if it is still running.
+  while (shellJobs.size > SHELL_MAX_JOBS) {
+    const oldestId = shellJobs.keys().next().value
+    const oldest = shellJobs.get(oldestId)
+    shellJobs.delete(oldestId)
+    if (!oldest) continue
+    if (oldest.timer) clearTimeout(oldest.timer)
+    if (oldest.killTimer) clearTimeout(oldest.killTimer)
+    if (oldest.gcTimer) clearTimeout(oldest.gcTimer)
+    if (!oldest.finished) killProcessGroup(oldest.child, 'SIGKILL')
+  }
+  job.timer = setTimeout(() => {
+    if (job.finished) return
+    job.timedOut = true
+    killProcessGroup(child, 'SIGKILL')
+  }, SHELL_TIMEOUT_MS)
+  job.timer.unref?.()
+  child.stdout?.on('data', buffer => emitShellText(job, 'stdout', job.decoders.stdout.write(buffer)))
+  child.stderr?.on('data', buffer => emitShellText(job, 'stderr', job.decoders.stderr.write(buffer)))
+  child.on('error', error => {
+    finishShellJob(job, {
+      code: null,
+      signal: null,
+      errorMessage: `spawn failed: ${basename('/bin/bash')} (${String(error && error.code || 'error')})`,
+    })
+  })
+  child.on('close', (code, signal) => finishShellJob(job, { code, signal }))
+  return job
+}
+
+/**
+ * cwd gate: the same roots and realpath discipline as the /file route
+ * (`allowedRoots` + `isWithin`). The path must exist, resolve inside $HOME,
+ * the host cwd or /tmp, and be a directory. Rejections never echo the path.
+ */
+function resolveShellCwd(raw) {
+  const target = typeof raw === 'string' && raw !== '' ? raw : process.cwd()
+  if (!isAbsolute(target)) return null
+  const real = realOrNull(target)
+  if (real === null) return null
+  if (!allowedRoots().some(root => isWithin(root, real))) return null
+  try {
+    if (!statSync(real).isDirectory()) return null
+  } catch {
+    return null
+  }
+  return real
+}
+
+/** Reads a small JSON body from any Node-style request (IncomingMessage). */
+async function readJsonBody(request, limit = SHELL_BODY_LIMIT) {
+  const chunks = []
+  let size = 0
+  try {
+    for await (const chunk of request) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+      size += buffer.length
+      if (size > limit) return null
+      chunks.push(buffer)
+    }
+  } catch {
+    return null
+  }
+  if (size === 0) return {}
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return null
+  }
 }
 
 // ----------------------------------------------------------------- handlers
@@ -201,6 +464,114 @@ async function catalogHandler(ctx, request, response) {
   response.end(body)
 }
 
+// ------------------------------------------------------- shell `!command` I/O
+
+/** GET /api/dsh-cli/shell/state -> { ok: true, enabled } */
+function shellStateHandler(request, response) {
+  if (request.method !== 'GET') return sendMethodOnly(response, 'GET')
+  sendJson(response, 200, { ok: true, enabled: readShellEnabled() })
+}
+
+/** POST /api/dsh-cli/shell/enable { on } -> { ok: true, enabled } */
+async function shellEnableHandler(request, response) {
+  if (request.method !== 'POST') return sendMethodOnly(response, 'POST')
+  const body = await readJsonBody(request)
+  if (body === null || typeof body.on !== 'boolean') {
+    return sendJson(response, 400, { ok: false, error: 'on must be a boolean' })
+  }
+  const enabled = body.on === true
+  if (!writeShellEnabled(enabled)) {
+    // Fail-closed: a state write that did not land must not report enabled.
+    return sendJson(response, 500, { ok: false, error: 'state-write-failed' })
+  }
+  return sendJson(response, 200, { ok: true, enabled })
+}
+
+/** POST /api/dsh-cli/shell { cmd, cwd } -> { ok: true, id } */
+async function shellHandler(request, response) {
+  if (request.method !== 'POST') return sendMethodOnly(response, 'POST')
+  if (!readShellEnabled()) return sendJson(response, 403, { ok: false, error: 'shell-disabled' })
+  const body = await readJsonBody(request)
+  if (body === null) return sendJson(response, 400, { ok: false, error: 'bad-body' })
+  const cmd = typeof body.cmd === 'string' ? body.cmd : ''
+  if (cmd.trim() === '') return sendJson(response, 400, { ok: false, error: 'cmd is required' })
+  if (cmd.length > SHELL_CMD_LIMIT) {
+    return sendJson(response, 400, { ok: false, error: `cmd exceeds ${SHELL_CMD_LIMIT} characters` })
+  }
+  const cwd = resolveShellCwd(body.cwd)
+  if (cwd === null) {
+    return sendJson(response, 400, { ok: false, error: 'cwd must be an existing directory inside the allowed roots' })
+  }
+  let job
+  try {
+    job = startShellJob(cwd, cmd)
+  } catch {
+    return sendJson(response, 500, { ok: false, error: 'spawn-failed' })
+  }
+  return sendJson(response, 200, { ok: true, id: job.id })
+}
+
+/** GET /api/dsh-cli/shell/stream?id= -> text/event-stream (chunk/exit/error) */
+function shellStreamHandler(request, response) {
+  if (request.method !== 'GET') return sendMethodOnly(response, 'GET')
+  const url = new URL(request.url || '/', 'http://127.0.0.1')
+  const id = url.searchParams.get('id') || ''
+  const job = shellJobs.get(id)
+  if (!job) return sendJson(response, 404, { ok: false, error: 'not-found' })
+  response.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  })
+  // Node buffers writeHead until the first write; without this a job that has
+  // not printed yet would leave the client waiting for headers.
+  if (typeof response.flushHeaders === 'function') response.flushHeaders()
+  for (const entry of job.events) writeSse(response, entry)
+  if (job.finished) {
+    try {
+      response.end()
+    } catch {
+      // already gone
+    }
+    return
+  }
+  job.streams.add(response)
+  if (typeof request.on === 'function') {
+    // Verified on Node 22: on a dropped SSE client this fires while the
+    // response is still open; after a normal end the job is already finished.
+    request.on('close', () => {
+      job.streams.delete(response)
+      if (!job.finished) killProcessGroup(job.child, 'SIGKILL')
+    })
+  }
+  if (typeof response.on === 'function') {
+    // Keep the handler's promise pending while the stream is open, so a host
+    // wrapper that awaits route handlers cannot end the response early.
+    return new Promise(resolve => {
+      response.on('close', () => resolve())
+    })
+  }
+}
+
+/** POST /api/dsh-cli/shell/kill { id } -> { ok: true }; SIGINT then SIGKILL. */
+async function shellKillHandler(request, response) {
+  if (request.method !== 'POST') return sendMethodOnly(response, 'POST')
+  const body = await readJsonBody(request)
+  if (body === null || typeof body.id !== 'string' || body.id === '') {
+    return sendJson(response, 400, { ok: false, error: 'id is required' })
+  }
+  const job = shellJobs.get(body.id)
+  if (!job || job.finished) return sendJson(response, 200, { ok: true })
+  killProcessGroup(job.child, 'SIGINT')
+  if (job.killTimer) clearTimeout(job.killTimer)
+  job.killTimer = setTimeout(() => {
+    if (!job.finished) killProcessGroup(job.child, 'SIGKILL')
+  }, SHELL_KILL_GRACE_MS)
+  job.killTimer.unref?.()
+  return sendJson(response, 200, { ok: true })
+}
+
 // -------------------------------------------------------------- route table
 
 /**
@@ -256,6 +627,11 @@ export function apply(ctx) {
     { path: COMMANDS_PATH, label: 'dsh-cli: command route', handler: (request, response) => commandsHandler(ctx, request, response) },
     { path: FILE_PATH, label: 'dsh-cli: file route', handler: fileHandler },
     { path: CATALOG_PATH, label: 'dsh-cli: catalog route', handler: (request, response) => catalogHandler(ctx, request, response) },
+    { path: SHELL_STATE_PATH, label: 'dsh-cli: shell state route', handler: shellStateHandler },
+    { path: SHELL_ENABLE_PATH, label: 'dsh-cli: shell enable route', handler: shellEnableHandler },
+    { path: SHELL_PATH, label: 'dsh-cli: shell run route', handler: shellHandler },
+    { path: SHELL_STREAM_PATH, label: 'dsh-cli: shell stream route', handler: shellStreamHandler },
+    { path: SHELL_KILL_PATH, label: 'dsh-cli: shell kill route', handler: shellKillHandler },
   ]
   for (const route of ROUTES) registerRoute(ctx, route)
 }
