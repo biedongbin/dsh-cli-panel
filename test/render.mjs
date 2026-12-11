@@ -1507,10 +1507,10 @@ expect('choosing a model calls selectModel with provider and model',
   && modelRun.modelSelects[0].provider === 'magpie' && modelRun.modelSelects[0].model === 'flash')
 expect('the model chip follows the chosen model', modelAfter.includes('dsh-cli-cmodel')
   && nodeText(chipOf(modelRun, 'dsh-cli-cmodel')).includes('Flash'))
-// `setModelTitle` is written *after* the label, so the chip alone cannot tell a
-// missing setter from a good one. The transcript line is written after it, so a
-// ReferenceError in the handler leaves this line out (the 1.0.4 regression).
-expect('choosing a model writes the transcript line', modelAfter.includes('model → magpie/flash'))
+// 1.0.16 removed the per-switch transcript line: the chip already carries the
+// model, and one permanent line per switch is pure noise.
+expect('choosing a model writes no transcript line', !modelAfter.includes('model → ')
+  && !modelAfter.includes('model →'))
 
 // --- 1.0.12: reasoning effort lives in the model menu ------------------------
 // One extra 32px row under the same list: ↑/↓ move the model highlight, ←/→
@@ -1852,7 +1852,7 @@ expect('D-79: the derived diff carries no fabricated line-number column',
 expect('D-71/D-72: results use the four-column prefix and fold after three lines',
   logToolHtml.includes('  ⎿\u00a0') && logToolHtml.includes('… +2 lines'))
 expect('D-73: the fold is a details control, not a string in the body',
-  logToolHtml.includes('class="dsh-cli-log-fold">'))
+  /<details[^>]*class="dsh-cli-log-fold"[^>]*>/.test(logToolHtml))
 expect('D-81: thinking has one marker and no character count',
   logToolHtml.includes('✻ ') && !logToolHtml.includes('⋯') && !logToolHtml.includes('思考 · '))
 expect('D-89: the turn line is the Claude shape', /✻ 5\.9s/.test(logToolHtml))
@@ -1960,6 +1960,108 @@ expect('a running card shows 已启动 plus a live elapsed field',
   /class="dsh-cli-tool-status is-running">tool\.status\.started \u00B7 tool\.elapsed 4s/.test(tickFirst))
 expect('the elapsed field grows with the clock (4s -> 7s)',
   /class="dsh-cli-tool-status is-running">tool\.status\.started \u00B7 tool\.elapsed 7s/.test(tickSecond))
+
+// --- 1.0.16: todos, background jobs, turn failures, controlled log folds --
+
+// INFO-20: only the newest complete list paints; completed items are struck
+// through, in-progress items use the accent colour, and >8 folds to 8 + `+N`.
+const todoEntries = [
+  { type: 'event', event: { type: 'todo/write', data: { todos: [{ content: 'old', status: 'pending' }] } } },
+  { type: 'event', event: { type: 'todo/write', data: { todos: [
+    { content: 'read', status: 'completed' },
+    { content: 'write', status: 'in_progress' },
+    { content: 'verify', status: 'pending' },
+  ] } } },
+]
+const todoCards = build('cards', { entries: todoEntries })
+const todoCardsHtml = todoCards.rerender()
+expect('INFO-20: cards paints one newest todo card, never the replaced list',
+  (todoCardsHtml.match(/class="dsh-cli-todo-card/g) || []).length === 1
+  && todoCardsHtml.includes('data-todo-total="3"') && !todoCardsHtml.includes('>old<'))
+expect('INFO-20: a completed item uses the struck-through class',
+  todoCardsHtml.includes('dsh-cli-todo-item is-done') && todoCardsHtml.includes('dsh-cli-todo-item is-active'))
+expect('INFO-20: native paints the same list as a block',
+  build('native', { entries: todoEntries }).getHtml().includes('class="dsh-cli-todo-block"'))
+const todoLogHtml = build('log', { entries: todoEntries }).getHtml()
+expect('INFO-20: log paints ☐/☑ item rows and only one todo block',
+  (todoLogHtml.match(/dsh-cli-log-todo"/g) || []).length === 1
+  && todoLogHtml.includes('☑') && todoLogHtml.includes('☐') && todoLogHtml.includes('◐'))
+const manyTodos = Array.from({ length: 10 }, (_, index) => ({ content: `task ${index + 1}`, status: index === 0 ? 'completed' : 'pending' }))
+const foldedTodos = build('log', { entries: [{ type: 'event', event: { type: 'todo/write', data: { todos: manyTodos } } }] })
+const foldedTodoHtml = foldedTodos.rerender()
+expect('INFO-20: a list over eight folds to eight plus +N',
+  (foldedTodoHtml.match(/class="dsh-cli-todo-item/g) || []).length === 8 && foldedTodoHtml.includes('+2'))
+const todoMore = foldedTodos.getElements().find(node => String(node.props && node.props.className || '').includes('dsh-cli-todo-more'))
+if (todoMore !== undefined) todoMore.props.onClick()
+expect('INFO-20: +N expands through the shared expanded set',
+  (foldedTodos.rerender().match(/class="dsh-cli-todo-item/g) || []).length === 10)
+
+// INFO-17: registered + settled pair into one card, and the tool-jobs notice
+// with the same jobId is not painted a second time.
+const jobEntries = [
+  { type: 'event', event: { type: 'job/registered', time: 1000, data: { jobId: 'bash-x', label: 'npm run check', kind: 'bash', startedAt: 1000 } } },
+  { type: 'event', event: { type: 'user/message', time: 2000, data: {
+    content: [{ type: 'text', text: 'background job bash-x (bash: npm run check) finished [status: completed, exit code: 0]. Output:\nok' }],
+    source: { kind: 'tool-jobs', form: 'notice' },
+  } } },
+  { type: 'event', event: { type: 'job/settled', time: 3000, data: { jobId: 'bash-x', status: 'completed', startedAt: 1000, finishedAt: 3000, detail: 'exit code: 0' } } },
+]
+const jobNativeHtml = build('native', { entries: jobEntries }).getHtml()
+expect('INFO-17: native paints exactly one card for the jobId',
+  (jobNativeHtml.match(/data-job-id="bash-x"/g) || []).length === 1
+  && jobNativeHtml.includes('dsh-cli-job-card') && jobNativeHtml.includes('data-job-state="done"'))
+const bareOf = html => String(html).replace(/<style[\s\S]*?<\/style>/g, '')
+expect('INFO-17: the paired tool-jobs notice is not painted again',
+  !bareOf(jobNativeHtml).includes('dsh-cli-note-inject'))
+const jobCardsHtml = build('cards', { entries: jobEntries }).getHtml()
+expect('INFO-17: cards paints the same one card', (jobCardsHtml.match(/data-job-id="bash-x"/g) || []).length === 1)
+const jobLogHtml = build('log', { entries: jobEntries }).getHtml()
+expect('INFO-17: log paints a ⏱ line plus a ⎿ status line',
+  jobLogHtml.includes('⏱') && jobLogHtml.includes('dsh-cli-job-log') && jobLogHtml.includes('  ⎿\u00a0'))
+const runningJob = build('native', { entries: [{
+  type: 'event', event: { type: 'job/registered', time: 1000, data: { jobId: 'bash-run', label: 'sleep 600', kind: 'bash', startedAt: 1000 } },
+}] }).getHtml()
+expect('INFO-17: a job without a settle stays running', runningJob.includes('data-job-state="running"')
+  && runningJob.includes('job.running'))
+
+// INFO-14: an error turn is red, an aborted turn is amber, neither is dim.
+const turnFailEntries = (kind) => [
+  { type: 'event', event: { type: 'turn/start', time: 1000, data: { turn: 7 } } },
+  { type: 'event', event: { type: 'turn/end', time: 2000, data: { turn: 7, reason: kind === 'error'
+    ? { kind: 'error', error: { message: 'QUOTA: limit reached' } }
+    : { kind: 'aborted', reason: { kind: 'disposed' } } } } },
+]
+const turnErrorHtml = build('native', { entries: turnFailEntries('error') }).getHtml()
+expect('INFO-14: native paints an explicit red turn-failure row',
+  turnErrorHtml.includes('dsh-cli-turnfail') && turnErrorHtml.includes('is-error')
+  && turnErrorHtml.includes('data-turn-fail="error"') && turnErrorHtml.includes('turn.failed'))
+expect('INFO-14: a failed turn is not the dim notice',
+  !bareOf(turnErrorHtml).includes('dsh-cli-note-inject') && !bareOf(turnErrorHtml).includes('row.turnEnded'))
+const turnAbortHtml = build('native', { entries: turnFailEntries('aborted') }).getHtml()
+expect('INFO-14: an aborted turn is the amber interruption row',
+  turnAbortHtml.includes('is-interrupted') && turnAbortHtml.includes('turn.interrupted')
+  && !bareOf(turnAbortHtml).includes('dsh-cli-turnfail is-error'))
+expect('INFO-14: cards and log both paint the failure row',
+  build('cards', { entries: turnFailEntries('error') }).getHtml().includes('dsh-cli-turnfail is-error')
+  && build('log', { entries: turnFailEntries('error') }).getHtml().includes('dsh-cli-turnfail is-error'))
+
+// Log result folds are controlled now: Ctrl+O must open them together with
+// thinking, diff and write folds (INFO-14 / D-73), and a second press closes.
+const foldLogEntries = [
+  { type: 'event', event: { type: 'turn/start', data: { turn: 1 }, time: 0 } },
+  { type: 'event', event: { type: 'tool/call', data: { name: 'bash', callId: 'fold-1', arguments: JSON.stringify({ command: 'seq 9' }) }, time: 100 } },
+  { type: 'event', event: { type: 'tool/result', data: { message: { toolCallId: 'fold-1', content: [{ type: 'text', text: Array.from({ length: 9 }, (_, i) => `line ${i + 1}`).join('\n') }] } }, time: 200 } },
+]
+const foldRun = build('log', { deferUpdates: true, entries: foldLogEntries })
+const foldBase = foldRun.rerender()
+expect('F1: the log result fold is a controlled closed details',
+  /<details[^>]*class="dsh-cli-log-fold"[^>]*open="false"/.test(foldBase))
+pressCtrlO(foldRun)
+const foldOpened = foldRun.rerender()
+expect('F1: Ctrl+O in log mode opens the result fold',
+  openChunks(foldOpened, 'dsh-cli-log-fold').length === 1)
+pressCtrlO(foldRun)
+expect('F1: a second Ctrl+O closes it again', openChunks(foldRun.rerender(), 'dsh-cli-log-fold').length === 0)
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

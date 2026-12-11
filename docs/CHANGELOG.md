@@ -1,3 +1,15 @@
+## 1.0.16 · 待办、后台任务、回合失败进入 transcript，日志结果折叠受控（2026-12-11）
+
+- **INFO-20 待办**：`todo/write` 只保留最新一份完整 `todos[]`，渲染 `☑ 待办 · done/total`；完成项删除线 + 次级色，进行中项强调色；>8 项默认显示 8 项 + `+N 项`，接 `expanded.{native,cards,log}`。原生 `.dsh-cli-todo-block`、卡片 `.dsh-cli-todo-card`、日志 `☐/◐/☑` 逐行。
+- **INFO-17 后台任务**：`job/registered` + `job/settled` 按 `jobId` 配对为一张卡；`⏱ 后台任务 · <label>` + `已运行 Ns`（每秒涨）/`完成 Ns`/`失败` + 可折叠任务正文。`source.kind='tool-jobs'` 且 jobId 已配对的 `user/message` 不再单独渲染（同一 jobId 一屏只出现一次）。
+- **INFO-14 回合失败**：`turn/end.reason.kind ∈ {error, aborted, interrupted}` 不再落入 dim notice；error 渲染 `✕ 回合失败 · <摘要>`（error token），aborted/interrupted 渲染 `⏸ 已中断`（warn token）。三模式都有，且不计入 INFO-18 宿主注入路径。
+- **日志结果折叠受控**：`termFold` 的 result/diff/write 三处折叠接入 `expanded.log`，key 为稳定 rowId + `:res0`/`:diff`/`:write`；日志模式 Ctrl+O 一次展开思考、结果、diff、注入长文本，再按一次全部收起。原生/卡片行为不变。
+- **模型切换不写 transcript 行**：删除 `chooseModel` 里的 `· model → <provider>/<model>` 追加行；模型名由底部芯片承载，切换不再累积永久噪音。
+- **Enter 发送**：隔离实例 5/5 一次 Enter 发送成功（164/64/63/65/63 ms，输入框均清空），未复现"按两次"；未改发送逻辑。
+- 测试：`core` 288 → 304、`render` 336 → 354、`registry` 463 不变，合计 **1,121**；新增 INFO-14/17/20、日志受控折叠与"模型切换无 transcript 行"断言。
+- `node scripts/verify-render.mjs`：改前 **23/23**；新增 F1–F4 后 **27/27**（F1 result folds 0/106 → 106/106；F2 `textDecoration="line-through line-through"`；F3 cards=2 unique=2 noticeLines=0；F4 color=rgb(236,19,19) = `--dsw-alias-state-error-primary` "#ec1313"）。
+- `node scripts/check-docs.mjs` 绿。
+
 ## 1.0.15 · 三模式视图层完全拆分：共享只留数据，展开状态按模式隔离（2026-12-11）
 
 按用户要求「把 3 种模式的实现完全区分开」：共享层只产出中性 cell，原生/卡片/日志各自建行、各自渲染、各自持有展开状态。

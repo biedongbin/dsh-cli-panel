@@ -195,6 +195,7 @@ function inspectSession(file) {
   const features = {
     bash: 0, read: 0, write: 0, edit: 0, subagent: 0, injection: 0,
     fence: 0, table: 0, todo: 0, longOutput: 0, errorResult: 0, prompts: 0,
+    jobs: 0, turnFail: 0, turnError: 0,
   }
   let cwd = ''
   let title = ''
@@ -239,6 +240,14 @@ function inspectSession(file) {
         }
       }
       if (name === 'todo_write') features.todo += 1
+    }
+    if (entry.type === 'todo/write') features.todo += 1
+    if (entry.type === 'job/registered') features.jobs += 1
+    if (entry.type === 'turn/end') {
+      const reason = data.reason
+      const kind = reason && typeof reason === 'object' ? String(reason.kind || '') : String(reason || '')
+      if (/^(error|aborted|interrupted)$/i.test(kind)) features.turnFail += 1
+      if (/^error$/i.test(kind)) features.turnError += 1
     }
     if (entry.type === 'tool/result') {
       const message = data.message || data
@@ -296,7 +305,7 @@ function inspectSession(file) {
       const text = blocks.some(block => block && block.type !== 'reasoning' && block.type !== 'thinking' && String(block.text || '') !== '')
       return Math.max(1, (reasoning ? 1 : 0) + (text ? 1 : 0))
     }
-    if (entry.type === 'tool/call' || entry.type === 'tool/result' || entry.type === 'compaction/summary' || entry.type === 'llm/retry') return 1
+    if (entry.type === 'tool/call' || entry.type === 'tool/result' || entry.type === 'compaction/summary' || entry.type === 'llm/retry' || entry.type === 'todo/write') return 1
     if (entry.type === 'turn/end') {
       const reason = data.reason
       const kind = reason && typeof reason === 'object' ? String(reason.kind || '') : String(reason || '')
@@ -313,7 +322,7 @@ function inspectSession(file) {
     tail.push(entries[i])
   }
   tail.reverse()
-  const windowFeatures = { write: 0, edit: 0, longOutput: 0, injections: 0, subagent: 0, fence: 0 }
+  const windowFeatures = { write: 0, edit: 0, longOutput: 0, injections: 0, subagent: 0, fence: 0, todo: 0, jobs: 0, turnFail: 0, turnError: 0 }
   const windowInjections = []
   for (const entry of tail) {
     const data = entry.data || {}
@@ -333,6 +342,14 @@ function inspectSession(file) {
       const blocks = Array.isArray(message.content) ? message.content : null
       const raw = blocks === null ? asTextOf(message) : blocks.map(asTextOf).join('\n')
       if (countLinesOf(raw) > 3) windowFeatures.longOutput += 1
+    }
+    if (entry.type === 'todo/write') windowFeatures.todo += 1
+    if (entry.type === 'job/registered') windowFeatures.jobs += 1
+    if (entry.type === 'turn/end') {
+      const reason = data.reason
+      const kind = reason && typeof reason === 'object' ? String(reason.kind || '') : String(reason || '')
+      if (/^(error|aborted|interrupted)$/i.test(kind)) windowFeatures.turnFail += 1
+      if (/^error$/i.test(kind)) windowFeatures.turnError += 1
     }
     if (entry.type === 'user/message') {
       const source = data.source ?? data.origin ?? data.kind
@@ -428,6 +445,34 @@ function pickFixture(args) {
     ? primary
     : pool.reduce((best, info) => (info.longInjections.length > 0
       && (best === null || info.longInjections.length > best.longInjections.length) ? info : best), null)
+  // F2/F3/F4 read three independent families the primary may not carry. They
+  // keep their own ranking so adding them cannot move the A/B/C/D/E fixture.
+  const pickBy = scoreOf => pool.reduce((best, info) => (
+    best === null || scoreOf(info) > scoreOf(best) ? info : best), null)
+  const todoScore = info => info.window.todo * 20 + Math.min(info.features.todo, 4) * 2
+  const jobScore = info => info.window.jobs * 20 + Math.min(info.features.jobs, 8)
+  let todoPick = pool.reduce((best, info) => (info.window.todo > 0
+    && (best === null || info.window.todo > best.window.todo) ? info : best), null)
+  // This workspace's own sessions have todo/write events, but all of them sit
+  // outside the 600-row tail the panel paints. Walk a bounded newest-first
+  // slice of the whole store for one that has a todo inside the window; the
+  // /resume picker lists every workspace, so it can still be opened.
+  if (todoPick === null && args.session === '') {
+    const seen = new Set(inspected.map(info => info.path))
+    const extra = base
+      .filter(file => !seen.has(file.path) && file.size > 4096 && file.size < 16 * 1024 * 1024)
+      .sort((left, right) => right.mtime - left.mtime)
+      .slice(0, 80)
+    for (const file of extra) {
+      const info = inspectSession(file)
+      if (info !== null && info.window.todo > 0) { todoPick = info; break }
+    }
+  }
+  const jobPick = pickBy(jobScore)
+  const failPick = pool
+    .filter(info => info.window.turnError > 0 || info.features.turnError > 0)
+    .reduce((best, info) => (best === null || (info.window.turnError * 20 + info.features.turnError)
+      > (best.window.turnError * 20 + best.features.turnError) ? info : best), null)
   return {
     root,
     primary,
@@ -438,6 +483,10 @@ function pickFixture(args) {
     logScore,
     injection: injectionBest,
     injectionPool,
+    // Null means the store has no such fixture; the check reports `missing`.
+    todo: todoPick !== null && todoPick.window.todo > 0 ? todoPick : null,
+    job: jobPick !== null && jobPick.features.jobs > 0 ? jobPick : null,
+    turnFail: failPick,
     poolSize: pool.length,
     scanned,
   }
@@ -522,11 +571,17 @@ async function openFixture(page, fixture) {
   let target = page.locator(`.dsh-cli-session[title*="${fixture.id}"]`)
   let matches = await target.count()
   if (matches === 0 && filter !== '') {
-    // Some rows carry only the tail of a long cwd; fall back to the raw id.
-    await search.fill(fixture.id.slice(-12))
-    await page.waitForTimeout(600)
+    // The F2/F3/F4 fixtures may live in another workspace; the picker lists
+    // every workspace, so clear the cwd filter and locate the row by id.
+    await search.fill('')
+    await page.waitForTimeout(500)
     target = page.locator(`.dsh-cli-session[title*="${fixture.id}"]`)
     matches = await target.count()
+    if (matches === 0) {
+      await search.fill(fixture.id.slice(-12))
+      await page.waitForTimeout(600)
+      matches = await target.count()
+    }
   }
   if (matches === 0) {
     await page.keyboard.press('Escape')
@@ -1404,6 +1459,160 @@ check('E3', 'Ctrl+R arrows + preview', async ctx => {
   }
 })
 
+/* ------------------------------------------------- F1: controlled log folds -- */
+
+CHECKS.push({
+  id: 'F1', cat: 'F',
+  label: 'log Ctrl+O expands result folds too',
+  run: async ctx => {
+    await ctx.requireRows(3)
+    const page = ctx.page
+    const countOpen = () => page.evaluate(() => {
+      const all = Array.from(document.querySelectorAll('details'))
+      const folds = Array.from(document.querySelectorAll('details.dsh-cli-log-fold'))
+      return {
+        details: all.length,
+        open: all.filter(node => node.open === true).length,
+        folds: folds.length,
+        foldsOpen: folds.filter(node => node.open === true).length,
+      }
+    })
+    let before = await countOpen()
+    if (before.folds === 0) throw new Missing('no details.dsh-cli-log-fold result fold in the log window')
+    // Make the measurement start from all-closed, whatever a previous check left open.
+    if (before.open > 0) {
+      await page.keyboard.press('Control+O')
+      await page.waitForTimeout(350)
+      before = await countOpen()
+    }
+    await page.keyboard.press('Control+O')
+    await page.waitForTimeout(450)
+    const after = await countOpen()
+    const everyResultOpen = await page.evaluate(() => {
+      const folds = Array.from(document.querySelectorAll('details.dsh-cli-log-fold'))
+      return folds.length > 0 && folds.every(node => node.open === true)
+    })
+    await page.screenshot({ path: '/tmp/f1-log-expand.png' }).catch(() => {})
+    return {
+      ok: after.open > before.open && after.foldsOpen >= after.folds && everyResultOpen,
+      measured: `details ${before.open}->${after.open} open, result folds ${before.foldsOpen}/${before.folds} -> ${after.foldsOpen}/${after.folds} open, everyResultOpen=${everyResultOpen}`,
+    }
+  },
+})
+
+/* --------------------------------------------------------- F2: todos -- */
+
+CHECKS.push({
+  id: 'F2', cat: 'F',
+  label: 'todo block exists and completed items are struck through',
+  run: async ctx => {
+    await ctx.requireRows(2)
+    const page = ctx.page
+    let block = page.locator('.dsh-cli-todo-block, .dsh-cli-todo-card, .dsh-cli-log-todo').first()
+    if (await block.count() === 0) throw new Missing('no todo block (INFO-20) in the fixture window')
+    // A >8 list starts folded; open it so a completed tail item is paintable.
+    const more = page.locator('.dsh-cli-todo-more').first()
+    if (await more.count() > 0) {
+      await more.click().catch(() => {})
+      await page.waitForTimeout(250)
+      block = page.locator('.dsh-cli-todo-block, .dsh-cli-todo-card, .dsh-cli-log-todo').first()
+    }
+    const stats = await page.evaluate(() => {
+      const root = document.querySelector('.dsh-cli-todo-block, .dsh-cli-todo-card, .dsh-cli-log-todo')
+      const done = document.querySelector('.dsh-cli-todo-item.is-done')
+      const active = document.querySelector('.dsh-cli-todo-item.is-active')
+      const doneStyle = done === null ? null : getComputedStyle(done)
+      const activeStyle = active === null ? null : getComputedStyle(active)
+      return {
+        text: root === null ? '' : String(root.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+        total: root === null ? 0 : document.querySelectorAll('.dsh-cli-todo-item').length,
+        done: document.querySelectorAll('.dsh-cli-todo-item.is-done').length,
+        active: document.querySelectorAll('.dsh-cli-todo-item.is-active').length,
+        decoration: doneStyle === null ? '' : `${doneStyle.textDecorationLine} ${doneStyle.textDecoration}`,
+        activeColor: activeStyle === null ? '' : activeStyle.color,
+      }
+    })
+    await page.screenshot({ path: '/tmp/f2-todo.png' }).catch(() => {})
+    return {
+      ok: stats.total > 0 && stats.done > 0 && /line-through/.test(stats.decoration),
+      measured: `items=${stats.total} done=${stats.done} active=${stats.active} textDecoration=${JSON.stringify(stats.decoration)} activeColor=${stats.activeColor} head=${JSON.stringify(stats.text)}`,
+    }
+  },
+})
+
+/* --------------------------------------------------- F3: background jobs -- */
+
+CHECKS.push({
+  id: 'F3', cat: 'F',
+  label: 'one background-job card per jobId, no duplicate notice line',
+  run: async ctx => {
+    await ctx.requireRows(2)
+    const page = ctx.page
+    const stats = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('.dsh-cli-job-card, .dsh-cli-job-log'))
+        .map(node => String(node.getAttribute('data-job-id') || ''))
+        .filter(Boolean)
+      const notices = Array.from(document.querySelectorAll('.dsh-cli-note-inject'))
+        .map(node => String(node.textContent || ''))
+        .filter(text => /background job\s+\S+/i.test(text))
+      const seen = new Map()
+      for (const id of cards) seen.set(id, (seen.get(id) || 0) + 1)
+      const duplicates = Array.from(seen.entries()).filter(([, count]) => count > 1)
+      const duplicatedNotices = cards.filter(id => notices.some(text => text.includes(id)))
+      return {
+        cards: cards.length,
+        unique: seen.size,
+        notices: notices.length,
+        duplicates,
+        duplicatedNotices,
+        sample: cards.slice(0, 3),
+      }
+    })
+    await page.screenshot({ path: '/tmp/f3-jobs.png' }).catch(() => {})
+    if (stats.cards === 0) throw new Missing('no .dsh-cli-job-card with data-job-id in the fixture window')
+    return {
+      ok: stats.cards >= 1 && stats.duplicates.length === 0 && stats.duplicatedNotices.length === 0,
+      measured: `cards=${stats.cards} uniqueJobIds=${stats.unique} noticeLines=${stats.notices} duplicates=${JSON.stringify(stats.duplicates)} cardAlsoNoticed=${JSON.stringify(stats.duplicatedNotices)} sample=${JSON.stringify(stats.sample)}`,
+    }
+  },
+})
+
+/* ------------------------------------------- F4: failed turn is red -- */
+
+CHECKS.push({
+  id: 'F4', cat: 'F',
+  label: 'a failed turn paints the error line in the error token',
+  run: async ctx => {
+    await ctx.requireRows(2)
+    const page = ctx.page
+    const stats = await page.evaluate(() => {
+      const node = document.querySelector('.dsh-cli-turnfail[data-turn-fail="error"]')
+      if (node === null) return { found: false }
+      const root = document.querySelector('.dsh-cli-root') || document.documentElement
+      const token = getComputedStyle(root).getPropertyValue('--dsw-alias-state-error-primary').trim()
+      const probe = document.createElement('span')
+      probe.style.color = 'var(--dsw-alias-state-error-primary)'
+      probe.style.display = 'none'
+      ;(document.querySelector('.dsh-cli-root') || document.body).appendChild(probe)
+      const expected = getComputedStyle(probe).color
+      probe.remove()
+      return {
+        found: true,
+        color: getComputedStyle(node).color,
+        token,
+        expected,
+        text: String(node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+      }
+    })
+    await page.screenshot({ path: '/tmp/f4-turnfail.png' }).catch(() => {})
+    if (stats.found !== true) throw new Missing('no .dsh-cli-turnfail[data-turn-fail="error"] row in the fixture window (no error turn)')
+    return {
+      ok: stats.token !== '' && stats.color === stats.expected && stats.color !== '',
+      measured: `color=${stats.color} errorToken=${JSON.stringify(stats.token)} resolved=${stats.expected} text=${JSON.stringify(stats.text)}`,
+    }
+  },
+})
+
 /* ---------------------------------------------------------------- main ---- */
 
 function summarize(fixture, fixtureState) {
@@ -1442,6 +1651,9 @@ async function main() {
   const primary = fixtureInfo.primary || null
   const logFixture = fixtureInfo.log || primary
   const injectionFixture = fixtureInfo.injection || primary
+  const todoFixture = fixtureInfo.todo || primary
+  const jobFixture = fixtureInfo.job || primary
+  const turnFailFixture = fixtureInfo.turnFail || primary
   const logScoreOf = typeof fixtureInfo.logScore === 'function' ? fixtureInfo.logScore : () => 0
   process.stdout.write(`${summarize(primary, null)}\n`)
   // Say which session each family reads and why, so a 06:00 reader can check
@@ -1519,7 +1731,13 @@ async function main() {
      * (only when the primary window has no long injection), everything else
      * the primary. `notes` records which session each switch actually opened.
      */
-    const fixtureFor = item => (item.id === 'C3' ? injectionFixture : item.cat === 'A' ? logFixture : primary)
+    const fixtureFor = item => {
+      if (item.id === 'F1') return logFixture || primary
+      if (item.id === 'F2') return todoFixture
+      if (item.id === 'F3') return jobFixture
+      if (item.id === 'F4') return turnFailFixture
+      return item.id === 'C3' ? injectionFixture : item.cat === 'A' ? logFixture : primary
+    }
     // D1 splits the view, so it must run after the keyboard/chip checks.
     const ORDER = ['A', 'B', 'C', 'E', 'D']
     const queue = ORDER.flatMap(cat => checks.filter(item => item.cat === cat))
@@ -1553,7 +1771,7 @@ async function main() {
             openedId = null
           }
         }
-        const wanted = MODE_FOR_CATEGORY[item.cat]
+        const wanted = item.id === 'F1' ? 2 : MODE_FOR_CATEGORY[item.cat]
         if (wanted !== undefined && wanted !== currentMode) {
           await setMode(page, wanted)
           currentMode = wanted

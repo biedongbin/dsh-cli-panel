@@ -408,6 +408,6 @@ check('the four tables are file-scope', SRC.includes('const MODES = {')
   && SRC.includes('const KEY_SPECS = ['))
 check('the panel has a single textarea dispatcher', SRC.includes("dispatchKeys(KEY_SPECS, keyContext, event, 'textarea')"))
 check('shortcuts are registered from the table', SRC.includes('for (const spec of KEY_SPECS)') && SRC.includes('if (!spec.shortcut) continue'))
-check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 40)
+check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 42)
 
 console.log(`registry assertions: ${passed} passed`)

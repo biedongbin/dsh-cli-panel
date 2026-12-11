@@ -73,7 +73,7 @@ const metaOf = groups => groups.filter(group => group.tone === 'meta').reduce((a
 
 // ------------------------------------------------------------ export surface
 equal('core export surface', Object.keys(CORE).sort(), [
-  'asText', 'describeEnd', 'clip', 'previewArguments', 'editSummaryOf',
+  'asText', 'describeEnd', 'failureOf', 'jobIdOfNotification', 'clip', 'previewArguments', 'editSummaryOf',
   'toolLabelOf', 'toolVariantOf', 'toolTitleKeyOf', 'toolArgsOf', 'toolSummaryOf',
   'toolFieldsOf', 'toolBlocksOf', 'toolResultSummaryOf',
   'logArgsOf', 'logToolLine', 'logResultOf', 'tokenShort', 'rowsOfEntry',
@@ -83,7 +83,7 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
   'scrollSnapshot', 'resolveInitialScroll',
 ].sort())
-check('countLines stays a normal function beside the 40 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 40)
+check('countLines stays a normal function beside the 42 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 42)
 check('the new pure helpers live on the registry beside createPasteStash',
   typeof REGISTRY.stripSystemReminders === 'function'
   && typeof REGISTRY.followBottom === 'function'
@@ -209,6 +209,64 @@ equal('buildRows exposes the numeric duration', failedRow && failedRow.seconds, 
 equal('buildRows stamps tool output with the turn', failedRow && failedRow.turn, 3)
 check('buildRows adds the failure hint', nativeOf(turnRows).some(row => row.text === '· failed'))
 check('buildRows pairs turn/start with turn/end and reports elapsed', nativeOf(turnRows).some(row => row.text === '· elapsed 2.1s'))
+
+// --- INFO-14: a failed / aborted turn is an explicit cell, not dim noise ----
+const failEntries = [
+  { type: 'event', event: { type: 'turn/start', data: { turn: 4 }, time: 1000 } },
+  { type: 'event', event: { type: 'turn/end', data: { turn: 4, reason: { kind: 'error', error: { message: 'QUOTA: free usage limit reached' } } }, time: 3000 } },
+  { type: 'event', event: { type: 'turn/start', data: { turn: 5 }, time: 4000 } },
+  { type: 'event', event: { type: 'turn/end', data: { turn: 5, reason: { kind: 'aborted', reason: { kind: 'disposed' } } }, time: 5000 } },
+]
+const failRows = CORE.buildRows(failEntries, 600, translate)
+const failCell = failRows.find(row => row.tone === 'turnend' && row.failKind === 'error')
+const abortCell = failRows.find(row => row.tone === 'turnend' && row.failKind === 'aborted')
+equal('INFO-14: turn/error is a turnend cell', failCell && failCell.failKind, 'error')
+equal('INFO-14: turn/error keeps the Host message', failCell && failCell.summary, 'QUOTA: free usage limit reached')
+equal('INFO-14: turn/aborted is a turnend cell', abortCell && abortCell.failKind, 'aborted')
+check('INFO-14: a failed turn is never painted as the dim turnEnded notice',
+  !failRows.some(row => row.notice === 'turnEnded' && row.endTurn === 4))
+equal('INFO-14: failureOf classifies the three Host kinds',
+  ['error', 'aborted', 'interrupted'].map(kind => (CORE.failureOf({ kind }) || {}).kind).join(','), 'error,aborted,interrupted')
+check('INFO-14: failureOf ignores a normal end', CORE.failureOf({ kind: 'completed' }) === null)
+
+// --- INFO-20: only the latest complete todo list survives ------------------
+const todoEntries = [
+  { type: 'event', event: { type: 'todo/write', data: { todos: [{ content: 'old one', status: 'pending' }] } } },
+  { type: 'event', event: { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'working' }] } } } },
+  { type: 'event', event: { type: 'todo/write', data: { todos: [
+    { content: 'read the renderer', status: 'completed' },
+    { content: 'write the spec', status: 'in_progress' },
+    { content: 'verify', status: 'pending' },
+  ] } } },
+]
+const todoRows = CORE.buildRows(todoEntries, 600, translate)
+const todoCells = todoRows.filter(row => row.tone === 'todo')
+equal('INFO-20: a later todo/write replaces the earlier list', todoCells.length, 1)
+equal('INFO-20: the newest list is the one rendered', todoCells[0] && todoCells[0].todos.map(item => item.content).join('|'), 'read the renderer|write the spec|verify')
+equal('INFO-20: statuses are kept verbatim', todoCells[0] && todoCells[0].todos.map(item => item.status).join(','), 'completed,in_progress,pending')
+equal('INFO-20: an empty list paints nothing', CORE.rowsOfEntry({ type: 'event', event: { type: 'todo/write', data: { todos: [] } } }, translate).length, 0)
+
+// --- INFO-17: job/registered + job/settled pair into one row ---------------
+const jobEntries = [
+  { type: 'event', event: { type: 'job/registered', data: { jobId: 'bash-abc', label: 'npm run check', kind: 'bash', startedAt: 1000 } , time: 1000 } },
+  { type: 'event', event: { type: 'user/message', data: {
+    content: [{ type: 'text', text: 'background job bash-abc (bash: npm run check) finished [status: completed, exit code: 0]. Output:\nok' }],
+    source: { kind: 'tool-jobs', form: 'notice' },
+  }, time: 2000 } },
+  { type: 'event', event: { type: 'job/settled', data: { jobId: 'bash-abc', status: 'completed', startedAt: 1000, finishedAt: 3000, detail: 'exit code: 0' }, time: 3000 } },
+]
+const jobRows = CORE.buildRows(jobEntries, 600, translate)
+const jobCells = jobRows.filter(row => row.tone === 'job')
+equal('INFO-17: one job event pair paints one card', jobCells.length, 1)
+equal('INFO-17: the card carries the label and the settle status', jobCells[0] && `${jobCells[0].label}|${jobCells[0].status}`, 'npm run check|completed')
+equal('INFO-17: the matching tool-jobs notice is not a second row', jobRows.filter(row => row.injected === true).length, 0)
+equal('INFO-17: jobIdOfNotification reads the id from the notice',
+  CORE.jobIdOfNotification('background job bash-abc (bash: x) finished [status: completed]'), 'bash-abc')
+const unpairedNotice = CORE.buildRows([{ type: 'event', event: { type: 'user/message', data: {
+  content: [{ type: 'text', text: 'background job bash-zzz (bash: x) finished [status: completed]' }],
+  source: { kind: 'tool-jobs' },
+} } }], 600, translate)
+equal('INFO-17: an unpaired notice still renders (no data loss)', unpairedNotice.filter(row => row.injected === true).length, 1)
 const orphanEnd = CORE.rowsOfEntry({ type: 'event', event: { type: 'turn/end', data: { turn: 9, reason: 'crash' } } }, translate)
 equal('a non-OK turn end carries its reason', nativeOf(orphanEnd)[0].text, '· turn 9 ended: crash')
 const transientRows = CORE.buildRows([
@@ -798,6 +856,9 @@ equal('slicing keys keeps the tail keys of the full list', slicedKeys.join('|'),
 keyRows.forEach((row, index) => { row.rowId = keyList[index] })
 const expandable = REGISTRY.expandableKeys(keyRows, keyList)
 equal('only folded bodies and tool calls expand', expandable, [keyList[1], keyList[2]])
+check('Ctrl+O also owns an injected long notice', REGISTRY.expandableIds([
+  { tone: 'dim', injected: true, rowId: 'inject:1' },
+]).includes('inject:1'))
 check('Ctrl+O writes the stable keys into the live mode only', (() => {
   const spec = REGISTRY.keys.find(key => key.id === 'expand')
   if (spec === undefined || typeof spec.run !== 'function') return false

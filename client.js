@@ -188,6 +188,41 @@ const CORE = (() => {
       return ''
     }
 
+    /**
+     * A turn that did not finish normally (INFO-14). `error` is a real failure
+     * (red); `aborted` / `interrupted` are a stop (amber). Anything normal
+     * returns null so the caller keeps its old dim line.
+     * @returns `{ kind, summary }` or null.
+     */
+    function failureOf(reason) {
+      if (reason === undefined || reason === null) return null
+      const container = typeof reason === 'object' ? reason : {}
+      const kind = String(
+        typeof reason === 'string'
+          ? reason
+          : container.kind ?? container.type ?? container.reason ?? '',
+      ).toLowerCase()
+      if (kind !== 'error' && kind !== 'aborted' && kind !== 'interrupted') return null
+      if (kind !== 'error') return { kind, summary: '' }
+      const error = container.error && typeof container.error === 'object'
+        ? container.error
+        : (container.reason && typeof container.reason === 'object' ? container.reason : {})
+      const summary = String(
+        error.message
+        || (typeof container.error === 'string' ? container.error : '')
+        || container.message
+        || [error.code, error.name].filter(part => typeof part === 'string' && part !== '').join(': ')
+        || '',
+      ).replace(/\s+/g, ' ').trim()
+      return { kind, summary }
+    }
+
+    /** The job id inside a `source.kind='tool-jobs'` notice: `background job <id> (`. */
+    function jobIdOfNotification(text) {
+      const match = /background job\s+(\S+)/i.exec(String(text || ''))
+      return match === null ? '' : match[1]
+    }
+
     function clip(text, max) {
       if (typeof text !== 'string') return ''
       const single = text.length > max ? `${text.slice(0, max)}…` : text
@@ -788,9 +823,31 @@ const CORE = (() => {
           return [row]
         }
         case 'turn/end': {
+          // A failed/aborted turn is not "normal ended" noise (INFO-14): it
+          // owns an explicit red/amber status row, never the dim notice.
+          const failure = failureOf(data.reason)
+          if (failure !== null) {
+            return [{
+              tone: 'turnend',
+              failKind: failure.kind,
+              summary: failure.summary,
+              endTurn: data.turn,
+            }]
+          }
           const reason = describeEnd(data.reason)
           return reason === '' ? [] : [{ tone: 'dim', notice: 'turnEnded', reason, endTurn: data.turn }]
         }
+        case 'todo/write': {
+          const todos = (Array.isArray(data.todos) ? data.todos : []).map(item => ({
+            content: String(item && item.content || ''),
+            status: String(item && item.status || 'pending').toLowerCase(),
+          })).filter(item => item.content !== '')
+          return todos.length === 0 ? [] : [{ tone: 'todo', todos }]
+        }
+        case 'job/registered':
+        case 'job/settled':
+          // Paired in `buildRows` (one card per jobId), never a row of their own.
+          return []
         case 'llm/retry':
           return [{ tone: 'dim', notice: 'retrying' }]
         case 'compaction/summary':
@@ -822,6 +879,48 @@ const CORE = (() => {
           if (text !== '') settled.push(text)
         }
       }
+      // INFO-17: `job/registered` and `job/settled` are one job seen twice, and
+      // the settle can land many turns later. Pair them by jobId before the
+      // walk; `jobNotices` keeps the Host notification for the card body so the
+      // same job is never painted once as a card and once as a notice line.
+      const jobInfo = new Map()
+      const jobNotices = new Map()
+      for (const entry of entries || []) {
+        const event = entry && entry.type === 'event' ? entry.event : null
+        if (event === null || event === undefined) continue
+        if (event.type === 'job/registered' || event.type === 'job/settled') {
+          const data = event.data || {}
+          const jobId = String(data.jobId || '')
+          if (jobId === '') continue
+          const info = jobInfo.get(jobId) || { jobId }
+          if (data.label !== undefined) info.label = String(data.label)
+          if (data.kind !== undefined) info.kind = String(data.kind)
+          if (data.owner !== undefined) info.owner = String(data.owner)
+          if (data.toolCall !== undefined) info.toolCall = data.toolCall
+          if (typeof data.startedAt === 'number') info.startedAt = data.startedAt
+          if (event.type === 'job/settled') {
+            if (typeof data.finishedAt === 'number') info.finishedAt = data.finishedAt
+            if (data.status !== undefined) info.status = String(data.status)
+            if (data.cause !== undefined) info.cause = String(data.cause)
+            if (data.detail !== undefined) info.detail = String(data.detail)
+            info.settled = true
+          } else {
+            info.registered = true
+          }
+          jobInfo.set(jobId, info)
+          continue
+        }
+        if (event.type === 'user/message') {
+          const data = event.data || {}
+          const source = data.source ?? data.origin
+          if (!source || typeof source !== 'object' || source.kind !== 'tool-jobs') continue
+          const text = asText(data.content ?? data.message ?? data).trim()
+          const jobId = jobIdOfNotification(text)
+          if (jobId !== '') jobNotices.set(jobId, text)
+        }
+      }
+      // The one card per job, addressed by jobId while the walk emits it.
+      const jobRows = new Map()
       let currentTurn = null
       let currentStep = null
       // Per-call bookkeeping so a result knows which tool it belongs to (the
@@ -843,17 +942,93 @@ const CORE = (() => {
           if (output > 0) turnTokens.set(currentTurn, (turnTokens.get(currentTurn) || 0) + output)
         }
         if (event && event.type === 'turn/end') {
-          const started = turnStart.get(event.data && event.data.turn)
+          const data = event.data || {}
+          const started = turnStart.get(data.turn)
+          let painted = false
           if (typeof started === 'number' && typeof event.time === 'number') {
             const seconds = Math.max(0, Math.round((event.time - started) / 100) / 10)
             rows.push({
               tone: 'status',
-              turn: event.data && event.data.turn,
+              turn: data.turn,
               seconds,
-              tokens: turnTokens.get(event.data && event.data.turn) || 0,
-              turnStats: { seconds, tokens: turnTokens.get(event.data && event.data.turn) || 0 },
+              tokens: turnTokens.get(data.turn) || 0,
+              turnStats: { seconds, tokens: turnTokens.get(data.turn) || 0 },
             })
-            continue
+            painted = true
+          }
+          const failure = failureOf(data.reason)
+          if (failure !== null) {
+            rows.push({
+              tone: 'turnend',
+              failKind: failure.kind,
+              summary: failure.summary,
+              turn: data.turn,
+              step: currentStep,
+            })
+            painted = true
+          }
+          if (painted) continue
+          // Normal end without a start time still keeps the old dim notice.
+          for (const row of rowsOfEntry(entry, tr)) {
+            if (currentTurn !== null) row.turn = currentTurn
+            if (row.step === undefined) row.step = currentStep
+            rows.push(row)
+          }
+          continue
+        }
+        if (event && (event.type === 'job/registered' || event.type === 'job/settled')) {
+          const data = event.data || {}
+          const jobId = String(data.jobId || '')
+          if (jobId === '') continue
+          const info = jobInfo.get(jobId) || { jobId }
+          const existing = jobRows.get(jobId)
+          if (existing !== undefined) {
+            if (info.label !== undefined) existing.label = info.label
+            if (typeof info.startedAt === 'number') existing.startedAt = info.startedAt
+            if (typeof info.finishedAt === 'number') existing.finishedAt = info.finishedAt
+            if (info.status !== undefined) existing.status = info.status
+            if (info.cause !== undefined) existing.cause = info.cause
+            if (info.detail !== undefined) existing.detail = info.detail
+            existing.settled = info.settled === true
+            if (currentTurn !== null) existing.turn = currentTurn
+          } else {
+            const row = {
+              tone: 'job',
+              jobId,
+              label: info.label === undefined || info.label === '' ? jobId : info.label,
+              kind: info.kind === undefined ? '' : info.kind,
+              owner: info.owner,
+              startedAt: info.startedAt,
+              finishedAt: info.finishedAt,
+              status: info.status === undefined ? (info.settled === true ? 'completed' : 'running') : info.status,
+              cause: info.cause,
+              detail: info.detail,
+              jobOutput: jobNotices.get(jobId),
+              settled: info.settled === true,
+              turn: currentTurn === null ? undefined : currentTurn,
+              step: currentStep,
+            }
+            jobRows.set(jobId, row)
+            rows.push(row)
+          }
+          continue
+        }
+        if (event && event.type === 'todo/write') {
+          // The Host writes the whole list every time; keep only the newest
+          // complete snapshot (INFO-20) and let it replace the older block.
+          for (let index = rows.length - 1; index >= 0; index -= 1) {
+            if (rows[index] && rows[index].tone === 'todo') rows.splice(index, 1)
+          }
+        }
+        if (event && event.type === 'user/message') {
+          const data = event.data || {}
+          const source = data.source ?? data.origin
+          if (source && typeof source === 'object' && source.kind === 'tool-jobs') {
+            const notice = asText(data.content ?? data.message ?? data)
+            const jobId = jobIdOfNotification(notice)
+            // INFO-17 dedup: the paired job card already carries this body;
+            // the Host's notice line must not appear a second time.
+            if (jobId !== '' && jobInfo.has(jobId)) continue
           }
         }
         if (event && event.type === 'tool/call') {
@@ -1540,6 +1715,8 @@ const CORE = (() => {
   const api = {
     asText,
     describeEnd,
+    failureOf,
+    jobIdOfNotification,
     clip,
     previewArguments,
     editSummaryOf,
@@ -3181,7 +3358,8 @@ function expandableIds(rows) {
   for (const row of rows || []) {
     if (!row || row.rowId === undefined) continue
     if (row.body !== undefined || row.full !== undefined || row.diff !== undefined
-      || row.tone === 'tool' || row.tone === 'edit' || row.tone === 'reason') out.push(row.rowId)
+      || row.tone === 'tool' || row.tone === 'edit' || row.tone === 'reason'
+      || row.tone === 'todo' || row.tone === 'job' || row.injected === true) out.push(row.rowId)
   }
   return out
 }
@@ -3433,14 +3611,26 @@ const KEY_SPECS = [
       const keys = expandableIds(rows)
       ctx.setExpanded(previous => {
         const current = previous && previous[scope] instanceof Set ? previous[scope] : new Set()
-        const anyOpen = keys.some(key => current.has(key) || current.has(`${key}:out`))
+        // Every fold a row can own: its own body, the native/cards tool body,
+        // and the log's result / diff / write folds. Ctrl+O must open them all,
+        // not just the body (INFO-14/17/20 and D-73).
+        const byId = new Map()
+        for (const row of rows || []) {
+          if (row && row.rowId !== undefined) byId.set(String(row.rowId), row)
+        }
+        const foldsOf = key => {
+          const row = byId.get(String(key)) || {}
+          const out = [String(key), `${key}:out`]
+          if (row.tone === 'edit') out.push(`${key}:diff`, `${key}:write`)
+          if (row.tone === 'output' || row.tone === 'error') out.push(`${key}:res0`)
+          return out
+        }
+        const anyOpen = keys.some(key => foldsOf(key).some(name => current.has(name)))
         const next = new Set(current)
         for (const key of keys) {
-          next.delete(key)
-          next.delete(`${key}:out`)
-          if (!anyOpen) {
-            next.add(key)
-            next.add(`${key}:out`)
+          for (const name of foldsOf(key)) {
+            next.delete(name)
+            if (!anyOpen) next.add(name)
           }
         }
         return { ...previous, [scope]: next }
@@ -3904,7 +4094,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.15'
+    const VERSION = '1.0.16'
 
     // ---------------------------------------------------------------------- css
 
@@ -4591,6 +4781,54 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-tool-todo.is-done { color: var(--dsw-alias-label-secondary); text-decoration: line-through; }
 .dsh-cli-tool-todo.is-active { color: var(--dsw-alias-label-primary); }
 .dsh-cli-tool-todo-mark { flex: 0 0 auto; opacity: .8; }
+/* INFO-20 todos: shared by native (block), cards (card) and log (☐/☑ rows). */
+.dsh-cli-todo-block { margin: 8px 0; }
+.dsh-cli-todo-card { margin: 6px 0; background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-todo-head { display: flex; align-items: baseline; gap: 8px; }
+.dsh-cli-todo-title { flex: 1 1 auto; font-size: 12.5px; line-height: 20px; color: var(--dsw-alias-label-primary); }
+.dsh-cli-todo-list { list-style: none; margin: 2px 0 0; padding: 0; }
+.dsh-cli-todo-item { display: flex; gap: 6px; font-size: 12.5px; line-height: 19px; }
+.dsh-cli-todo-item.is-done { color: var(--dsw-alias-label-secondary); text-decoration: line-through; }
+.dsh-cli-todo-item.is-active { color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-todo-item.is-pending { color: var(--dsw-alias-label-secondary); }
+.dsh-cli-todo-mark { flex: 0 0 auto; opacity: .85; }
+.dsh-cli-todo-more { margin: 2px 0 0; border: 0; background: none; color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 11.5px; line-height: 16px; cursor: pointer; padding: 0; text-decoration: underline; }
+.dsh-cli-todo-more:hover { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-log-todo { margin: 6px 0; }
+.dsh-cli-log-todo-head { color: var(--dsw-alias-label-secondary); }
+.dsh-cli-log-todo-list { margin: 0; }
+.dsh-cli-log-todoitem { padding-left: 2ch; }
+/* INFO-17 background jobs: one card per jobId in every mode. */
+.dsh-cli-job-card { margin: 6px 0; padding: 6px 10px; border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px; background: var(--dsw-alias-bg-layer-1); }
+.dsh-cli-job-card.is-running { border-color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-job-card.is-failed { border-color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-job-head { display: flex; align-items: baseline; gap: 8px; }
+.dsh-cli-job-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 12.5px; line-height: 20px; }
+.dsh-cli-job-status { flex: 0 0 auto; font-size: 11.5px; color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums; }
+.dsh-cli-job-card.is-running .dsh-cli-job-status { color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-job-card.is-failed .dsh-cli-job-status { color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-job-details { margin-top: 2px; }
+.dsh-cli-job-details > summary { list-style: none; cursor: pointer; font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary); }
+.dsh-cli-job-details > summary::-webkit-details-marker { display: none; }
+.dsh-cli-job-details > summary::before { content: '\\25B8 '; opacity: .7; }
+.dsh-cli-job-details[open] > summary::before { content: '\\25BE '; }
+.dsh-cli-job-body { margin: 2px 0 0; font: inherit; font-size: 11.5px; line-height: 18px;
+  white-space: pre-wrap; color: var(--dsw-alias-label-secondary); max-height: 200px; overflow: auto; }
+.dsh-cli-log-jobhead { color: var(--dsw-alias-label-primary); }
+.dsh-cli-log-job.is-done .dsh-cli-log-jobhead { color: var(--dsw-alias-label-secondary); }
+/* INFO-14 failed/interrupted turns: red vs amber, never the dim notice. */
+.dsh-cli-row.warn { color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-turnfail.is-error { color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-turnfail.is-interrupted { color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-native-note.dsh-cli-turnfail.is-error { color: var(--dsw-alias-state-error-primary);
+  border-color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-native-note.dsh-cli-turnfail.is-interrupted { color: var(--dsw-alias-state-warn-primary);
+  border-color: var(--dsw-alias-state-warn-primary); }
 .dsh-cli-tool-result { margin: 4px 0; padding: 4px 8px 6px; border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 8px; background: var(--dsw-alias-bg-layer-1); }
 .dsh-cli-tool-result[data-failed="true"] { border-color: var(--dsw-alias-state-error-primary); }
@@ -5341,14 +5579,18 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       // A running tool card ticks its own `用时 Ns`: the clock lives here, one
       // second per frame, and only while at least one call is still open.
       const toolRunning = displayRows.some(row => (row.tone === 'tool' || row.tone === 'edit') && row.state === 'running')
+      // A running background job also owns the clock: `已运行 Ns` ticks once a
+      // second without waiting for another event (INFO-17).
+      const jobRunning = displayRows.some(row => row.tone === 'job' && row.settled !== true
+        && !/fail|error|cancel|completed|done|ok|success/i.test(String(row.status || '')))
       const [, setClock] = React.useState(0)
       React.useEffect(() => {
-        if (!toolRunning) return undefined
+        if (!toolRunning && !jobRunning) return undefined
         const timer = setInterval(() => setClock(value => value + 1), 1000)
         if (timer && typeof timer.unref === 'function') timer.unref()
         return () => clearInterval(timer)
-      }, [toolRunning])
-      const now = toolRunning ? Date.now() : undefined
+      }, [toolRunning, jobRunning])
+      const now = toolRunning || jobRunning ? Date.now() : undefined
       /** Attachment strip shared by the native bubble and the cards/log rows. */
       const renderThumbs = images => {
         if (!Array.isArray(images) || images.length === 0) return null
@@ -5427,16 +5669,25 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           ])
         }
 
-        /** A fold control whose summary keeps the `  ⎿ ` prefix (D-53). */
-        function termFold(summary, body, key) {
-          return h('details', { key, className: 'dsh-cli-log-fold' }, [
+        /**
+         * A fold control whose summary keeps the `  ⎿ ` prefix (D-53).
+         * `control` makes it a controlled fold: the log's result/diff/write
+         * folds all share `expanded.log`, so Ctrl+O can open them together.
+         */
+        function termFold(summary, body, key, control) {
+          const props = { key, className: 'dsh-cli-log-fold' }
+          if (control && control.controlled === true) {
+            props.open = control.open === true
+            props.onToggle = event => control.onToggle(event.currentTarget.open)
+          }
+          return h('details', props, [
             h('summary', { key: 's' }, [termPrefix(), h('span', { key: 't' }, summary)]),
             body,
           ])
         }
 
         /** Write body: line numbers are real (a whole-file write starts at 1). */
-        function termWriteBody(content, key) {
+        function termWriteBody(content, key, control) {
           const lines = String(content === undefined ? '' : content).replace(/\r/g, '').split('\n')
           const shown = lines.slice(0, 3).map((line, order) => h('div', { key: `c${order}`, className: 'dsh-cli-log-codeline' }, [
             h('span', { key: 'n', className: 'dsh-cli-log-lineno' }, String(order + 1).padStart(4, ' ')),
@@ -5450,6 +5701,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               `\u2026 +${more} lines`,
               h('pre', { key: 'b', className: 'dsh-cli-log-full' }, lines.slice(3).join('\n')),
               'fold',
+              control,
             ),
           ])
         }
@@ -5458,7 +5710,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
          * Update body. The Host gives no real file line numbers, so there is no
          * number column at all — never an array index posing as one (D-79).
          */
-        function termDiffBody(diff, key) {
+        function termDiffBody(diff, key, control) {
           const lines = Array.isArray(diff) ? diff : []
           const rowsOf = list => list.map((line, order) => {
             const marker = line.charAt(0)
@@ -5478,6 +5730,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               `\u2026 +${lines.length - limit} lines`,
               h('pre', { key: 'b', className: 'dsh-cli-log-full' }, lines.slice(limit).join('\n')),
               'fold',
+              control,
             ),
           ])
         }
@@ -5495,7 +5748,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const edit = row.edit
           if (!editish || edit === undefined) return tool
           const summary = logResultOf(row).head[0]
-          const body = edit.name === 'Write' ? termWriteBody(edit.content, 'body') : termDiffBody(edit.diff, 'body')
+          const foldKey = edit.name === 'Write' ? `${rowKey}:write` : `${rowKey}:diff`
+          const foldOpen = opened(foldKey)
+          const control = { controlled: true, open: foldOpen, onToggle: value => writeOpen(foldKey, value) }
+          const body = edit.name === 'Write' ? termWriteBody(edit.content, 'body', control) : termDiffBody(edit.diff, 'body', control)
           return h('div', { key: `b${rowKey}`, className: 'dsh-cli-log-block' }, [
             tool,
             h('div', { key: 'r', className: 'dsh-cli-row output dsh-cli-log-result' }, [termLine(summary, 0)]),
@@ -5516,7 +5772,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           ))
           if (info.more > 0) {
             const full = String(row.raw === undefined ? row.text : row.raw).slice(0, 2400)
-            nodes.push(termFold(`\u2026 +${info.more} lines`, h('pre', { key: 'b', className: 'dsh-cli-log-full' }, full), 'fold'))
+            const foldKey = `${rowKey}:res0`
+            nodes.push(termFold(
+              `\u2026 +${info.more} lines`,
+              h('pre', { key: 'b', className: 'dsh-cli-log-full' }, full),
+              'fold',
+              { controlled: true, open: opened(foldKey), onToggle: value => writeOpen(foldKey, value) },
+            ))
           }
           return h('div', {
             key: `o${rowKey}`,
@@ -5556,10 +5818,174 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }, linkify(h, stripAnsi(String(row.text || '')), OPEN))
         }
 
+        /* ---------------------------------------------- INFO-20 todos -- */
+        const todoStatusOf = status => (/^(completed|done)$/i.test(String(status || ''))
+          ? 'done'
+          : /^(in_progress|running|active)$/i.test(String(status || '')) ? 'active' : 'pending')
+        const todoGlyphOf = status => (status === 'done' ? '\u2611' : status === 'active' ? '\u25D0' : '\u2610')
+
+        /** Shared block: header `☑ 待办 · 3/5`, 8 items, `+N 项` fold. */
+        function renderTodo(row, rowKey, variant) {
+          const todos = Array.isArray(row.todos) ? row.todos : []
+          const total = todos.length
+          if (total === 0) return null
+          const done = todos.filter(item => todoStatusOf(item.status) === 'done').length
+          const open = opened(rowKey)
+          const shown = total > 8 && !open ? todos.slice(0, 8) : todos
+          const more = total - shown.length
+          const head = variant === 'log'
+            ? h('div', { key: 'h', className: 'dsh-cli-log-todo-head' }, `\u2611 ${t('todo.title')} \u00B7 ${done}/${total}`)
+            : h('div', { key: 'h', className: 'dsh-cli-todo-head' }, [
+              h('span', { key: 't', className: 'dsh-cli-todo-title' }, `\u2611 ${t('todo.title')} \u00B7 ${done}/${total}`),
+              more > 0
+                ? h('button', {
+                  key: 'm',
+                  type: 'button',
+                  className: 'dsh-cli-todo-more',
+                  'aria-expanded': open ? 'true' : 'false',
+                  onClick: () => writeOpen(rowKey, !open),
+                }, `+${more} ${t('todo.items')}`)
+                : null,
+            ])
+          const items = shown.map((item, order) => {
+            const state = todoStatusOf(item.status)
+            const common = {
+              key: `i${order}`,
+              className: `dsh-cli-todo-item is-${state}${variant === 'log' ? ' dsh-cli-log-todoitem' : ''}`,
+              'data-todo-status': state,
+            }
+            const mark = h('span', { key: 'm', className: 'dsh-cli-todo-mark' }, todoGlyphOf(state))
+            const text = h('span', { key: 't', className: 'dsh-cli-todo-text' }, item.content)
+            return variant === 'log'
+              ? h('div', common, [mark, text])
+              : h('li', common, [mark, text])
+          })
+          if (variant === 'log') {
+            return h('div', {
+              key: `todo${rowKey}`,
+              className: 'dsh-cli-row dim dsh-cli-log-todo',
+              'data-todo-done': String(done),
+              'data-todo-total': String(total),
+            }, [
+              head,
+              h('div', { key: 'l', className: 'dsh-cli-log-todo-list' }, items),
+              more > 0 ? h('button', {
+                key: 'm',
+                type: 'button',
+                className: 'dsh-cli-todo-more',
+                'aria-expanded': open ? 'true' : 'false',
+                onClick: () => writeOpen(rowKey, !open),
+              }, `+${more} ${t('todo.items')}`) : null,
+            ])
+          }
+          return h('div', {
+            key: `todo${rowKey}`,
+            className: variant === 'cards' ? 'dsh-cli-todo-card dsh-cli-card' : 'dsh-cli-todo-block',
+            'data-todo-done': String(done),
+            'data-todo-total': String(total),
+          }, [head, h('ul', { key: 'l', className: 'dsh-cli-todo-list' }, items)])
+        }
+
+        /* ------------------------------------------ INFO-17 jobs -- */
+        const jobFailed = row => /fail|error|cancel/i.test(String(row.status || ''))
+        const jobDone = row => row.settled === true || /completed|done|ok|success/i.test(String(row.status || ''))
+        function jobSeconds(row, now) {
+          if (typeof row.startedAt !== 'number') return null
+          const end = typeof row.finishedAt === 'number' ? row.finishedAt : (typeof now === 'number' ? now : null)
+          return end === null ? null : Math.max(0, Math.round((end - row.startedAt) / 1000))
+        }
+        function jobStatusText(row, now) {
+          const seconds = jobSeconds(row, now)
+          const suffix = seconds === null ? '' : ` ${seconds}s`
+          if (jobFailed(row)) return t('job.failed')
+          if (jobDone(row)) return `${t('job.done')}${suffix}`
+          return `${t('job.running')}${suffix}`
+        }
+        function jobStateOf(row) {
+          if (jobFailed(row)) return 'failed'
+          if (jobDone(row)) return 'done'
+          return 'running'
+        }
+        /** `⏱ 后台任务 · <label>` + status + foldable job body. */
+        function renderJobCard(row, rowKey, now) {
+          const state = jobStateOf(row)
+          const label = clip(String(row.label || row.jobId || ''), 100)
+          const body = String(row.jobOutput || row.detail || row.label || '')
+          return h('div', {
+            key: `job${rowKey}`,
+            className: `dsh-cli-job-card is-${state}`,
+            'data-job-id': row.jobId,
+            'data-job-state': state,
+          }, [
+            h('div', { key: 'h', className: 'dsh-cli-job-head' }, [
+              h('span', { key: 't', className: 'dsh-cli-job-title' }, `\u23F1 ${t('job.title')} \u00B7 ${label}`),
+              h('span', { key: 's', className: 'dsh-cli-job-status' }, jobStatusText(row, now)),
+            ]),
+            body === '' ? null : h('details', {
+              key: 'b',
+              className: 'dsh-cli-job-details',
+              open: opened(rowKey),
+              onToggle: event => writeOpen(rowKey, event.currentTarget.open),
+            }, [
+              h('summary', { key: 's' }, t('job.body')),
+              h('pre', { key: 'p', className: 'dsh-cli-job-body' }, body),
+            ]),
+          ])
+        }
+        function renderLogJob(row, rowKey, now) {
+          const state = jobStateOf(row)
+          const label = clip(String(row.label || row.jobId || ''), 120)
+          const body = String(row.jobOutput || row.detail || row.label || '')
+          return h('div', {
+            key: `job${rowKey}`,
+            className: `dsh-cli-row tool dsh-cli-job-log is-${state}`,
+            'data-job-id': row.jobId,
+            'data-job-state': state,
+          }, [
+            h('div', { key: 'h', className: 'dsh-cli-log-jobhead' }, `\u23F1 ${t('job.title')} \u00B7 ${label}`),
+            h('div', { key: 'r', className: 'dsh-cli-row output dsh-cli-log-result' }, [termLine(jobStatusText(row, now), 0)]),
+            body === '' ? null : termFold(
+              t('job.body'),
+              h('pre', { key: 'b', className: 'dsh-cli-log-full' }, body),
+              'body',
+              { controlled: true, open: opened(rowKey), onToggle: value => writeOpen(rowKey, value) },
+            ),
+          ])
+        }
+
+        /* ------------------------------------ INFO-14 turn failures -- */
+        function turnFailText(row) {
+          if (row.failKind === 'error') {
+            const summary = String(row.summary || '').trim()
+            return `\u2715 ${t('turn.failed')}${summary === '' ? '' : ` \u00B7 ${summary}`}`
+          }
+          return `\u23F8 ${t('turn.interrupted')}`
+        }
+        function renderTurnFail(row, rowKey, variant) {
+          const text = turnFailText(row)
+          const error = row.failKind === 'error'
+          const tone = error ? 'is-error' : 'is-interrupted'
+          if (variant === 'native') {
+            return h('div', {
+              key: `tf${rowKey}`,
+              className: `dsh-cli-native-note ${error ? 'error' : 'warn'} dsh-cli-turnfail ${tone}`,
+              'data-turn-fail': row.failKind,
+            }, text)
+          }
+          return h('div', {
+            key: `tf${rowKey}`,
+            className: `dsh-cli-row ${error ? 'error' : 'warn'} dsh-cli-turnfail ${tone}`,
+            'data-turn-fail': row.failKind,
+          }, text)
+        }
+
         /** The terminal row, one per row of the log view model. */
         function renderLogLine(row) {
           const rowKey = row.rowId
           if (row.injected === true) return renderNotice(row, rowKey)
+          if (row.tone === 'todo') return renderTodo(row, rowKey, 'log')
+          if (row.tone === 'job') return renderLogJob(row, rowKey, now)
+          if (row.tone === 'turnend') return renderTurnFail(row, rowKey, 'log')
           if (row.turnStats !== undefined) return renderLogTurn(row, rowKey)
           if (row.tone === 'reason') return renderLogThink(row, rowKey)
           if (row.tone === 'tool' || row.tone === 'edit') return renderLogTool(row, rowKey)
@@ -5593,6 +6019,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         function renderCardMeta(row) {
           const rowKey = row.rowId
           if (row.injected === true) return renderNotice(row, rowKey)
+          if (row.tone === 'todo') return renderTodo(row, rowKey, 'cards')
+          if (row.tone === 'job') return renderJobCard(row, rowKey, now)
+          if (row.tone === 'turnend') return renderTurnFail(row, rowKey, 'cards')
           if (row.full !== undefined && row.diff === undefined) {
             return h('details', {
               key: `cr${rowKey}`,
@@ -5848,6 +6277,21 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (row.absorbed === true) { index += 1; continue }
             if (row.injected === true) {
               nodes.push(renderNotice(row, row.rowId))
+              index += 1
+              continue
+            }
+            if (row.tone === 'todo') {
+              nodes.push(renderTodo(row, row.rowId, 'native'))
+              index += 1
+              continue
+            }
+            if (row.tone === 'job') {
+              nodes.push(renderJobCard(row, row.rowId, now))
+              index += 1
+              continue
+            }
+            if (row.tone === 'turnend') {
+              nodes.push(renderTurnFail(row, row.rowId, 'native'))
               index += 1
               continue
             }
@@ -7072,10 +7516,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
             setModelLabel(`${entry.provider} / ${entry.name || entry.model}`)
             setModelTitle(`${entry.name || entry.model || ''}${applied === '' ? '' : ` · ${applied}`}`)
-            setLocal(previous => previous.concat({
-              tone: 'dim',
-              text: `· model → ${entry.provider}/${entry.model}${applied === '' ? '' : ` · ${applied}`}`,
-            }))
+            // The bottom chip already carries the model; a transcript line per
+            // switch is permanent noise, so nothing is appended here.
           } catch (error) {
             setModelNote(String(error && error.message || error))
           }
@@ -9189,6 +9631,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'row.expand': 'expand',
         'row.copy': 'copy',
         'row.thinking': 'thinking',
+        'todo.title': 'todos',
+        'todo.items': 'items',
+        'job.title': 'background job',
+        'job.running': 'running',
+        'job.done': 'done',
+        'job.failed': 'failed',
+        'job.body': 'job output',
+        'turn.failed': 'turn failed',
+        'turn.interrupted': 'interrupted',
         'row.failHint': 'failed — press Ctrl+O to expand the full output',
         'row.openFile': 'open this file in the right panel',
         'row.rows': 'rows',
@@ -9502,6 +9953,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'row.expand': '展开',
         'row.copy': '复制',
         'row.thinking': '思考',
+        'todo.title': '待办',
+        'todo.items': '项',
+        'job.title': '后台任务',
+        'job.running': '已运行',
+        'job.done': '完成',
+        'job.failed': '失败',
+        'job.body': '任务正文',
+        'turn.failed': '回合失败',
+        'turn.interrupted': '已中断',
         'row.failHint': '执行失败 — 按 Ctrl+O 展开完整输出',
         'row.openFile': '在右栏打开该文件',
         'row.rows': '行',
