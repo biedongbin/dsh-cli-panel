@@ -1,3 +1,18 @@
+## 1.0.19 · 手写 markdown 换成宿主组件（2026-12-11）
+
+markdown 不再由面板自己拼 DOM：一段围栏代码、一张表格、行内码与标题都交给宿主的 `MarkdownText`，代码块因此带上宿主自己的 banner、`折行`/`复制` 工具条与 shiki 着色通道。宿主组件不是插件契约承诺的 API，所以外层是一道**可回落**的门面，拿不到时原手写渲染器照旧工作。
+
+- **门面（`client.js:1513` / `:4495`）**：`loadHostUi(loader)` 在 `try` 里取 `@deepseek-ai/dsh-client-ui-primitives`，只要模块带一个可渲染的 `MarkdownText`（实测是 `React.forwardRef` 对象，不是普通函数）就返回它，否则返回 `null`；`catch` 一律回落。`apply` 打一条一次性日志 `[dsh-cli-panel] host markdown: on|fallback`。
+- **漏斗（`client.js:6053`）**：唯一入口 `renderMarkdown(key, text, prefix, options)`。`HOST_UI` 可用时返回 `[h(HostMarkdown, { text, labels: hostLabels, streaming })]`；拿不到时仍是原来的 `markdownBlocks`（`markdownCache` 分支保留）。原生 / 卡片 / 日志三种模式都经过 `renderAssistantBlocks` 进同一个漏斗，日志里也走组件而不是纯文本。
+- **流式**：`streaming` 由三种模式各自的 `row.streaming === true` / `group.some(...)` 传入；宿主拿到 `streaming: true` 走增量分支，durable 消息是 `false`。围栏未闭合的兜底只留在手写解析器那条路上，宿主路径不再抢先截断。
+- **标签**：`hostLabels` 用 `React.useMemo` 按 `t` 记忆，避免每帧重建组件表；新增 `code.label` / `code.wrap` / `code.unwrap` / `code.footnotes` 四个键（中英各一份）。
+- **高亮与触发器（`client.js:1533`）**：宿主用 viewport 的 `IntersectionObserver` 在代码块进入视口后才加载 shiki。面板自己的 `.dsh-cli-flow` 是滚动容器，实测**不滚动时 `pre` 没有 `shiki` 类，滚进视口 3 秒后也没有**：`blocks=1 before[inView=false shiki=false spans=0] after[inView=true shiki=false spans=0]`，无任何 shiki chunk 请求。同一位置新建一个 viewport `IntersectionObserver` 观测该代码块，回调是 `{"isIntersecting":true,"ratio":1}`，祖先链 `overflow` 全为 `visible`（高度 538 / 538 / 538 / 8662），说明**不是容器裁剪或 observer 没触发，而是宿主的着色委托在本面板渲染树里没有激活**。`HostMarkdown` 仍保留挂载后 120ms / 1200ms 的滚动 1px 归位 + 1px margin 抖动兜底，但它对这条路径无效；**I3 保持红色**，见下。
+- **double-eval 加固**：DSH web 端会把同一份插件同时以「合并 bundle」和「单独 `dsh-cli-panel/client.js`」各取一次，原来的顶层 `const CORE` 第二次求值直接 `Identifier 'CORE' has already been declared`，整个 bundle 中断、面板不挂载。顶层共享状态改成 `var`、`CORE` 复用 `globalThis.__DSH_CLI_CORE__`、`__ModuleLoader__.load` 用 `__DSH_CLI_PANEL_REGISTERED__` 只注册一次。
+- 测试：`core` 332 → **338**（门面四种失败模式 + forwardRef 对象 + props 形状），`registry` 463 不变（`const` 表断言改为 `var`），`render` 382 → **386**（门面/漏斗/回落/labels memo 四条源码断言），合计 **1,187**；`client.js` **11,486** 行。
+- `node scripts/verify-render.mjs`：新增 I1–I3，**37/39**。I1 `banner="代码" buttons=["折行","复制"] wrap=true->false->true whiteSpace=pre-wrap->pre`；I2 `clipboard=134ch equal=true label="已复制"->"复制" logBlocks=1`；**I3 失败**（见高亮一条，宿主着色在本容器内未触发）；**E1 也红**：`active 4→3 (up) effort high→max chip 未变 after 5000ms`，本轮未改浮层/模型菜单，属该隔离实例的既有状态（另一 agent 的 1.0.18 域），未在本轮修。
+- 截图：`/tmp/md-native.png`、`/tmp/md-log.png`、`/tmp/md-copy.png`、`/tmp/md-wrap.png`。
+- `node scripts/check-docs.mjs` 绿。
+
 ## 1.0.18 · 模型菜单加宽并按供应商分组（2026-12-11）
 
 模型浮层里的模型名不再被 `provider / ` 前缀挤掉，也不需要靠截断去猜：面板 302px → 380px，行文案只剩模型名，按供应商分组，选中行自动滚到完整可见。

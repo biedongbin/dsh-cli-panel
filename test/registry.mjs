@@ -402,12 +402,12 @@ check('shortcut resolve falls back to the only panel', SRC.includes('if (panelMo
 check('shortcut resolve passes when no panel is known', SRC.includes("if (!Number.isInteger(target) || target === 0) return { status: 'pass' }"))
 
 // ------------------------------------------------------------- source shape
-check('the four tables are file-scope', SRC.includes('const MODES = {')
-  && SRC.includes('const COMMAND_SPECS = [')
-  && SRC.includes('const OVERLAY_SPECS = {')
-  && SRC.includes('const KEY_SPECS = ['))
+check('the four tables are file-scope', SRC.includes('var MODES = {')
+  && SRC.includes('var COMMAND_SPECS = [')
+  && SRC.includes('var OVERLAY_SPECS = {')
+  && SRC.includes('var KEY_SPECS = ['))
 check('the panel has a single textarea dispatcher', SRC.includes("dispatchKeys(KEY_SPECS, keyContext, event, 'textarea')"))
 check('shortcuts are registered from the table', SRC.includes('for (const spec of KEY_SPECS)') && SRC.includes('if (!spec.shortcut) continue'))
-check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 59)
+check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 62)
 
 console.log(`registry assertions: ${passed} passed`)

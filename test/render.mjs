@@ -1813,6 +1813,24 @@ expect('the transcript is wrapped in the full-width column', /class="dsh-cli-flo
 expect('the column fills the pane instead of a centred cap', SRC.includes('.dsh-cli-column { width: 100%; max-width: none; margin: 0;') && SRC.includes('padding: 16px 12px 24px;') && !SRC.includes('--dcli-column') && !SRC.includes('margin: 0 auto'))
 expect('the table fills the column and scrolls inside its own box', SRC.includes('.dsh-cli-table-wrap { width: 100%; overflow-x: auto; }') && SRC.includes('.dsh-cli-table { width: 100%;'))
 expect('the user bubble is capped relative to the full width', SRC.includes('.dsh-cli-native-bubble { max-width: min(100%, 82%);'))
+// The optional Host markdown facade: one funnel, a guarded require, and the
+// hand-written parser still behind it when the module is missing.
+expect('the Host markdown facade is guarded and optional',
+  SRC.includes("loader('@deepseek-ai/dsh-client-ui-primitives')")
+  && SRC.includes('const HOST_UI = loadHostUi(require)')
+  && SRC.includes("console.info(`[dsh-cli-panel] host markdown: ${HOST_UI === null ? 'fallback' : 'on'}`)"))
+expect('the funnel renders the Host component when it is available',
+  SRC.includes('if (HOST_UI !== null) {')
+  && SRC.includes('h(HostMarkdown, {')
+  && SRC.includes('createHostMarkdown(React, h, HOST_UI.MarkdownText)')
+  && SRC.includes("variant: 'compact'"))
+expect('the funnel falls back to markdownBlocks when the Host is missing',
+  SRC.includes('return markdownCache.render(key, () => markdownBlocks(h, text, prefix, settings))')
+  && SRC.includes('return markdownBlocks(h, text, prefix, settings)'))
+expect('the Host labels are memoised, never rebuilt per frame',
+  SRC.includes('const hostLabels = React.useMemo(() => ({')
+  && SRC.includes("copiedLabel: t('row.copied')")
+  && SRC.includes("unwrapLabel: t('code.unwrap')"))
 expect('the code surfaces read the host markdown tokens', SRC.includes('--dcli-code-bg: var(--dsw-alias-markdown-code-block, #F9FAFB)') && SRC.includes('--dcli-code-inline: var(--dsw-alias-markdown-inline-code, #FAFAFA)'))
 expect('inline code uses the measured .5px ring', SRC.includes('border: 0.5px solid var(--dcli-rule); border-radius: 8px; padding: 0 5px;'))
 expect('table rows use a .5px rule, not a 1px frame', SRC.includes('border-bottom: 0.5px solid var(--dsw-alias-border-l2, #0000001a)') && !SRC.includes('border-bottom: 1px solid var(--dcli-rule)'))

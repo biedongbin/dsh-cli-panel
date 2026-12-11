@@ -80,7 +80,7 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'isUserAuthored', 'trimPromptHistory', 'readPromptHistory', 'writePromptHistory', 'userSearchHits',
   'buildRows', 'buildNativeRows', 'buildCardRows', 'buildLogRows', 'rowIds', 'noticeLine',
   'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
-  'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
+  'inlineNodes', 'linkify', 'markdownBlocks', 'countLines', 'loadHostUi', 'createHostMarkdown', 'hostMarkdownProps',
   'scrollSnapshot', 'resolveInitialScroll',
   'imageSlotCount', 'stripImageSlots', 'stampImageSlots', 'removeImageSlot',
   'imageSlotBefore', 'imageSlotAfter', 'imageSlotsRemoved', 'legacyImageText',
@@ -88,12 +88,28 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'imageRecordOf', 'imageRecordsForStorage', 'draftRecordOf', 'parseDraftRecord',
   'normalizePromptEntry',
 ].sort())
-check('countLines stays a normal function beside the 59 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 59)
+check('countLines stays a normal function beside the 62 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 62)
+
+// The optional Host markdown facade: a module with MarkdownText wins, and
+// every failure mode (no loader, throw, renamed export) returns null.
+const HOST_MOD = { MarkdownText: () => null, FenceCodeBlock: () => null }
+equal('loadHostUi takes a module with MarkdownText', CORE.loadHostUi(() => HOST_MOD), HOST_MOD)
+equal('loadHostUi survives a throwing require', CORE.loadHostUi(() => { throw new Error('missing') }), null)
+equal('loadHostUi rejects a renamed export', CORE.loadHostUi(() => ({ Markdown: () => null })), null)
+const FORWARD_REF = { $$typeof: Symbol.for('react.forward_ref'), render: () => null }
+equal('loadHostUi accepts a forwardRef component object', CORE.loadHostUi(() => ({ MarkdownText: FORWARD_REF })).MarkdownText, FORWARD_REF)
+equal('loadHostUi survives no loader', CORE.loadHostUi(undefined), null)
+const hostProps = CORE.hostMarkdownProps('```ts\nx\n```', { code: {} }, true)
+check('hostMarkdownProps is one compact streaming body',
+  hostProps.text === '```ts\nx\n```' && hostProps.variant === 'compact' && hostProps.streaming === true
+  && hostProps.labels !== undefined
+  && CORE.hostMarkdownProps('body', {}, undefined).streaming === false)
 check('the new pure helpers live on the registry beside createPasteStash',
   typeof REGISTRY.stripSystemReminders === 'function'
   && typeof REGISTRY.followBottom === 'function'
   && typeof REGISTRY.pruneScrollStore === 'function')
-check('client.js has a guarded loader', SRC.includes("if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoader__.load({"))
+check('client.js has a guarded loader', SRC.includes("if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI_PANEL_REGISTERED__ !== true) {")
+  && SRC.includes('window.__ModuleLoader__.load({'))
 check('client.js publishes the core on globalThis', SRC.includes('globalThis.__DSH_CLI_CORE__ = CORE'))
 check('client.js has a CommonJS export', SRC.includes('module.exports = CORE'))
 

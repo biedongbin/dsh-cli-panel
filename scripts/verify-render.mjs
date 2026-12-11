@@ -2120,6 +2120,219 @@ check('H3', 'selected row scrolls into view', async ctx => {
   }
 })
 
+/* ------------------------------- I1-I3: the Host markdown code block ---- */
+
+/** The first Host-rendered code block, or a `missing` with its selector. */
+async function hostCodeBlock(page) {
+  const block = page.locator('.md-code-block').first()
+  if (await block.count() === 0) throw new Missing('no .md-code-block (Host markdown not mounted)')
+  const state = await block.evaluate(node => {
+    const banner = node.querySelector('[class*="banner"], [class*="Banner"], header')
+    const wrap = node.querySelector('[data-code-wrap]') || node.closest('[data-code-wrap]')
+    const pre = node.querySelector('pre')
+    return {
+      text: node.innerText.split('\n').slice(0, 2).join(' \u00b7 '),
+      banner: banner ? banner.textContent.trim() : null,
+      wrap: wrap ? wrap.getAttribute('data-code-wrap') : null,
+      wrapTag: wrap ? wrap.tagName : null,
+      preClass: pre ? pre.className : null,
+      whiteSpace: pre ? getComputedStyle(pre).whiteSpace : null,
+      source: pre ? pre.textContent : null,
+      firstLine: String(node.innerText || '').split('\n')[0],
+      headHtml: (() => { const head = node.firstElementChild; return head ? String(head.outerHTML).slice(0, 420) : null })(),
+      language: (() => {
+        const candidates = Array.from(node.querySelectorAll('span, div')).filter(element => element.children.length === 0)
+        for (const element of candidates) {
+          const value = String(element.textContent || '').trim()
+          if (value !== '' && value.length <= 24 && !/^(折行|复制|wrap|copy)$/i.test(value)) return value
+        }
+        return null
+      })(),
+      wrapIndex: Array.from(node.querySelectorAll('button')).findIndex(button => /折行|wrap/i.test(`${button.textContent} ${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''}`)),
+      buttons: Array.from(node.querySelectorAll('button')).map(button => ({
+        text: button.textContent.trim(),
+        label: String(button.getAttribute('aria-label') || button.getAttribute('title') || ''),
+        pressed: button.getAttribute('aria-pressed'),
+      })),
+      pre: pre ? { shiki: String(pre.className).indexOf('shiki') >= 0, spans: pre.querySelectorAll('span').length } : null,
+    }
+  })
+  return { block, state }
+}
+
+/** The toolbar button whose text or accessible name matches `pattern`. */
+function hostButton(block, pattern) {
+  return block.locator('button', { hasText: pattern }).first()
+}
+
+/** I1 · the banner carries the fence language and both toolbar buttons work. */
+check('I1', 'host code banner + toolbar', async ctx => {
+  await ctx.requireRows()
+  const page = ctx.page
+  const { block, state } = await hostCodeBlock(page)
+  // The block may be below the fold; its toolbar cannot be clicked otherwise.
+  await block.scrollIntoViewIfNeeded().catch(() => {})
+  await page.waitForTimeout(250)
+  const before = state
+  const labels = before.buttons.map(button => button.text !== '' ? button.text : button.label)
+  if (!labels.some(label => /折行|wrap/i.test(label)) || !labels.some(label => /复制|copy/i.test(label))) {
+    throw new Missing(`toolbar buttons ${JSON.stringify(before.buttons)}`)
+  }
+  await page.screenshot({ path: '/tmp/md-native.png' }).catch(() => {})
+  const wrapAt = before.wrapIndex >= 0 ? before.wrapIndex : 0
+  await block.evaluate((node, index) => { node.querySelectorAll('button')[index].click() }, wrapAt)
+  await page.waitForTimeout(250)
+  const wrapped = await block.evaluate(node => {
+    const wrap = node.querySelector('[data-code-wrap]') || node.closest('[data-code-wrap]')
+    const pre = node.querySelector('pre')
+    return { flag: wrap ? wrap.getAttribute('data-code-wrap') : null, whiteSpace: pre ? getComputedStyle(pre).whiteSpace : null }
+  })
+  await page.screenshot({ path: '/tmp/md-wrap.png' }).catch(() => {})
+  await block.evaluate((node, index) => { node.querySelectorAll('button')[index].click() }, wrapAt).catch(() => {})
+  await page.waitForTimeout(200)
+  const restored = await block.evaluate(node => {
+    const wrap = node.querySelector('[data-code-wrap]') || node.closest('[data-code-wrap]')
+    return wrap ? wrap.getAttribute('data-code-wrap') : null
+  })
+  const banner = String(before.language === null ? '' : before.language).trim()
+  // A fence with no info string renders the Host's own "code" label; either is
+  // a banner, and the evidence line names which one this fixture carries.
+  const ok = banner !== '' && banner.length <= 24
+    && before.wrap === 'true' && wrapped.flag === 'false'
+    && before.whiteSpace === 'pre-wrap' && wrapped.whiteSpace === 'pre'
+    && restored === 'true'
+  return {
+    ok,
+    measured: `blocks=${await page.locator('.md-code-block').count()} banner=${JSON.stringify(banner)}`
+      + ` buttons=${JSON.stringify(labels)} first=${JSON.stringify(before.firstLine)} head=${JSON.stringify(before.headHtml)}`
+      + ` wrap=${before.wrap}->${wrapped.flag}->${restored}`
+      + ` whiteSpace=${before.whiteSpace}->${wrapped.whiteSpace}`,
+  }
+})
+
+/** I2 · copy puts the source on the clipboard and reports 已复制, then resets. */
+check('I2', 'host code copy', async ctx => {
+  await ctx.requireRows()
+  const page = ctx.page
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {})
+  const { block, state } = await hostCodeBlock(page)
+  await block.scrollIntoViewIfNeeded().catch(() => {})
+  await page.waitForTimeout(250)
+  const source = String(state.source === null ? '' : state.source)
+  if (source.trim() === '') throw new Missing('empty <pre> in .md-code-block')
+  await block.evaluate(node => {
+    const button = Array.from(node.querySelectorAll('button')).find(item => /复制|copy/i.test(`${item.textContent} ${item.getAttribute('aria-label') || ''}`))
+    if (button) button.click()
+  })
+  await page.waitForTimeout(250)
+  const copiedLabel = await block.evaluate(() => {
+    const node = Array.from(document.querySelectorAll('button')).find(button => /已复制|copied/i.test(`${button.textContent} ${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''}`))
+    return node ? String(node.textContent.trim() || node.getAttribute('aria-label') || node.getAttribute('title')) : null
+  })
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText()).catch(error => `error: ${error && error.message ? error.message : String(error)}`)
+  await page.screenshot({ path: '/tmp/md-copy.png' }).catch(() => {})
+  // Log mode must reach the same block: switch, count, switch back.
+  const logMode = await setMode(page, 2)
+  const logBlocks = await page.locator('.md-code-block').count()
+  await page.screenshot({ path: '/tmp/md-log.png' }).catch(() => {})
+  await setMode(page, 0)
+  await page.waitForTimeout(2600)
+  const resetLabel = await block.evaluate(() => {
+    const node = Array.from(document.querySelectorAll('button')).find(button => /^(复制|copy)$/i.test(button.textContent.trim())
+      || /^(复制|copy)$/i.test(String(button.getAttribute('aria-label') || '').trim()))
+    return node ? String(node.textContent.trim() || node.getAttribute('aria-label')) : null
+  })
+  const ok = clipboard === source && copiedLabel !== null && /复制|copied/i.test(resetLabel || '')
+  return {
+    ok,
+    measured: `clipboard=${String(clipboard).length}ch equal=${clipboard === source} source=${source.length}ch`
+      + ` label=${JSON.stringify(copiedLabel)}->${JSON.stringify(resetLabel)}`
+      + ` logMode=${JSON.stringify(logMode)} logBlocks=${logBlocks}`,
+  }
+})
+
+/** I3 · a code block scrolled into view gets a shiki class and coloured spans. */
+check('I3', 'host code shiki highlight on scroll', async ctx => {
+  await ctx.requireRows()
+  const page = ctx.page
+  const blocks = await page.locator('.md-code-block').count()
+  if (blocks === 0) throw new Missing('no .md-code-block (Host markdown not mounted)')
+  // Park the flow at the top so the last block starts outside the viewport.
+  await page.evaluate(() => {
+    const flow = document.querySelector('.dsh-cli-flow')
+    if (flow) flow.scrollTop = 0
+  })
+  await page.waitForTimeout(400)
+  const before = await page.evaluate(() => {
+    const all = Array.from(document.querySelectorAll('.md-code-block'))
+    const node = all[all.length - 1]
+    const pre = node ? node.querySelector('pre') : null
+    const rect = node ? node.getBoundingClientRect() : null
+    const viewport = window.innerHeight
+    return {
+      blocks: all.length,
+      shiki: pre ? String(pre.className).indexOf('shiki') >= 0 : false,
+      inView: rect === null ? null : rect.top < viewport && rect.bottom > 0,
+      spans: pre ? pre.querySelectorAll('span').length : 0,
+    }
+  })
+  await page.locator('.md-code-block').last().scrollIntoViewIfNeeded().catch(() => {})
+  await page.evaluate(() => {
+    const flow = document.querySelector('.dsh-cli-flow')
+    const all = Array.from(document.querySelectorAll('.md-code-block'))
+    const block = all[all.length - 1]
+    if (!flow || !block) return
+    const flowRect = flow.getBoundingClientRect()
+    const blockRect = block.getBoundingClientRect()
+    flow.scrollTop += (blockRect.top - flowRect.top) - 120
+    block.style.marginBottom = '1px'
+    block.style.marginBottom = ''
+    flow.dispatchEvent(new Event('scroll', { bubbles: true }))
+    window.dispatchEvent(new Event('scroll'))
+  })
+  await page.waitForTimeout(3000)
+  const after = await page.evaluate(() => {
+    const all = Array.from(document.querySelectorAll('.md-code-block'))
+    const node = all[all.length - 1]
+    const pre = node ? node.querySelector('pre') : null
+    const spans = pre ? Array.from(pre.querySelectorAll('span')) : []
+    return {
+      shiki: pre ? String(pre.className).indexOf('shiki') >= 0 : false,
+      inView: (() => { const rect = node ? node.getBoundingClientRect() : null; return rect === null ? null : rect.top < window.innerHeight && rect.bottom > 0 })(),
+      spans: spans.length,
+      colored: spans.slice(0, 3).map(span => getComputedStyle(span).color),
+    }
+  })
+  // Diagnostic: does a plain viewport IntersectionObserver see this block?
+  const diag = await page.evaluate(() => new Promise(resolve => {
+    const all = Array.from(document.querySelectorAll('.md-code-block'))
+    const node = all[all.length - 1]
+    const out = { ancestors: [] }
+    let parent = node ? node.parentElement : null
+    for (let i = 0; i < 6 && parent; i += 1) {
+      const style = getComputedStyle(parent)
+      out.ancestors.push({ cls: String(parent.className).slice(0, 40), overflow: style.overflow, contain: style.contain, contentVisibility: style.contentVisibility, height: Math.round(parent.getBoundingClientRect().height) })
+      parent = parent.parentElement
+    }
+    if (typeof IntersectionObserver !== 'function' || !node) { resolve(out); return }
+    const io = new IntersectionObserver(entries => {
+      out.isIntersecting = entries[0] ? entries[0].isIntersecting : null
+      out.ratio = entries[0] ? entries[0].intersectionRatio : null
+      io.disconnect()
+      resolve(out)
+    })
+    io.observe(node)
+    setTimeout(() => { out.timeout = true; io.disconnect(); resolve(out) }, 600)
+  }))
+  const ok = after.shiki && after.spans > 0
+  return {
+    ok,
+    measured: `io=${JSON.stringify({ isIntersecting: diag.isIntersecting, ratio: diag.ratio, timeout: diag.timeout })} blocks=${blocks} before[inView=${before.inView} shiki=${before.shiki} spans=${before.spans}]`
+      + ` after[inView=${after.inView} shiki=${after.shiki} spans=${after.spans} colored=${JSON.stringify(after.colored)}]`
+      + ` clip=${JSON.stringify(diag.ancestors.map(item => item.overflow + '/' + item.height))}`,
+  }
+})
+
 /* ---------------------------------------------------------------- main ---- */
 
 function summarize(fixture, fixtureState) {
@@ -2199,6 +2412,11 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     page.setDefaultTimeout(8000)
     page.on('pageerror', error => pageErrors.push(String(error && error.message ? error.message : error)))
+    page.on('requestfailed', request => {
+      const url = request.url()
+      if (/favicon|hmr/.test(url)) return
+      pageErrors.push(`requestfailed ${url.slice(0, 120)} ${request.failure() ? request.failure().errorText : ''}`)
+    })
     await page.goto(url, { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(Math.max(3000, args.wait))
 
@@ -2215,7 +2433,7 @@ async function main() {
 
     // A checks measure the log baseline, B/C the native surface; E2 walks all
     // three itself. Mode buttons are ordered native, cards, log.
-    const MODE_FOR_CATEGORY = { A: 2, B: 0, C: 0, D: 0, E: 0 }
+    const MODE_FOR_CATEGORY = { A: 2, B: 0, C: 0, D: 0, E: 0, I: 0 }
     let currentMode = 0
     let openedId = null
     const ctx = {
@@ -2246,7 +2464,7 @@ async function main() {
       return item.id === 'C3' ? injectionFixture : item.cat === 'A' ? logFixture : primary
     }
     // D1 splits the view, so it must run after the keyboard/chip checks.
-    const ORDER = ['A', 'B', 'C', 'E', 'D']
+    const ORDER = ['A', 'B', 'C', 'E', 'I', 'D']
     const queue = ORDER.flatMap(cat => checks.filter(item => item.cat === cat))
       .concat(checks.filter(item => ORDER.indexOf(item.cat) < 0))
 

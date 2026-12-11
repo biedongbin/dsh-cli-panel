@@ -20,7 +20,10 @@
 // The whole pure core lives outside the module-loader factory so Node can
 // import this file directly and exercise the real logic (test/core.mjs).
 // Nothing in here touches React, the DOM, window or the host.
-const CORE = (() => {
+// `var`, not `const`: the web client loader can evaluate this file twice
+// (once inside a combined bundle, once standalone), and a lexical redeclaration
+// aborts the whole bundle. The first evaluation's core is reused.
+var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) || (() => {
 
     const TOOL_ARGS_MAX = 400
     const TOOL_OUTPUT_MAX = 600
@@ -1505,6 +1508,71 @@ const CORE = (() => {
     }
 
     /**
+     * Load the optional Host markdown components (D-88). They are not part of
+     * the client-plugin contract, so any throw, a missing module or a renamed
+     * export returns null and the hand-written renderer stays in charge.
+     * `loader` is `require` in the factory and a stub in the tests.
+     */
+    function loadHostUi(loader) {
+      try {
+        const mod = typeof loader === 'function' ? loader('@deepseek-ai/dsh-client-ui-primitives') : null
+        if (mod === null || mod === undefined) return null
+        // `MarkdownText` is a `React.forwardRef` object, not a plain function.
+        const component = mod.MarkdownText
+        const usable = typeof component === 'function'
+          || (typeof component === 'object' && component !== null)
+        return usable ? mod : null
+      } catch {
+        return null
+      }
+    }
+
+    /**
+     * The Host renderer mounts one body and, once, nudges the transcript
+     * scroller by a pixel and back. The Host starts shiki only when its
+     * IntersectionObserver reports the block inside the viewport, and a panel
+     * that was mounted while the scroller had no scrollable range (a split
+     * pane, a zero-height view) never gets that callback until the reader
+     * scrolls. The nudge is invisible and does not move the reader's position.
+     */
+    function createHostMarkdown(React, h, MarkdownText) {
+      return function HostMarkdown(props) {
+        const { text, labels, streaming } = props
+        const ref = React.useRef(null)
+        React.useEffect(() => {
+          const node = ref.current
+          const scroller = node && typeof node.closest === 'function' ? node.closest('.dsh-cli-flow') : null
+          if (!scroller || scroller.scrollHeight - scroller.clientHeight < 1) return undefined
+          // Two nudges: a geometry change makes the Host's viewport
+          // IntersectionObserver re-evaluate, which is the only lever a plugin
+          // has over an observer it does not own.
+          const nudge = () => {
+            const top = scroller.scrollTop
+            scroller.scrollTop = top + 1
+            scroller.scrollTop = top
+            if (node && node.style) {
+              node.style.marginBottom = '1px'
+              node.style.marginBottom = ''
+            }
+          }
+          const first = setTimeout(nudge, 120)
+          const second = setTimeout(nudge, 1200)
+          return () => { clearTimeout(first); clearTimeout(second) }
+        }, [text])
+        return h('div', { ref, className: 'dsh-cli-md-host' }, h(MarkdownText, hostMarkdownProps(text, labels, streaming)))
+      }
+    }
+
+    /**
+     * Props for the Host markdown renderer: one compact body, streamed while
+     * the turn is live. `labels` is memoised by the caller because a fresh
+     * object would rebuild the Host's component table on every frame.
+     */
+    function hostMarkdownProps(text, labels, streaming) {
+      return { text: String(text), labels, variant: 'compact', streaming: streaming === true }
+    }
+
+    /**
      * Block markdown subset: fences, headings, rules, tables, lists, paragraphs.
      * @param h - `React.createElement`, or a compatible test double.
      * @param text - markdown source.
@@ -1760,6 +1828,9 @@ const CORE = (() => {
     inlineNodes,
     linkify,
     markdownBlocks,
+    loadHostUi,
+    createHostMarkdown,
+    hostMarkdownProps,
     countLines,
     scrollSnapshot,
     resolveInitialScroll,
@@ -1835,7 +1906,7 @@ function stripSystemReminders(text) {
  * counter is released on the next frame: the scroll event for the assignment
  * is delivered before the rAF callback runs.
  */
-const SCROLL_WRITER = { programmatic: 0 }
+var SCROLL_WRITER = { programmatic: 0 }
 
 function writeScrollTop(node, top, behavior) {
   if (!node) return false
@@ -1871,7 +1942,7 @@ function followBottom(node, pinned, write) {
   return true
 }
 
-const SCROLL_KEY_PREFIX = 'dsh-cli.scroll.'
+var SCROLL_KEY_PREFIX = 'dsh-cli.scroll.'
 
 /** The session id inside one `dsh-cli.scroll.<session>#<pane>` key. */
 function scrollKeySession(key) {
@@ -1934,9 +2005,9 @@ function pruneScrollStore(entries, options) {
 // ------------------------------------------------------------------ modes
 // Validation, cycling and rendering all read this one table. A mode is a label
 // key plus a projection from the shared row model to a view.
-const DEFAULT_MODE = 'native'
-const MODE_ORDER = ['native', 'cards', 'log']
-const MODES = {
+var DEFAULT_MODE = 'native'
+var MODE_ORDER = ['native', 'cards', 'log']
+var MODES = {
   native: { id: 'native', labelKey: 'mode.native', project: view => view.native(view) },
   cards: { id: 'cards', labelKey: 'mode.cards', project: view => view.cards(view) },
   log: { id: 'log', labelKey: 'mode.log', project: view => view.log(view) },
@@ -1954,7 +2025,7 @@ function nextMode(id) {
   return MODE_ORDER[(MODE_ORDER.indexOf(current) + 1) % MODE_ORDER.length]
 }
 
-const HELP_GROUPS = [
+var HELP_GROUPS = [
   { id: 'session', titleKey: 'help.group.session' },
   { id: 'display', titleKey: 'help.group.display' },
   { id: 'input', titleKey: 'help.group.input' },
@@ -2495,7 +2566,7 @@ function formatHelp(commands, groups, t, skills) {
       openRewind()
     }
 
-const COMMAND_SPECS = [
+var COMMAND_SPECS = [
   { name: 'status', hintKey: 'cmd.status', group: 'display', order: 0, run: runStatus },
   { name: 'rename', hintKey: 'cmd.rename', group: 'session', order: 3, run: runRename },
   { name: 'resume', hintKey: 'cmd.resume', group: 'session', order: 2, run: runResume },
@@ -2526,9 +2597,9 @@ const COMMAND_SPECS = [
 // One entry per `setOverlay(id)` value. Unknown ids resolve to nothing; there
 // is deliberately no "default to the model picker" branch any more.
 
-const HIST_SCOPES = ['anywhere', 'session', 'project']
+var HIST_SCOPES = ['anywhere', 'session', 'project']
 
-const KEY_SHEET = [
+var KEY_SHEET = [
   ['!', 'for shell mode'],
   ['/', 'for commands'],
   ['@', 'for file paths'],
@@ -2581,7 +2652,7 @@ function overlayBodyFor(id, view) {
  * folds into the `permissions` projection; the labels are ours so the chip
  * reads the same in both UI languages.
  */
-const PERMISSION_PRESETS = [
+var PERMISSION_PRESETS = [
   { value: 'read-only', labelKey: 'perm.readOnly' },
   { value: 'workspace-write', labelKey: 'perm.workspaceWrite' },
   { value: 'danger-full-access', labelKey: 'perm.fullAccess' },
@@ -2759,7 +2830,7 @@ function renderEffortRow(view, options) {
   ])
 }
 
-const OVERLAY_SPECS = {
+var OVERLAY_SPECS = {
   preview: {
     id: 'preview',
     titleKey: 'overlay.preview',
@@ -3273,7 +3344,7 @@ function commandPaletteLength(view) {
 // the single window listener and shortcuts.register all read this table.
 
 /** The keys an open overlay owns before the composer's own handlers see them. */
-const OVERLAY_NAV_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Tab']
+var OVERLAY_NAV_KEYS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Tab']
 
 /**
  * Give the open overlay first refusal on the navigation keys.
@@ -3348,11 +3419,11 @@ function referencedImages(pastes, text) {
  * the human cannot see but can still delete, and the Nth sentinel is the Nth
  * attachment. The clean text and the image metadata are stored separately.
  */
-const IMAGE_SENTINEL = '\u2063'
+var IMAGE_SENTINEL = '\u2063'
 /** One draft image above this is stored without its bytes. */
-const IMAGE_DATA_LIMIT = 512 * 1024
+var IMAGE_DATA_LIMIT = 512 * 1024
 /** The whole draft image set above this drops bytes and says so. */
-const IMAGE_DATA_TOTAL_LIMIT = 2 * 1024 * 1024
+var IMAGE_DATA_TOTAL_LIMIT = 2 * 1024 * 1024
 
 function imageSlotText(text) {
   return String(text === undefined || text === null ? '' : text)
@@ -3798,7 +3869,7 @@ function ownsWindow(ctx, event) {
   return ctx.active() === true || ctx.sole() === true
 }
 
-const HISTORY_SHORTCUT = {
+var HISTORY_SHORTCUT = {
   id: 'dsh-cli.history',
   labelKey: 'shortcut.history',
   intent: 'history',
@@ -3808,7 +3879,7 @@ const HISTORY_SHORTCUT = {
     'desktop:linux': { code: 'KeyR', modifiers: ['control', 'shift'] },
   },
 }
-const MODEL_SHORTCUT = {
+var MODEL_SHORTCUT = {
   id: 'dsh-cli.model',
   labelKey: 'shortcut.model',
   intent: 'model',
@@ -3819,7 +3890,7 @@ const MODEL_SHORTCUT = {
   },
 }
 
-const KEY_SPECS = [
+var KEY_SPECS = [
   {
     id: 'pickingEscape',
     surface: ['window'],
@@ -4392,7 +4463,7 @@ const KEY_SPECS = [
       }
     }
 
-const REGISTRY = {
+var REGISTRY = {
   modes: MODES,
   modeOrder: MODE_ORDER,
   defaultMode: DEFAULT_MODE,
@@ -4437,7 +4508,10 @@ if (typeof globalThis !== 'undefined') globalThis.__DSH_CLI_REGISTRY__ = REGISTR
 if (typeof module !== 'undefined' && module.exports) module.exports = CORE
 if (typeof globalThis !== 'undefined') globalThis.__DSH_CLI_CORE__ = CORE
 
-if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoader__.load({
+// The same duplicate evaluation must not register the panel twice.
+if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI_PANEL_REGISTERED__ !== true) {
+  window.__DSH_CLI_PANEL_REGISTERED__ = true
+  window.__ModuleLoader__.load({
   id: 'dsh-cli-panel',
   factory(require) {
     const React = require('react')
@@ -4448,10 +4522,15 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
       asText, describeEnd, clip, previewArguments, editSummaryOf, rowsOfEntry,
       isUserAuthored, trimPromptHistory, readPromptHistory, writePromptHistory,
       buildRows, buildNativeRows, buildCardRows, buildLogRows, focusRows, groupRows, shortNumber, ansiSegments, stripAnsi,
-      linkify, markdownBlocks, toolLabelOf, toolVariantOf, toolTitleKeyOf, toolArgsOf,
+      linkify, markdownBlocks, loadHostUi, createHostMarkdown, hostMarkdownProps, toolLabelOf, toolVariantOf, toolTitleKeyOf, toolArgsOf,
       toolSummaryOf, toolFieldsOf, toolBlocksOf, toolResultSummaryOf,
       logArgsOf, logToolLine, logResultOf, tokenShort,
     } = CORE
+
+    /** Optional Host UI accelerator; `null` keeps the hand-written renderer. */
+    const HOST_UI = loadHostUi(require)
+    /** The renderer wrapper, built once from the Host component. */
+    const HostMarkdown = HOST_UI === null ? null : createHostMarkdown(React, h, HOST_UI.MarkdownText)
 
     /** Set by `apply`: the right-panel entry points and the Session in view. */
     const OPEN = { url: null, file: null, html: null }
@@ -4459,7 +4538,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.18'
+    const VERSION = '1.0.19'
 
     // ---------------------------------------------------------------------- css
 
@@ -5993,17 +6072,55 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             : null,
         ])
       }
+      /** Host markdown labels. Rebuilt only when the translator changes: a new
+       *  object per frame would rebuild the Host's component table. */
+      const hostLabels = React.useMemo(() => ({
+        code: {
+          copyLabel: t('row.copy'),
+          copiedLabel: t('row.copied'),
+          toolbarLabels: {
+            codeLabel: t('code.label'),
+            wrapLabel: t('code.wrap'),
+            unwrapLabel: t('code.unwrap'),
+          },
+        },
+        footnotes: t('code.footnotes'),
+      }), [t])
+      /**
+       * The one markdown funnel: every mode reaches the transcript through it.
+       * A usable Host component renders the whole body (`streaming` picks its
+       * incremental branch); otherwise the hand-written parser is unchanged.
+       * `prefix` stays the React key namespace, never a visible glyph.
+       */
       const renderMarkdown = (key, text, prefix, options) => {
-        if (markdownCache === undefined || markdownCache === null) return markdownBlocks(h, text, prefix, options)
-        return markdownCache.render(key, () => markdownBlocks(h, text, prefix, options))
+        const settings = options || {}
+        if (HOST_UI !== null) {
+          return [h(HostMarkdown, {
+            key: `hm-${prefix}`,
+            text: String(text),
+            labels: hostLabels,
+            streaming: settings.streaming === true,
+          })]
+        }
+        if (markdownCache === undefined || markdownCache === null) return markdownBlocks(h, text, prefix, settings)
+        return markdownCache.render(key, () => markdownBlocks(h, text, prefix, settings))
       }
       /** A streaming body whose fences are still open is one plain block, never
-       *  a pile of fragments; a parser throw degrades the same way. */
+       *  a pile of fragments; a parser throw degrades the same way. The Host
+       *  renderer owns the partial-fence case itself, so it is not pre-empted. */
       const renderAssistantBlocks = (key, text, prefix, options, streaming) => {
+        const settings = { ...(options || {}), streaming: streaming === true }
+        if (HOST_UI !== null) {
+          try {
+            return renderMarkdown(key, text, prefix, settings)
+          } catch {
+            return [h('div', { key, className: 'dsh-cli-native-stream' }, text)]
+          }
+        }
         const fences = (String(text).match(/^\s*```/gm) || []).length
         if (streaming === true && fences % 2 !== 0) return [h('div', { key, className: 'dsh-cli-native-stream' }, text)]
         try {
-          return renderMarkdown(key, text, prefix, options)
+          return renderMarkdown(key, text, prefix, settings)
         } catch {
           return [h('div', { key, className: 'dsh-cli-native-stream' }, text)]
         }
@@ -10155,6 +10272,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'row.rows': 'rows',
         'row.rowsFolded': 'rows (collapsed)',
         'row.copied': 'copied',
+        'code.label': 'code',
+        'code.wrap': 'wrap',
+        'code.unwrap': 'unwrap',
+        'code.footnotes': 'footnotes',
         'row.toolTook': 'took',
         'row.elapsed': 'took',
         'row.less': 'collapse',
@@ -10480,6 +10601,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'row.rows': '行',
         'row.rowsFolded': '行（已折叠）',
         'row.copied': '已复制',
+        'code.label': '代码',
+        'code.wrap': '折行',
+        'code.unwrap': '取消折行',
+        'code.footnotes': '脚注',
         'row.toolTook': '耗时',
         'row.elapsed': '耗时',
         'row.less': '收起',
@@ -10786,6 +10911,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     }
 
     function apply(ctx) {
+      // One line per apply, so a reader can tell which renderer is live.
+      console.info(`[dsh-cli-panel] host markdown: ${HOST_UI === null ? 'fallback' : 'on'}`)
       migrateStorage()
       installKeyDiagnostics()
       const locale = serviceOf(ctx, 'locale')
@@ -11355,4 +11482,5 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       apply,
     }
   },
-})
+  })
+}
