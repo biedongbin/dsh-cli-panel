@@ -196,6 +196,9 @@ function inspectSession(file) {
     bash: 0, read: 0, write: 0, edit: 0, subagent: 0, injection: 0,
     fence: 0, table: 0, todo: 0, longOutput: 0, errorResult: 0, prompts: 0,
     jobs: 0, turnFail: 0, turnError: 0,
+    // Fences an assistant *text* block carries (reasoning fences never render),
+    // with the info string: the ones the Host MarkdownText can shiki-highlight.
+    renderFence: 0, renderLangs: [],
   }
   let cwd = ''
   let title = ''
@@ -283,7 +286,15 @@ function inspectSession(file) {
       for (const block of blocks) {
         const body = String(block && block.text || '')
         if (/^```/m.test(body)) features.fence += 1
-        if (/^\s*\|.+\|\s*$/m.test(body) && /^\s*\|[\s:-]+\|\s*$/m.test(body)) features.table += 1
+        if (/^\s*\|.+\|\s*$/m.test(body) && /^\s*\|([\s:-]+)\|\s*$/m.test(body)) features.table += 1
+        const kind = String(block && block.type || '')
+        if (kind !== 'reasoning' && kind !== 'thinking') {
+          for (const match of body.matchAll(/^```([a-zA-Z0-9_+-]+)/gm)) {
+            features.renderFence += 1
+            const lang = match[1].toLowerCase()
+            if (!features.renderLangs.includes(lang)) features.renderLangs.push(lang)
+          }
+        }
       }
     }
   }
@@ -468,6 +479,11 @@ function pickFixture(args) {
       if (info !== null && info.window.todo > 0) { todoPick = info; break }
     }
   }
+  // I3 needs one assistant *text* fence with a language (a blind fence never
+  // highlights). Look in the rich pool first, then walk the rest of the store.
+  const shikiPick = pool
+    .filter(info => info.features.renderFence > 0)
+    .reduce((best, info) => (best === null || info.features.renderFence > best.features.renderFence ? info : best), null)
   const jobPick = pickBy(jobScore)
   const failPick = pool
     .filter(info => info.window.turnError > 0 || info.features.turnError > 0)
@@ -486,6 +502,7 @@ function pickFixture(args) {
     // Null means the store has no such fixture; the check reports `missing`.
     todo: todoPick !== null && todoPick.window.todo > 0 ? todoPick : null,
     job: jobPick !== null && jobPick.features.jobs > 0 ? jobPick : null,
+    shiki: shikiPick,
     turnFail: failPick,
     poolSize: pool.length,
     scanned,
@@ -552,7 +569,9 @@ async function openFixture(page, fixture) {
   if (fixture === null) return { opened: false, reason: 'no fixture session' }
   const input = page.locator('.dsh-cli-input textarea').first()
   if (await input.count() === 0) return { opened: false, reason: 'no composer input' }
-  await input.click({ timeout: 5000 })
+  // Focus only: clicking is a redundant actionability check and a covered
+  // composer (an overlay or a transient layout) timed the whole check out.
+  await input.focus({ timeout: 5000 }).catch(() => {})
   await input.fill('/resume')
   await page.keyboard.press('Enter')
   await page.waitForTimeout(1500)
@@ -1399,9 +1418,19 @@ check('E1', 'Opt+P model overlay', async ctx => {
   const stepped = effortBefore !== null && effortAfter !== null && effortBefore !== effortAfter
   const committed = chipAfter !== chipBefore && selectedLabel !== '' && chipAfter.includes(selectedLabel.split(' / ').slice(-1)[0])
   const ok = moved && stepped && committed
+  // Why an unchanged chip is unchanged: the overlay stays open when the Host
+  // write fails, and the menu footer then carries the error. Read both so a
+  // red line is diagnosable instead of just "chip did not move".
+  const failure = ok ? null : await ctx.page.evaluate(() => ({
+    overlayOpen: document.querySelectorAll('.dsh-cli-overlay').length > 0,
+    note: (() => { const node = document.querySelector('.dsh-cli-menu-foot'); return node ? String(node.textContent || '').slice(0, 160) : null })(),
+    activeLabel: (() => { const node = document.querySelector('.dsh-cli-menu-row.is-active .dsh-cli-menu-row-label'); return node ? String(node.textContent || '') : null })(),
+  }))
+  await ctx.page.screenshot({ path: '/tmp/e1-after.png' }).catch(() => {})
   return {
     ok,
-    measured: `active ${first}→${second} (${direction}) effort ${effortBefore}→${effortAfter} chip ${JSON.stringify(chipBefore)}→${JSON.stringify(chipAfter)} after ${chipWaitMs}ms selected=${JSON.stringify(selectedLabel)}`,
+    measured: `active ${first}→${second} (${direction}) effort ${effortBefore}→${effortAfter} chip ${JSON.stringify(chipBefore)}→${JSON.stringify(chipAfter)} after ${chipWaitMs}ms selected=${JSON.stringify(selectedLabel)}`
+      + (failure === null ? '' : ` failure=${JSON.stringify(failure)}`),
   }
 })
 
@@ -2251,85 +2280,104 @@ check('I2', 'host code copy', async ctx => {
   }
 })
 
-/** I3 · a code block scrolled into view gets a shiki class and coloured spans. */
+/** I3 · a code block with a language, scrolled into view, gets a shiki class
+ *  and coloured spans. The check picks the fence by its banner language: a
+ *  fence without an info string never highlights (the Host renders it plain),
+ *  so testing the last block blindly asserted the wrong thing. */
 check('I3', 'host code shiki highlight on scroll', async ctx => {
   await ctx.requireRows()
   const page = ctx.page
-  const blocks = await page.locator('.md-code-block').count()
-  if (blocks === 0) throw new Missing('no .md-code-block (Host markdown not mounted)')
-  // Park the flow at the top so the last block starts outside the viewport.
-  await page.evaluate(() => {
-    const flow = document.querySelector('.dsh-cli-flow')
+  // Banner text carries the fence language; the Host falls back to its own
+  // "代码"/"code" label when the fence has no info string, which is exactly the
+  // block that cannot highlight.
+  const scan = () => page.evaluate(() => Array.from(document.querySelectorAll('.dsh-cli-root .md-code-block')).map((node, index) => {
+    const pre = node.querySelector('pre')
+    const head = node.firstElementChild
+    const rect = node.getBoundingClientRect()
+    return {
+      index,
+      lang: head ? String(head.textContent || '').trim() : '',
+      shiki: pre ? String(pre.className).indexOf('shiki') >= 0 : false,
+      spans: pre ? pre.querySelectorAll('span').length : 0,
+      inView: rect.top < window.innerHeight && rect.bottom > 0,
+    }
+  }))
+  const isLanguage = lang => lang !== '' && lang.length <= 24 && !/^(代码|code|CODE|text)$/i.test(lang)
+  let blocks = await scan()
+  if (blocks.length === 0) throw new Missing('no .md-code-block (Host markdown not mounted)')
+  let candidates = blocks.filter(block => isLanguage(block.lang))
+  // The Host markdown path is shared by all three modes; when the current
+  // surface only carries language-less fences, look in the other two modes
+  // before declaring the capability unobservable.
+  for (const index of [2, 1, 0]) {
+    if (candidates.length > 0) break
+    await setMode(page, index)
+    await page.waitForTimeout(500)
+    blocks = await scan()
+    candidates = blocks.filter(block => isLanguage(block.lang))
+  }
+  if (candidates.length === 0) {
+    throw new Missing(`no .md-code-block with a fence language (banners=${JSON.stringify(blocks.map(block => block.lang).slice(0, 8))})`)
+  }
+  // Prefer TypeScript: the acceptance names a ```ts block, but any explicit
+  // language exercises the same shiki path.
+  const targetInfo = candidates.find(block => /^(ts|tsx|typescript)$/i.test(block.lang)) || candidates[0]
+  const target = page.locator('.dsh-cli-root .md-code-block').nth(targetInfo.index)
+  // Park the target's own scroller at the top so scrolling brings it into view.
+  await target.evaluate(node => {
+    const flow = node.closest('.dsh-cli-flow')
     if (flow) flow.scrollTop = 0
   })
   await page.waitForTimeout(400)
-  const before = await page.evaluate(() => {
-    const all = Array.from(document.querySelectorAll('.md-code-block'))
-    const node = all[all.length - 1]
-    const pre = node ? node.querySelector('pre') : null
-    const rect = node ? node.getBoundingClientRect() : null
-    const viewport = window.innerHeight
+  const before = await target.evaluate(node => {
+    const pre = node.querySelector('pre')
+    const rect = node.getBoundingClientRect()
     return {
-      blocks: all.length,
       shiki: pre ? String(pre.className).indexOf('shiki') >= 0 : false,
-      inView: rect === null ? null : rect.top < viewport && rect.bottom > 0,
+      inView: rect.top < window.innerHeight && rect.bottom > 0,
       spans: pre ? pre.querySelectorAll('span').length : 0,
     }
   })
-  await page.locator('.md-code-block').last().scrollIntoViewIfNeeded().catch(() => {})
-  await page.evaluate(() => {
-    const flow = document.querySelector('.dsh-cli-flow')
-    const all = Array.from(document.querySelectorAll('.md-code-block'))
-    const block = all[all.length - 1]
-    if (!flow || !block) return
+  await target.scrollIntoViewIfNeeded().catch(() => {})
+  await page.evaluate(index => {
+    const node = document.querySelectorAll('.dsh-cli-root .md-code-block')[index]
+    const flow = node ? node.closest('.dsh-cli-flow') : null
+    if (!flow || !node) return
     const flowRect = flow.getBoundingClientRect()
-    const blockRect = block.getBoundingClientRect()
+    const blockRect = node.getBoundingClientRect()
     flow.scrollTop += (blockRect.top - flowRect.top) - 120
-    block.style.marginBottom = '1px'
-    block.style.marginBottom = ''
+    node.style.marginBottom = '1px'
+    node.style.marginBottom = ''
     flow.dispatchEvent(new Event('scroll', { bubbles: true }))
     window.dispatchEvent(new Event('scroll'))
-  })
-  await page.waitForTimeout(3000)
-  const after = await page.evaluate(() => {
-    const all = Array.from(document.querySelectorAll('.md-code-block'))
-    const node = all[all.length - 1]
-    const pre = node ? node.querySelector('pre') : null
-    const spans = pre ? Array.from(pre.querySelectorAll('span')) : []
-    return {
-      shiki: pre ? String(pre.className).indexOf('shiki') >= 0 : false,
-      inView: (() => { const rect = node ? node.getBoundingClientRect() : null; return rect === null ? null : rect.top < window.innerHeight && rect.bottom > 0 })(),
-      spans: spans.length,
-      colored: spans.slice(0, 3).map(span => getComputedStyle(span).color),
-    }
-  })
-  // Diagnostic: does a plain viewport IntersectionObserver see this block?
-  const diag = await page.evaluate(() => new Promise(resolve => {
-    const all = Array.from(document.querySelectorAll('.md-code-block'))
-    const node = all[all.length - 1]
-    const out = { ancestors: [] }
-    let parent = node ? node.parentElement : null
-    for (let i = 0; i < 6 && parent; i += 1) {
-      const style = getComputedStyle(parent)
-      out.ancestors.push({ cls: String(parent.className).slice(0, 40), overflow: style.overflow, contain: style.contain, contentVisibility: style.contentVisibility, height: Math.round(parent.getBoundingClientRect().height) })
-      parent = parent.parentElement
-    }
-    if (typeof IntersectionObserver !== 'function' || !node) { resolve(out); return }
-    const io = new IntersectionObserver(entries => {
-      out.isIntersecting = entries[0] ? entries[0].isIntersecting : null
-      out.ratio = entries[0] ? entries[0].intersectionRatio : null
-      io.disconnect()
-      resolve(out)
+  }, targetInfo.index)
+  // The Host highlights only after its viewport IntersectionObserver fires and
+  // its lazy language chunk loads; poll for up to 3s instead of one sleep.
+  let after = null
+  let waited = 0
+  for (; waited < 3000; waited += 150) {
+    await page.waitForTimeout(150)
+    after = await target.evaluate(node => {
+      const pre = node.querySelector('pre')
+      const spans = pre ? Array.from(pre.querySelectorAll('span')) : []
+      const rect = node.getBoundingClientRect()
+      return {
+        shiki: pre ? String(pre.className).indexOf('shiki') >= 0 : false,
+        inView: rect.top < window.innerHeight && rect.bottom > 0,
+        spans: spans.length,
+        colored: spans.slice(0, 3).map(span => getComputedStyle(span).color),
+      }
     })
-    io.observe(node)
-    setTimeout(() => { out.timeout = true; io.disconnect(); resolve(out) }, 600)
-  }))
-  const ok = after.shiki && after.spans > 0
+    if (after.shiki && after.spans > 0) break
+  }
+  await page.screenshot({ path: '/tmp/shiki-on.png' }).catch(() => {})
+  const ok = after !== null && after.shiki && after.spans > 0 && after.colored.length >= 3 && after.colored.every(color => color !== '')
   return {
     ok,
-    measured: `io=${JSON.stringify({ isIntersecting: diag.isIntersecting, ratio: diag.ratio, timeout: diag.timeout })} blocks=${blocks} before[inView=${before.inView} shiki=${before.shiki} spans=${before.spans}]`
-      + ` after[inView=${after.inView} shiki=${after.shiki} spans=${after.spans} colored=${JSON.stringify(after.colored)}]`
-      + ` clip=${JSON.stringify(diag.ancestors.map(item => item.overflow + '/' + item.height))}`,
+    measured: `blocks=${blocks.length} candidates=${JSON.stringify(candidates.map(block => block.lang).slice(0, 8))}`
+      + ` picked=${JSON.stringify(targetInfo.lang)} waited=${waited}ms`
+      + ` before[inView=${before.inView} shiki=${before.shiki} spans=${before.spans}]`
+      + ` after[inView=${after ? after.inView : null} shiki=${after ? after.shiki : null} spans=${after ? after.spans : null} colored=${JSON.stringify(after ? after.colored : [])}]`,
   }
 })
 
@@ -2374,6 +2422,7 @@ async function main() {
   const todoFixture = fixtureInfo.todo || primary
   const jobFixture = fixtureInfo.job || primary
   const turnFailFixture = fixtureInfo.turnFail || primary
+  const shikiFixture = fixtureInfo.shiki || null
   const logScoreOf = typeof fixtureInfo.logScore === 'function' ? fixtureInfo.logScore : () => 0
   process.stdout.write(`${summarize(primary, null)}\n`)
   // Say which session each family reads and why, so a 06:00 reader can check
@@ -2386,6 +2435,9 @@ async function main() {
         + ` ${logWhy} vs primary logScore=${logScoreOf(primary)}\n`)
     } else {
       process.stdout.write(`fixture log: same as primary — no split: ${logWhy}; A3/A10 would report missing without a Write/diff\n`)
+    }
+    if (fixtureInfo.shiki !== null && fixtureInfo.shiki !== undefined) {
+      process.stdout.write(`fixture shiki: ${fixtureInfo.shiki.id} cwd=${fixtureInfo.shiki.cwd || '?'} renderFence=${fixtureInfo.shiki.features.renderFence} langs=${JSON.stringify(fixtureInfo.shiki.features.renderLangs || [])}\n`)
     }
     if (injectionFixture !== null && injectionFixture.id !== primary.id) {
       process.stdout.write(`fixture injection: ${injectionFixture.id} != primary — primary has no >3-line injection, C3 reads this one`
@@ -2457,6 +2509,9 @@ async function main() {
      * the primary. `notes` records which session each switch actually opened.
      */
     const fixtureFor = item => {
+      // A blind fence never highlights; I3 needs a session whose tail window
+      // carries an assistant text fence with a language.
+      if (item.id === 'I3') return shikiFixture || primary
       if (item.id === 'F1') return logFixture || primary
       if (item.id === 'F2') return todoFixture
       if (item.id === 'F3') return jobFixture

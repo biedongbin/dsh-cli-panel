@@ -4538,7 +4538,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.19'
+    const VERSION = '1.0.20'
 
     // ---------------------------------------------------------------------- css
 
@@ -9602,6 +9602,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // raw provider/model id.
         React.useEffect(() => {
           let alive = true
+          // The chip must move in the same frame as the write. `modelTitle` is
+          // the pretty catalogue name (plus effort); it resolves asynchronously
+          // and, when the catalogue cannot match the new route, it stayed on
+          // the previous model forever. Clear it so the optimistic `modelLabel`
+          // from `chooseModel` is visible immediately, then upgrade it again.
+          setModelTitle('')
           const sessionService = serviceOf(ctx, 'remote.session')
           if (!sessionService || typeof sessionService.modelCatalog !== 'function') return undefined
           sessionService.modelCatalog().then(result => {

@@ -1827,6 +1827,12 @@ expect('the funnel renders the Host component when it is available',
 expect('the funnel falls back to markdownBlocks when the Host is missing',
   SRC.includes('return markdownCache.render(key, () => markdownBlocks(h, text, prefix, settings))')
   && SRC.includes('return markdownBlocks(h, text, prefix, settings)'))
+expect('the Host body is the only markdown body (the fallback pre never rides beside it)',
+  SRC.includes("className: 'dsh-cli-md-host'")
+  && SRC.includes('h(MarkdownText, hostMarkdownProps(text, labels, streaming))'))
+expect('the model chip cannot stay on a stale catalogue title',
+  SRC.includes("setModelTitle('')")
+  && SRC.indexOf("setModelTitle('')") < SRC.indexOf('sessionService.modelCatalog().then(result => {', SRC.indexOf("const [modelTitle, setModelTitle]")))
 expect('the Host labels are memoised, never rebuilt per frame',
   SRC.includes('const hostLabels = React.useMemo(() => ({')
   && SRC.includes("copiedLabel: t('row.copied')")

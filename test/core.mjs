@@ -104,6 +104,29 @@ check('hostMarkdownProps is one compact streaming body',
   hostProps.text === '```ts\nx\n```' && hostProps.variant === 'compact' && hostProps.streaming === true
   && hostProps.labels !== undefined
   && CORE.hostMarkdownProps('body', {}, undefined).streaming === false)
+// The wrapper is the one place the Host component is mounted: the body must be
+// the Host's own MarkdownText (its CodeBlock is what owns the shiki path), and
+// the props must stay the compact, optionally streaming shape.
+const fakeH = (type, props, ...children) => ({ type, props: props || {}, children })
+const fakeReact = {
+  useRef: value => ({ current: value === undefined ? null : value }),
+  useEffect: () => undefined,
+}
+const hostBody = CORE.createHostMarkdown(fakeReact, fakeH, HOST_MOD.MarkdownText)({
+  text: '```ts\nconst x: number = 1\n```',
+  labels: { code: {} },
+  streaming: true,
+})
+check('createHostMarkdown mounts the Host component as the only body',
+  hostBody.type === 'div' && hostBody.props.className === 'dsh-cli-md-host'
+  && hostBody.children.length === 1
+  && hostBody.children[0].type === HOST_MOD.MarkdownText
+  && hostBody.children[0].props.text === '```ts\nconst x: number = 1\n```'
+  && hostBody.children[0].props.variant === 'compact'
+  && hostBody.children[0].props.streaming === true)
+check('createHostMarkdown marks a finished body as not streaming',
+  CORE.createHostMarkdown(fakeReact, fakeH, HOST_MOD.MarkdownText)({ text: 'plain', labels: {} }).children[0].props.streaming === false)
+
 check('the new pure helpers live on the registry beside createPasteStash',
   typeof REGISTRY.stripSystemReminders === 'function'
   && typeof REGISTRY.followBottom === 'function'
