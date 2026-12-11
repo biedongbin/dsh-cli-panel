@@ -3444,6 +3444,22 @@ function renderEffortRow(view, options) {
   ])
 }
 
+/**
+ * The history overlay's row prefix: a fixed-width `[MM-DD HH:MM]` stamp, no
+ * year, no project column. A row without a timestamp gets no prefix at all.
+ */
+function historyStamp(at) {
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return ''
+  const date = new Date(at)
+  const pad = value => String(value).padStart(2, '0')
+  return `[${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}]`
+}
+
+/** One row is one line: newlines and runs of whitespace become one space. */
+function historyOneLine(text) {
+  return String(text === undefined || text === null ? '' : text).replace(/\s+/g, ' ').trim()
+}
+
 var OVERLAY_SPECS = {
   preview: {
     id: 'preview',
@@ -3552,13 +3568,15 @@ var OVERLAY_SPECS = {
   history: {
     id: 'history',
     titleKey: 'overlay.history',
-    title: view => `${view.t('overlay.history')} · ${view.historyList === null ? 0 : view.historyList.unified.length}`,
+    title: view => {
+      const list = view.historyList === null ? [] : (view.historyList.rows || [])
+      const at = list.length === 0 ? 0 : Math.max(1, Math.min(Number(view.cursor) + 1, list.length))
+      return `${view.t('overlay.history')} · ${at}/${list.length}`
+    },
     body: view => {
-      const { h, t, historyList, cursor, query, setQuery, setCursor, setDraft, setDraftEntry, switchSession, setOverlay, setNotice, relativeAgo, dispatchOverlayKey } = view
-      const localMatches = historyList === null ? [] : historyList.local
-      const scoped = historyList === null ? [] : historyList.scoped
-      const unified = historyList === null ? [] : historyList.unified
-      const selected = unified.length === 0 ? null : unified[Math.max(0, Math.min(cursor, unified.length - 1))]
+      const { h, t, historyList, cursor, query, setQuery, setDraft, setDraftEntry, switchSession, setOverlay, setNotice, dispatchOverlayKey } = view
+      const listed = historyList === null ? [] : (historyList.rows || [])
+      const selected = listed.length === 0 ? null : listed[Math.max(0, Math.min(cursor, listed.length - 1))]
       const imageBadge = (count, key) => (count > 0
         ? h('span', { key, className: 'dsh-cli-hist-images' }, t('history.imageCount', { count }))
         : null)
@@ -3569,64 +3587,52 @@ var OVERLAY_SPECS = {
         else setDraft(item.text)
         setOverlay(null)
       }
-      return h('div', { className: 'dsh-cli-hist', ref: view.historyRef }, [
-        h('div', { key: 'left', className: 'dsh-cli-hist-left' }, [
-          h('input', {
-            key: 'q',
-            className: 'dsh-cli-search',
-            autoFocus: true,
-            value: query,
-            placeholder: t('overlay.search'),
-            onChange: event => setQuery(event.target.value),
-            onKeyDown: event => { dispatchOverlayKey('history', event) },
-          }),
-          scoped.length === 0 ? null : h('div', { key: 'rh', className: 'dsh-cli-empty' }, `${t('overlay.crossSession')} ${scoped.length}`),
-          scoped.length === 0 ? null : h('div', { key: 'rl', className: 'dsh-cli-matches' }, scoped.map((hit, index) => h('button', {
-            key: `r${index}`,
-            type: 'button',
-            className: `dsh-cli-hist-hit${cursor === index ? ' dsh-cli-match-active' : ''}`,
-            ref: cursor === index ? revealActiveRow : undefined,
-            onClick: () => {
-              // A mouse click keeps the "jump to that session" shortcut;
-              // Enter above adopts the prompt into this session instead.
-              const switched = switchSession(hit.sessionId)
-              setOverlay(null)
-              if (switched) setNotice(`${t('overlay.openedFrom')} ${String(hit.sessionId).slice(-8)}`)
-            },
-          }, [
-            h('span', { key: 't', className: 'dsh-cli-hist-time' }, relativeAgo(hit.at)),
-            h('span', { key: 'x', className: 'dsh-cli-hist-text' }, `${String(hit.sessionId).slice(-6)} · ${hit.text}`),
-            imageBadge(Number.isFinite(hit.imageCount) ? hit.imageCount : 0, 'i'),
-          ]))),
-          localMatches.length === 0 ? null : h('div', { key: 'mh', className: 'dsh-cli-empty' }, `${t('overlay.thisSession')} ${localMatches.length}`),
-          h('div', { key: 'm', className: 'dsh-cli-matches' },
-            localMatches.map((entry, index) => {
-              const row = unified[scoped.length + index]
-              const at = row ? row.at : undefined
-              const images = Array.isArray(entry.images) ? entry.images : []
+      // ONE flat list: cross-session hits and this session's prompts arrive in
+      // one newest-first array (historyEntries merges, dedupes and drops bare
+      // slash commands), so there is no second section and no project column.
+      // A click keeps each half's old meaning: a remote hit jumps to its
+      // Session, a local row adopts into the input.
+      return h('div', { className: 'dsh-cli-hist dsh-cli-hist-flat', ref: view.historyRef }, [
+        h('input', {
+          key: 'q',
+          className: 'dsh-cli-search',
+          autoFocus: true,
+          value: query,
+          placeholder: t('overlay.search'),
+          onChange: event => setQuery(event.target.value),
+          onKeyDown: event => { dispatchOverlayKey('history', event) },
+        }),
+        listed.length === 0
+          ? h('div', { key: 'none', className: 'dsh-cli-empty' }, t('overlay.noMatch'))
+          : h('div', { key: 'list', className: 'dsh-cli-matches dsh-cli-hist-list' },
+            listed.map((row, index) => {
+              const active = index === cursor
+              const stamp = historyStamp(row.at)
               return h('button', {
                 key: index,
                 type: 'button',
-                className: scoped.length + index === cursor ? 'dsh-cli-match-active' : undefined,
-                ref: scoped.length + index === cursor ? revealActiveRow : undefined,
-                onClick: () => adopt(entry),
-              }, at === undefined
-                ? [
-                  h('span', { key: 'x', className: 'dsh-cli-hist-text' }, entry.text),
-                  imageBadge(images.length, 'i'),
-                ]
-                : [
-                  h('span', { key: 't', className: 'dsh-cli-hist-time' }, relativeAgo(at)),
-                  h('span', { key: 'x', className: 'dsh-cli-hist-text' }, entry.text),
-                  imageBadge(images.length, 'i'),
-                ])
+                className: `dsh-cli-hist-hit${active ? ' dsh-cli-match-active' : ''}`,
+                ref: active ? revealActiveRow : undefined,
+                onClick: () => {
+                  if (row.kind !== 'remote') { adopt(row); return }
+                  const switched = switchSession(row.sessionId)
+                  setOverlay(null)
+                  if (switched) setNotice(`${t('overlay.openedFrom')} ${String(row.sessionId).slice(-8)}`)
+                },
+              }, [
+                stamp === '' ? null : h('span', { key: 't', className: 'dsh-cli-hist-time' }, stamp),
+                h('span', { key: 'x', className: 'dsh-cli-hist-text' }, historyOneLine(row.text)),
+                imageBadge(Number.isFinite(row.imageCount) ? row.imageCount : 0, 'i'),
+              ])
             })),
-          view.remoteLoading ? h('div', { key: 'searching', className: 'dsh-cli-hist-searching' }, t('overlay.searching')) : null,
-        ]),
+        view.remoteLoading ? h('div', { key: 'searching', className: 'dsh-cli-hist-searching' }, t('overlay.searching')) : null,
         view.historyNarrow ? null : h('div', { key: 'preview', className: 'dsh-cli-hist-preview' }, [
-          h('span', { key: 'p', className: 'dsh-cli-hist-text' }, selected === null ? t('overlay.noMatch') : selected.text),
+          h('span', { key: 'p', className: 'dsh-cli-hist-text' }, selected === null
+            ? t('overlay.noMatch')
+            : String(selected.text === undefined || selected.text === null ? '' : selected.text)),
           selected === null ? null : imageBadge(Number.isFinite(selected.imageCount) ? selected.imageCount : 0, 'i'),
         ]),
+        h('div', { key: 'keys', className: 'dsh-cli-hist-keys' }, t('overlay.historyKeys')),
       ])
     },
     keys: {
@@ -3637,33 +3643,48 @@ var OVERLAY_SPECS = {
       },
       ArrowDown: (event, view) => {
         event.preventDefault()
-        const length = view.historyList === null ? 0 : view.historyList.unified.length
+        const length = view.historyList === null ? 0 : (view.historyList.rows || []).length
         view.setCursor(value => Math.max(0, Math.min(length - 1, value + 1)))
       },
       ArrowUp: (event, view) => {
         event.preventDefault()
-        const length = view.historyList === null ? 0 : view.historyList.unified.length
+        const length = view.historyList === null ? 0 : (view.historyList.rows || []).length
         view.setCursor(value => Math.max(0, Math.min(length - 1, value - 1)))
       },
       Tab: (event, view) => {
         event.preventDefault()
-        const length = view.historyList === null ? 0 : view.historyList.unified.length
+        const length = view.historyList === null ? 0 : (view.historyList.rows || []).length
         const step = event.shiftKey ? -1 : 1
         view.setCursor(value => Math.max(0, Math.min(length - 1, value + step)))
       },
       Enter: (event, view) => {
         event.preventDefault()
-        const list = view.historyList === null ? [] : view.historyList.unified
+        const list = view.historyList === null ? [] : (view.historyList.rows || [])
         const pick = list[Math.max(0, Math.min(view.cursor, list.length - 1))]
         if (pick === undefined) return
-        // A local row carries the attachment records too; adopting it rebuilds
-        // the chips, not just the text.
+        // Enter only fills the input (with its attachments); it never submits.
         if (pick.kind === 'local' && typeof view.setDraftEntry === 'function') {
           view.setDraftEntry({ text: pick.text, images: pick.images || [] })
         } else {
           view.setDraft(pick.text)
         }
         view.setOverlay(null)
+      },
+      // Ctrl-Y copies the selected prompt. overlayKeyId reports the letter, so
+      // the handler checks the modifier itself and stays inert for a plain `y`
+      // typed into the search field.
+      y: (event, view) => {
+        if ((event.ctrlKey !== true && event.metaKey !== true) || event.altKey === true || event.shiftKey === true) return false
+        event.preventDefault()
+        const list = view.historyList === null ? [] : (view.historyList.rows || [])
+        const pick = list[Math.max(0, Math.min(view.cursor, list.length - 1))]
+        if (pick === undefined) return true
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(String(pick.text === undefined || pick.text === null ? '' : pick.text))
+          }
+        } catch { /* clipboard is best effort */ }
+        return true
       },
     },
   },
@@ -5238,7 +5259,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.27'
+    const VERSION = '1.0.28'
 
     // ---------------------------------------------------------------------- css
 
@@ -5851,6 +5872,32 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-hist-preview { flex: 0 0 42%; max-width: 42%; min-width: 0; min-height: 0; max-height: 100%;
   overflow: auto; font-size: 12px; line-height: 1.6; border-left: 1px solid var(--dsw-alias-border-l1);
   padding-left: 10px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; opacity: 0.85; }
+/* 1.0.28: the history overlay is ONE flat list, so the old two-column row
+   (list left, 42% preview right) is replaced by list on top and a ~40%-tall
+   full-text preview below it. The dialog still owns the height; the list and
+   the preview each scroll inside it. */
+.dsh-cli-hist-flat { display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  flex: 1 1 auto; min-height: 0; max-height: none; overflow: hidden; }
+.dsh-cli-hist-flat .dsh-cli-hist-list { flex: 1 1 auto; min-height: 0; max-height: none;
+  overflow-y: auto; overflow-x: hidden; }
+.dsh-cli-hist-flat .dsh-cli-hist-list button { display: flex; align-items: baseline; gap: 8px;
+  min-width: 0; padding: 2px 6px; border-radius: 6px; }
+/* Focus and selection are the same thing here: the browser ring painted
+   square brackets around the row, so it is removed and the highlight carries
+   the state. */
+.dsh-cli-hist-flat .dsh-cli-hist-list button:focus,
+.dsh-cli-hist-flat .dsh-cli-hist-list button:focus-visible { outline: none; }
+.dsh-cli-hist-flat .dsh-cli-hist-list button.dsh-cli-match-active { border-left: 0; padding-left: 6px;
+  border-radius: 6px; box-shadow: none;
+  background: var(--dcli-surface-2, var(--dsw-alias-bg-layer-2, #f6f7f9)); }
+.dsh-cli-hist-flat .dsh-cli-hist-preview { flex: 0 0 40%; max-width: 100%; max-height: 40%;
+  min-height: 96px; border-left: 0; border-top: 1px solid var(--dsw-alias-border-l1); padding-left: 0;
+  padding-top: 6px; }
+.dsh-cli-hist-flat .dsh-cli-hist-preview .dsh-cli-hist-text { white-space: pre-wrap; overflow: visible;
+  text-overflow: clip; }
+.dsh-cli-hist-keys { flex: none; font-size: 11px; line-height: 18px; padding-top: 2px;
+  color: var(--dsw-alias-label-tertiary, #81858c); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
 .dsh-cli-search { width: 100%; border: 0; outline: 0; background: transparent;
   color: var(--dsw-alias-label-primary); font: inherit; padding: 0 0 4px; }
 .dsh-cli-search::placeholder { color: var(--dsw-alias-state-idle-primary); }
@@ -9849,7 +9896,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
          * The ONE derivation behind the history overlay: scope filter, keyword
          * filter, dedupe across hosts and this session, and the unified list the
          * title, the cursor bounds, the rendered rows and Enter all read.
-         * @returns `{ local, scoped, unified }`.
+         * @returns `{ local, scoped, rows }` — `rows` is the flat, deduped,
+         *          newest-first list the overlay renders (`unified` is kept as
+         *          the same array for older callers).
          */
         function historyEntries() {
           const needle = query.trim().toLowerCase()
@@ -9891,23 +9940,41 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const row = rows.find(item => item.tone === 'user' && item.text === `❯ ${text}`)
             return row && typeof row.at === 'number' ? row.at : undefined
           }
-          const unified = scoped.map((hit, index) => ({
+          // One flat list: merge both sources, order newest first, drop bare
+          // slash commands and collapse duplicate texts onto their newest row.
+          const merged = scoped.map(hit => ({
             kind: 'remote',
-            index,
             text: hit.text,
             images: [],
             imageCount: Number.isFinite(hit.imageCount) ? hit.imageCount : 0,
             sessionId: hit.sessionId,
             at: hit.at,
-          })).concat(local.map((entry, index) => ({
+          })).concat(local.map(entry => ({
             kind: 'local',
-            index,
             text: entry.text,
             images: entry.images,
             imageCount: entry.images.length,
             at: timeOfLocal(entry.text),
           })))
-          return { local, scoped, unified }
+          const ordered = merged
+            .map((row, index) => ({ row, index }))
+            .sort((left, right) => {
+              const a = Number.isFinite(left.row.at) ? left.row.at : 0
+              const b = Number.isFinite(right.row.at) ? right.row.at : 0
+              return b - a || left.index - right.index
+            })
+            .map(item => item.row)
+          const rowsOut = []
+          const seenText = new Set()
+          for (const row of ordered) {
+            const flat = historyOneLine(row.text)
+            if (flat === '' || /^\/\S*$/.test(flat)) continue
+            const key = flat.toLowerCase()
+            if (seenText.has(key)) continue
+            seenText.add(key)
+            rowsOut.push(row)
+          }
+          return { local, scoped, rows: rowsOut, unified: rowsOut }
         }
 
 
@@ -11271,17 +11338,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return out
         }, [logRows])
 
-        const scopeLabel = t(`scope.${histScope}`)
         /** Same list the overlay body renders; title and cursor read this too. */
         const historyList = overlay === 'history' ? historyEntries() : null
-        const historyLength = historyList === null ? 0 : historyList.unified.length
+        const historyLength = historyList === null ? 0 : (historyList.rows || []).length
         React.useEffect(() => {
           if (overlay !== 'history') {
             historySelectedRef.current = ''
             lastHistoryLengthRef.current = 0
             return
           }
-          const list = historyList === null ? [] : historyList.unified
+          const list = historyList === null ? [] : (historyList.rows || [])
           if (list.length === 0) {
             setCursor(0)
             historySelectedRef.current = ''
@@ -11415,9 +11481,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           overlayHint === ''
             ? null
             : h('span', { key: 'h', className: 'dsh-cli-menu-head-hint' }, overlayHint),
-          overlay === 'history'
-            ? h('span', { key: 's', className: 'dsh-cli-overlay-head-scope' }, `${scopeLabel} · Ctrl+S`)
-            : null,
         ])
         // `/` and `@` are anchored to the input box and hang above it; every
         // other overlay is a full-panel dialog. Both are absolute, so opening
@@ -11551,6 +11614,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                     // mode; the embed reports when the host paints none.
                     expectImages: nativeRows.some(row => row && row.tone === 'image'),
                     onFail: reason => setEmbedBroken(reason),
+                    onFileNotice: path => setNotice(t('preview.cardPending', { name: String(path).split('/').pop() })),
                   })
                   : null,
                 displayRows: renderRows,
@@ -11704,6 +11768,34 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
        * Every failure path reports a reason through `onFail`, and the caller
        * falls back to `renderNative`.
        */
+      /**
+       * The file a clicked row names, when that row is a changed-file card.
+       *
+       * The host card paints one row per path and exposes the path as the
+       * row's text and/or its accessibility text. The predicate is deliberately
+       * narrow (path-shaped first token only) so tool rows and ordinary buttons
+       * are never swallowed.
+       */
+      const EMBED_FILE_ROW = /^(?:[~.]?\/[\w.@%+~-]+(?:\/[\w.@%+~-]+)*|[\w.@%+~-]+\.[A-Za-z0-9]{1,8})(?::\d+)?$/
+      function embeddedFilePath(node) {
+        if (!node || typeof node.closest !== 'function') return ''
+        const row = node.closest('button, a, [role="button"], [role="link"]')
+        if (!row) return ''
+        if (String(row.tagName || '').toLowerCase() === 'a') {
+          const href = String(row.getAttribute('href') || '')
+          if (/^(?:https?:)?\/\//i.test(href)) return ''
+        }
+        const first = String(row.textContent || '').split('\n')[0].replace(/\s+/g, ' ').trim().split(' ')[0]
+        if (EMBED_FILE_ROW.test(first)) return first
+        for (const name of ['aria-label', 'title', 'data-path', 'data-file']) {
+          const value = String(row.getAttribute(name) || '').trim()
+          if (value === '') continue
+          const token = value.split(/\s+/)[0]
+          if (EMBED_FILE_ROW.test(token)) return token
+        }
+        return ''
+      }
+
       function EmbeddedConversation(props) {
         const { kit, sessionId, reference, t, onFail, expectRows, expectImages } = props
         const hostRef = React.useRef(null)
@@ -11746,7 +11838,20 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           if (typeof onFail === 'function') setTimeout(() => onFail('empty-slot'), 0)
           return h('div', { className: 'dsh-cli-embed-note' }, t('panel.embedFailed'))
         }
-        const inner = h('div', { className: 'dsh-cli-embed' }, body)
+        // The host's openFile delegation needs a right-sidebar session surface
+        // this pane does not mount, so a file-card click would only raise the
+        // host's error dialog. Capture it before the host's own handler (which
+        // runs in the bubble phase at the root) and report the path instead.
+        // External links are excluded by embeddedFilePath, so they still open
+        // through the host's normal path.
+        const interceptCardClick = event => {
+          const path = embeddedFilePath(event.target)
+          if (path === '') return
+          event.preventDefault()
+          event.stopPropagation()
+          if (typeof props.onFileNotice === 'function') props.onFileNotice(path)
+        }
+        const inner = h('div', { className: 'dsh-cli-embed', onClickCapture: interceptCardClick }, body)
         return h('div', { ref: hostRef, className: 'dsh-cli-embed-host' },
           h(EmbedBoundary, { t, onFail },
             reference === null ? inner : h(kit.SessionProvider, { session: reference }, inner)))
@@ -11897,6 +12002,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.emptyHint': 'Type a message, or / for commands · Ctrl+R searches history · Tab completes',
         'panel.placeholder': 'Message, or /command — Enter sends, Shift+Enter or \\+Enter breaks',
         'overlay.history': 'reverse search · Ctrl+R',
+        'overlay.historyKeys': 'Enter fills the input · ↑↓ select · Ctrl-Y copy · Esc cancel',
         'overlay.search': 'type to filter history',
         'overlay.searching': 'searching other sessions…',
         'overlay.model': 'model',
@@ -11923,6 +12029,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'preview.failed': 'cannot preview',
         'preview.directory': 'that path is a directory',
         'preview.close': 'close',
+        'preview.cardPending': 'preview: {name} (right panel comes in the next release)',
         'overlay.crossSession': 'other sessions',
         'overlay.thisSession': 'this session',
         'overlay.openedFrom': 'opened',
@@ -12277,6 +12384,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.emptyHint': '直接输入消息，或按 / 打开命令 · Ctrl+R 搜历史 · Tab 补全',
         'panel.placeholder': '输入消息或 /命令 — Enter 发送，Shift+Enter 或 \\+Enter 换行',
         'overlay.history': '反向搜索历史 · Ctrl+R',
+        'overlay.historyKeys': 'Enter 回填输入框 · ↑↓ 选择 · Ctrl-Y 复制 · Esc 取消',
         'overlay.search': '输入以过滤历史',
         'overlay.searching': '正在搜索其他会话…',
         'overlay.model': '模型',
@@ -12303,6 +12411,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'preview.failed': '无法预览',
         'preview.directory': '该路径是目录，不是文件',
         'preview.close': '关闭',
+        'preview.cardPending': '预览：{name}（右侧栏下一版提供）',
         'overlay.more': '条更早 · ↑↓ 浏览',
         'overlay.noMatch': '没有匹配',
         'overlay.noFiles': '这里没有子目录',

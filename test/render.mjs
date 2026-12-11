@@ -743,6 +743,31 @@ if (filterInput !== undefined) {
   if (historyEnter !== undefined) {
     historyEnter.props.onKeyDown({ key: 'Enter', preventDefault() {} })
     const adopted = history.rerender()
+    // 1.0.28: one flat, newest-first list with a time-only prefix. Source-level
+    // assertions because the fake fixture carries one filtered hit, not a mixed
+    // cross-session + local list.
+    expect('the history overlay is one flat list with a time-only prefix',
+      SRC.includes("className: 'dsh-cli-hist dsh-cli-hist-flat'")
+      && SRC.includes('function historyStamp(at)')
+      && SRC.includes('pad(date.getMonth() + 1)')
+      && SRC.includes('pad(date.getHours())')
+      && !SRC.includes("key: 'rh'")
+      && !SRC.includes("key: 'mh'"))
+    expect('history rows merge, dedupe by text and drop bare slash commands',
+      SRC.includes('const merged = scoped.map(hit =>')
+      && SRC.includes('const seenText = new Set()')
+      && SRC.includes('/^\\/\\S*$/.test(flat)')
+      && SRC.includes('rows: rowsOut, unified: rowsOut'))
+    expect('a changed-file card click is captured before the host openFile',
+  SRC.includes('function embeddedFilePath(node)')
+  && SRC.includes('const EMBED_FILE_ROW =')
+  && SRC.includes('onClickCapture: interceptCardClick')
+  && SRC.includes('event.stopPropagation()')
+  && SRC.includes("preview.cardPending"))
+expect('the history overlay counts rows and offers Ctrl-Y copy with a key hint',
+      SRC.includes("`${view.t('overlay.history')} · ${at}/${list.length}`")
+      && SRC.includes('overlay.historyKeys')
+      && SRC.includes('navigator.clipboard.writeText'))
     expect('Enter on a Host row must adopt the prompt', adopted.includes('value="瑜伽 课程排期与教练安排"'))
     expect('Enter must close the history overlay', !adopted.includes('class="dsh-cli-hist"'))
   }

@@ -1,3 +1,17 @@
+## 1.0.28 · `Ctrl+R` 扁平化历史浮层（2026-12-11）
+
+**结构**：原来的两段式（跨会话命中 + 本会话历史，各自带标题）合并成**一张扁平列表**，时间倒序、跨会话混排；行首只有固定 8 字符的 `[MM-DD HH:MM]` 时间前缀，**没有项目名、没有会话 hash**。顶部标题变成 `反向搜索历史 · Ctrl+R · 当前/总数`；底部是约 40% 高的全文预览（`pre-wrap`、自身可滚动），再下面一行键位提示（`Enter 回填输入框 · ↑↓ 选择 · Ctrl-Y 复制 · Esc 取消`）。
+
+- **数据层（`client.js` `historyEntries()`）**：把 `scoped`（宿主跨会话命中）与 `local`（本会话 prompt 历史）合并进一个 `merged` 数组；按 `at` 倒序（无时间戳的排最后，同刻保持原顺序）；`seenText` 按"压成单行 + 小写"的全文去重，保留最新一条；`/^\/\S*$/`（纯 slash 单 token）直接丢弃；返回 `{ local, scoped, rows, unified }`，`unified` 是同一数组的兼容别名。
+- **行模板**：`historyStamp(at)` 输出 `[%m-%d %H:%M]`（本地时区，8 字符，无年份）；`historyOneLine(text)` 把换行/连续空白压成单空格；超宽由 `.dsh-cli-hist-text` 的 `text-overflow: ellipsis` 截断，不自己拼省略号。
+- **布局与样式**：`.dsh-cli-hist-flat` 覆盖旧两列布局——列表在上（`flex:1` 自滚动），预览在下（`flex: 0 0 40%`，`white-space: pre-wrap`，顶部 1px 分隔线）；列表行 `padding 2px 6px`、`gap 8px`；活动行 `background: var(--dcli-surface-2, …)`（实测 `rgb(246,247,249)`）+ `border-radius 6px` + `outline: none`。
+- **交互**：`↑/↓/Tab` 在同一数组上移动并 `revealActiveRow`；`Enter` 只回填（local 行带图片一起回填）不发送；`Esc` 关闭且不改输入框；`Ctrl-Y` 复制选中项全文（`navigator.clipboard`，普通 `y` 输入不受影响）；保留 `Ctrl+S` 范围切换（不再显示范围 chip，标题按用户规格只保留计数）。点击行为保持旧语义：跨会话行跳转对应 Session，本会话行回填。
+- **卡片打开文件（最小版）**：宿主 `ChatView` 在 flow 内部重新 Provide 了 `openFile`，外层 `MarkdownDelegateProvider` 拦不住。现在在嵌入容器 `.dsh-cli-embed` 上以**捕获阶段** `onClickCapture` 拦截：`embeddedFilePath()` 只认"行内第一个 token 是路径形状"的按钮/链接（外链 `<a href=http…>` 直接放行），命中后 `preventDefault + stopPropagation` 并提示 `预览：<文件>（右侧栏下一版提供）`，不再触发宿主 `sidebarRight: no session surface is mounted` 错误框。右侧预览栏本身按用户方向留到下一版。
+- **测试**：`core` 394 / `registry` 493（历史相关断言未改）/ `render` 466 → **470**（新增 4 条：扁平单列表与时间前缀、合并去重丢 slash、计数 + Ctrl-Y + 键位提示、卡片点击捕获），合计 **1,357**；`npm run check` 与 `node scripts/check-docs.mjs`（30 项）全绿。`client.js` **13,917** 行。
+- **真机读数（53127 隔离实例，`DSH_HOME=/tmp/dsh-ship128`，由 `/tmp/dsh-audit` `rsync -a` 复制）**：① 扁平列表 `flat=true`、分区标题 0 个、行数 5、前 3 行 `[12-11 16:52] 你在修了吗？…` / `[12-11 16:51] embed-final-probe` / `[12-11 11:31] 图片载荷检查2 张图片`（**无项目名**）；② 标题 `反向搜索历史 · Ctrl+R · 1/5`，预览选中项 60 字符与列表原文一致，预览高 327px / 列表 411px；③ 连按 `↓` 20 次 `outside=0`，活动行 `outline-style=none`、背景 `rgb(246,247,249)`；④ `Enter` 后浮层关闭、输入框值 = 选中项原文，未发送（无新增 transcript 行）；⑤ 列表内无重复文本（`dupTexts=[]`；去重代码路径见上）；⑥ 截图 `/tmp/history-flat.png`、`/tmp/history-preview.png`。
+- **回归**：`--only E3,L` **2/2 pass**（E3 `activeChanged=true previewChanged=true inputKept=true`；L1 `outside=0`）。L1 增加"先关掉残留浮层"的自愈步骤（E3 按设计会留着历史浮层，此前合并跑会挡住输入框点击）。
+- 提交：`feat: flatten the history overlay`（不 push 前的本地提交）。
+
 ## 1.0.27 · 短窗浮层可滚动、`/` 面板加高、composer 控件降权（2026-12-11）
 
 **`/status` 短窗截断（用户截图：底部"快捷键注册"被裁掉且无滚动条）**。根因：`.dsh-cli-dialog` 是 `position:absolute; inset:0` + `overflow:hidden`，高度本来就被 `.dsh-cli-layer` 约束住，但内容超出时直接裁掉。现改为浮层自身作为滚动容器（`overflow-y:auto; overscroll-behavior:contain; padding-bottom:16px`），内容块 `.dsh-cli-status` 加 `flex:none` 保持自然高度、不再被 flex 压缩，也没有任何 `vh` 上限。键盘新增 `PageDown/PageUp/Home/End`（写 `scrollTop`，一页 = 视口 − 48px），`Esc` 仍关闭。真机（53121，1440×600）：`overflow-y=auto`、`scrollHeight 1138 / clientHeight 545`；`End` 后 `scrollTop 0→593`，最后一个 section `bottom 573 ≤ 浮层 bottom 589`；1440×900 下 `scrollHeight 1184 / clientHeight 845`（内容确实更高，滚动是必要的，不是多余滚动条）；`Esc` 后节点 0 个。截图 `/tmp/status-600-top.png`、`/tmp/status-600-bottom.png`。

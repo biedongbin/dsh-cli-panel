@@ -2636,6 +2636,12 @@ check('K5', 'multi-line user text keeps >=4 lines in all modes', async ctx => {
  *  a highlight that walks past the bottom must be scrolled back into view. */
 check('L1', 'slash palette active row stays visible', async ctx => {
   await ctx.requireRows()
+  // E3 leaves the history overlay open by design; a later key/click would land
+  // on it, so close any surviving overlay before driving the composer.
+  await ctx.page.keyboard.press('Escape').catch(() => {})
+  await ctx.page.waitForTimeout(200)
+  await ctx.page.keyboard.press('Escape').catch(() => {})
+  await ctx.page.waitForTimeout(300)
   const input = ctx.page.locator('.dsh-cli-input textarea').first()
   if (await input.count() === 0) throw new Missing('.dsh-cli-input textarea')
   await input.click()
