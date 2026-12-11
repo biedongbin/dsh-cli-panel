@@ -58,13 +58,13 @@ for (const command of COMMANDS) {
   check(`command ${command.name}.run is callable`, typeof command.run === 'function')
 }
 const commandNames = COMMANDS.map(command => command.name)
-for (const name of ['help', 'status', 'rename', 'resume', 'rewind', 'branch', 'clear', 'compact', 'cost', 'usage', 'context', 'plan', 'diff', 'copy', 'focus', 'model', 'effort', 'doctor', 'init', 'new', 'export', 'vim', 'jobs', 'probe']) {
+for (const name of ['help', 'status', 'rename', 'resume', 'rewind', 'branch', 'clear', 'compact', 'cost', 'usage', 'context', 'plan', 'diff', 'copy', 'focus', 'model', 'effort', 'doctor', 'init', 'new', 'export', 'vim', 'jobs', 'probe', 'shell']) {
   check(`command ${name} is in the table`, commandNames.includes(name))
 }
 const helpLines = REGISTRY.formatHelp(COMMANDS, REGISTRY.helpGroups, t, [])
 const helpText = helpLines.join('\n')
 for (const name of commandNames) check(`/help covers ${name}`, helpText.includes(`/${name}`))
-for (const key of ['help.group.session', 'help.group.display', 'help.group.input', 'help.group.diag', 'help.missingShell']) {
+for (const key of ['help.group.session', 'help.group.display', 'help.group.input', 'help.group.diag', 'help.bang']) {
   check(`/help carries ${key}`, helpText.includes(key))
 }
 const statusCommand = COMMANDS.find(command => command.name === 'status')
@@ -411,7 +411,7 @@ check('the four tables are file-scope', SRC.includes('var MODES = {')
   && SRC.includes('var KEY_SPECS = ['))
 check('the panel has a single textarea dispatcher', SRC.includes("dispatchKeys(KEY_SPECS, keyContext, event, 'textarea')"))
 check('shortcuts are registered from the table', SRC.includes('for (const spec of KEY_SPECS)') && SRC.includes('if (!spec.shortcut) continue'))
-check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 72)
+check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 74)
 
 // ---------------------------------------------- native host embed (1.0.21)
 const embedKit = { renderFactorySlot: () => null, SessionProvider: () => null }

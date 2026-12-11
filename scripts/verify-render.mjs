@@ -31,7 +31,8 @@
  * Exit code: 0 only when every selected check passes.
  */
 import { createRequire } from 'node:module'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { execSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
@@ -2893,6 +2894,299 @@ check('M3', 'opaque panel surfaces, composer inside its pane', async ctx => {
   }
 })
 
+/* -------------------- N1–N3: local shell `!command` (1.0.25) --------------- */
+
+const SHELL_INPUT = '.dsh-cli-input textarea'
+const SHELL_ROW = '[data-shell-status]'
+
+/** Every shell row the page paints, in document order (one shape for all modes). */
+const readShellRows = page => page.evaluate(selector => Array.from(document.querySelectorAll(selector)).map(node => {
+  const foot = node.querySelector('.dsh-cli-shell-foot')
+  const more = node.querySelector('button.dsh-cli-shell-more')
+  return {
+    cmd: String(node.getAttribute('data-shell-cmd') || ''),
+    status: String(node.getAttribute('data-shell-status') || ''),
+    text: String(node.textContent || ''),
+    footer: foot === null ? '' : String(foot.textContent || ''),
+    lines: Array.from(node.querySelectorAll('.dsh-cli-shell-line')).map(line => {
+      const body = line.querySelector('.dsh-cli-shell-text')
+      return body === null ? String(line.textContent || '') : String(body.textContent || '')
+    }),
+    stderrLines: node.querySelectorAll('.dsh-cli-shell-line.is-stderr').length,
+    more: more === null ? null : { label: String(more.textContent || ''), expanded: String(more.getAttribute('aria-expanded')) },
+  }
+}), SHELL_ROW)
+
+/** Poll a page read until `done` settles it; returns the last value either way. */
+async function pollValue(page, read, done, timeout, interval = 120) {
+  const start = Date.now()
+  let value = await read()
+  while (!done(value) && Date.now() - start < timeout) {
+    await page.waitForTimeout(interval)
+    value = await read()
+  }
+  return value
+}
+
+/** Type into the CLI composer and press Enter — the same path a human takes. */
+async function shellSubmit(page, text) {
+  const input = page.locator(SHELL_INPUT).first()
+  if (await input.count() === 0) throw new Missing(`${SHELL_INPUT} (the CLI composer)`)
+  await input.click()
+  await input.fill('')
+  await input.fill(text)
+  await page.keyboard.press('Enter')
+}
+
+/** The Host switch as the page sees it (diagnostic, never the assertion itself). */
+const shellState = page => page.evaluate(() => fetch('/api/dsh-cli/shell/state', {
+  headers: { accept: 'application/json' },
+  cache: 'no-store',
+}).then(response => (response.ok ? response.json() : { ok: false, http: response.status }))
+  .catch(error => ({ ok: false, error: String(error && error.message || error) })))
+
+/** Last local status line (`shell：已启用` / `shell：未启用`), or null. */
+const readShellStatusLine = page => page.evaluate(() => {
+  const rows = Array.from(document.querySelectorAll('.dsh-cli-row.dim, .dsh-cli-row.warn, .dsh-cli-row.error'))
+    .map(node => String(node.textContent || '').trim())
+  const hits = rows.filter(text => /^shell[：:]\s*(?:已启用|未启用|enabled|disabled)/.test(text))
+  return hits.length === 0 ? null : hits[hits.length - 1]
+})
+
+/** Count `sleep 30` argv entries; null when ps itself fails. */
+function countProbeProcesses() {
+  let output = ''
+  try {
+    output = execSync('ps -axo pid=,command=', { encoding: 'utf8', timeout: 5000 })
+  } catch {
+    return null
+  }
+  // The ps line for the probe is either `/bin/bash -lc sleep 30` or the
+  // exec'd `/bin/sleep 30`; `grep` never matches because no shell pipe is used.
+  return output.split('\n').filter(line => /(?:^|[\s/])sleep\s+30(?:\s|$)/.test(line) && line.includes('grep') === false).length
+}
+
+const shellRowsBrief = rows => JSON.stringify((rows || []).map(row => ({ cmd: row.cmd, status: row.status })))
+
+/** N1 · with the switch off, `!pwd` must not run: hint row, no shell row, no
+ *  turn, composer cleared. The `/shell off` status row is the proof the switch
+ *  actually went off in this panel (the Host file is also read back). */
+check('N1', 'shell off: !pwd blocked with hint, no model turn', async ctx => {
+  const page = ctx.page
+  if (await page.locator(SHELL_INPUT).count() === 0) throw new Missing(`${SHELL_INPUT} (the CLI composer)`)
+  await shellSubmit(page, '/shell off')
+  const offLine = await pollValue(page, () => readShellStatusLine(page), value => value !== null, 8000)
+  if (offLine === null) {
+    const state = await shellState(page)
+    const notice = await page.evaluate(() => {
+      const node = document.querySelector('.dsh-cli-hint')
+      return node === null ? '' : String(node.textContent || '')
+    })
+    throw new Missing(`no /shell status row after /shell off (host state=${JSON.stringify(state)}, composer notice=${JSON.stringify(notice)}) — the panel has no ready session, or /shell is absent`)
+  }
+  if (!/未启用|disabled/.test(offLine)) {
+    return { ok: false, measured: `off line=${JSON.stringify(offLine)} (want 未启用/disabled before the bang)` }
+  }
+  const stateOff = await shellState(page)
+  const readN1 = () => page.evaluate(() => {
+    const hints = Array.from(document.querySelectorAll('.dsh-cli-row'))
+      .map(node => String(node.textContent || ''))
+      .filter(text => text.includes('shell 未启用'))
+    const area = document.querySelector('.dsh-cli-input textarea')
+    return {
+      // The criterion is literally "no [data-shell-cmd] node"; data-shell-status
+      // rides on the same div, so either selector proves the row is absent.
+      shellRows: document.querySelectorAll('[data-shell-cmd]').length,
+      userRows: document.querySelectorAll('.dsh-cli-row.user').length,
+      turnRun: document.querySelectorAll('.dsh-cli-stat-run').length,
+      hintCount: hints.length,
+      hintText: hints.length === 0 ? '' : hints[hints.length - 1],
+      value: area === null ? '' : String(area.value),
+    }
+  })
+  const before = await readN1()
+  await shellSubmit(page, '!pwd')
+  // ~800ms is enough for a mistaken prompt path to reach the Host and paint a
+  // user row / running turn; read again after that, then allow a short settle.
+  await page.waitForTimeout(800)
+  let after = await readN1()
+  for (let attempt = 0; attempt < 6 && after.hintCount <= before.hintCount; attempt += 1) {
+    await page.waitForTimeout(120)
+    after = await readN1()
+  }
+  const ok = after.shellRows === 0
+    && after.hintCount > before.hintCount
+    && after.value === ''
+    && after.userRows === before.userRows
+    && after.turnRun <= before.turnRun
+  return {
+    ok,
+    measured: `offLine=${JSON.stringify(offLine)} stateOff=${JSON.stringify(stateOff)}`
+      + ` hint=${JSON.stringify(after.hintText)}`
+      + ` shellRows=${after.shellRows} value=${JSON.stringify(after.value)}`
+      + ` userRows=${before.userRows}->${after.userRows} turnRun=${before.turnRun}->${after.turnRun}`,
+  }
+})
+
+/** N2 · with the switch on, `!pwd` renders exactly one done shell row whose
+ *  footer is `(退出码 0 · Nms)` and whose output carries the pane cwd. */
+check('N2', 'shell on: !pwd prints cwd with exit 0, one row', async ctx => {
+  const page = ctx.page
+  if (await page.locator(SHELL_INPUT).count() === 0) throw new Missing(`${SHELL_INPUT} (the CLI composer)`)
+  await shellSubmit(page, '/shell on')
+  const warn = await pollValue(page, () => page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('.dsh-cli-row')).map(node => String(node.textContent || ''))
+    return rows.filter(text => text.includes('已启用本地 shell')).slice(-1)[0] || null
+  }), value => value !== null, 8000)
+  if (warn === null) {
+    const state = await shellState(page)
+    throw new Missing(`no "已启用本地 shell" warning row after /shell on (host state=${JSON.stringify(state)}) — the switch did not turn on, or the panel is not painting zh`)
+  }
+  await shellSubmit(page, '!pwd')
+  const polled = await pollValue(page, () => readShellRows(page), list => list.some(row => row.status === 'done'), 5000)
+  const shells = Array.isArray(polled) ? polled : []
+  const done = shells.filter(row => row.status === 'done')
+  // The cwd the Host was given is the pane's session cwd; read it from the pane
+  // that owns the shell row, and fall back to the page-level status bar.
+  const readout = await page.evaluate(selector => {
+    const doneNode = Array.from(document.querySelectorAll(selector)).find(node => node.getAttribute('data-shell-status') === 'done') || null
+    const scope = (doneNode && doneNode.closest('.dsh-cli-pane')) || document
+    const bar = scope.querySelector('.dsh-cli-bar-cwd') || document.querySelector('.dsh-cli-bar-cwd')
+    return {
+      panes: document.querySelectorAll('.dsh-cli-pane').length,
+      cwd: bar === null ? '' : String(bar.getAttribute('title') || bar.textContent || '').trim(),
+    }
+  }, SHELL_ROW)
+  const output = done.length === 0 ? '' : done[0].lines.join('\n')
+  const footer = done.length === 0 ? '' : done[0].footer
+  const cmd = done.length === 0 ? '' : done[0].cmd
+  const candidates = []
+  if (readout.cwd !== '') {
+    const raw = readout.cwd.replace(/\/+$/, '')
+    if (raw !== '') candidates.push(raw, readout.cwd)
+    try {
+      const real = realpathSync(raw)
+      if (!candidates.includes(real)) candidates.push(real)
+    } catch {
+      // A cwd can be gone by the time we read it; the raw form still counts.
+    }
+  }
+  const cwdHit = candidates.find(value => value !== '' && output.includes(value)) || ''
+  const firstLine = output.split('\n').map(line => line.trim()).filter(line => line !== '')[0] || ''
+  // No readable panel cwd: the documented fallback is an absolute path of length > 1.
+  const cwdOk = candidates.length > 0 ? cwdHit !== '' : firstLine.startsWith('/') && firstLine.length > 1
+  const ok = shells.length === 1 && done.length === 1 && cmd === 'pwd'
+    && /退出码\s*0/.test(footer) && cwdOk
+  await page.screenshot({ path: '/tmp/bang-2-run.png' }).catch(() => {})
+  return {
+    ok,
+    measured: `rows=${shells.length} done=${done.length} cmd=${JSON.stringify(cmd)} footer=${JSON.stringify(footer)}`
+      + ` out=${JSON.stringify(output.slice(0, 120))} cwd=${JSON.stringify(readout.cwd)} cwdHit=${JSON.stringify(cwdHit)}`
+      + ` first=${JSON.stringify(firstLine)} panes=${readout.panes}`,
+  }
+})
+
+/** N3 · Ctrl+C while `!sleep 30` runs: the row flips to killed (`已中断`) and
+ *  the Host child is gone within 2s (ps count before == after, probe seen live). */
+check('N3', 'Ctrl+C: killed row and process gone within 2s', async ctx => {
+  const page = ctx.page
+  if (await page.locator(SHELL_INPUT).count() === 0) throw new Missing(`${SHELL_INPUT} (the CLI composer)`)
+  const baseline = countProbeProcesses()
+  if (baseline === null) throw new Missing('ps -axo unavailable: cannot verify the Host child exited')
+  await shellSubmit(page, '/shell on')
+  const warn = await pollValue(page, () => page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('.dsh-cli-row')).map(node => String(node.textContent || ''))
+    return rows.filter(text => text.includes('已启用本地 shell')).slice(-1)[0] || null
+  }), value => value !== null, 8000)
+  if (warn === null) throw new Missing('no "已启用本地 shell" warning row after /shell on; the interrupt fixture needs the switch on')
+  await shellSubmit(page, '!sleep 30')
+  const polled = await pollValue(page, () => readShellRows(page), list => list.some(row => row.status === 'running'), 3000)
+  const rowsBefore = Array.isArray(polled) ? polled : []
+  const runRow = rowsBefore.filter(row => row.status === 'running').slice(-1)[0] || null
+  if (runRow === null || runRow.cmd !== 'sleep 30') {
+    // Do not leave a possible child behind on a failed fixture.
+    await page.keyboard.press('Escape').catch(() => {})
+    await page.waitForTimeout(300)
+    return {
+      ok: false,
+      measured: `no running "sleep 30" row (rows=${shellRowsBrief(rowsBefore)} cmd=${JSON.stringify(runRow === null ? '' : runRow.cmd)})`,
+    }
+  }
+  // Prove the Node-side probe can see this exact child before the key, or
+  // "the count is back to baseline" would prove nothing.
+  let during = baseline
+  const seenStart = Date.now()
+  while (during <= baseline && Date.now() - seenStart < 2000) {
+    const seen = countProbeProcesses()
+    if (seen !== null && seen > during) during = seen
+    if (during > baseline) break
+    await page.waitForTimeout(100)
+  }
+  // Focus the composer, then the real key. A synthetic keydown and Escape are
+  // only fallbacks when the browser swallowed Ctrl+C as a copy shortcut.
+  const input = page.locator(SHELL_INPUT).first()
+  await input.click({ timeout: 3000 }).catch(() => {})
+  await page.waitForTimeout(300)
+  const firedAt = Date.now()
+  await page.keyboard.press('Control+c')
+  const fallbacks = []
+  let killedRow = null
+  let after = countProbeProcesses()
+  if (after === null) after = baseline
+  while (Date.now() - firedAt < 2000) {
+    const rows = await readShellRows(page)
+    killedRow = rows.filter(row => row.status === 'killed').slice(-1)[0] || null
+    const now = countProbeProcesses()
+    if (now !== null) after = now
+    if (killedRow !== null && after === baseline) break
+    if (killedRow === null && Date.now() - firedAt > 500 && !fallbacks.includes('synthetic-ctrl-c')) {
+      fallbacks.push('synthetic-ctrl-c')
+      await page.evaluate(() => {
+        const node = document.querySelector('.dsh-cli-input textarea')
+        if (node === null) return false
+        node.focus()
+        const event = new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', ctrlKey: true, bubbles: true, cancelable: true })
+        return node.dispatchEvent(event)
+      })
+    } else if (killedRow === null && Date.now() - firedAt > 1200 && !fallbacks.includes('escape')) {
+      fallbacks.push('escape')
+      await page.keyboard.press('Escape')
+    }
+    await page.waitForTimeout(100)
+  }
+  const elapsed = Date.now() - firedAt
+  const finalRows = await readShellRows(page)
+  const finalKilled = finalRows.filter(row => row.status === 'killed').slice(-1)[0] || killedRow
+  const runningLeft = finalRows.filter(row => row.status === 'running').length
+  const psAfter = countProbeProcesses()
+  if (psAfter !== null) after = psAfter
+  await page.screenshot({ path: '/tmp/bang-3-interrupt.png' }).catch(() => {})
+  // The panel must still answer after the interrupt. Only a fresh `已启用`
+  // status row counts: N1 already left a `shell：未启用` row in this page, and
+  // an old line would not prove the composer still works after the kill.
+  await shellSubmit(page, '/shell status')
+  const statusLine = await pollValue(page, () => page.evaluate(() => {
+    const rows = Array.from(document.querySelectorAll('.dsh-cli-row.dim, .dsh-cli-row.warn, .dsh-cli-row.error'))
+      .map(node => String(node.textContent || '').trim())
+    const hits = rows.filter(text => /^shell[：:]\s*(?:已启用|enabled)/.test(text))
+    return hits.length === 0 ? null : hits[hits.length - 1]
+  }), value => value !== null, 5000)
+  const ok = finalKilled !== null
+    && /已中断/.test(finalKilled.footer)
+    && elapsed <= 2000
+    && during > baseline
+    && after === baseline
+    && runningLeft === 0
+    && statusLine !== null
+  return {
+    ok,
+    measured: `cmd=${JSON.stringify(runRow.cmd)} runningStatus=${JSON.stringify(runRow.status)}`
+      + ` killedMs=${elapsed} footer=${JSON.stringify(finalKilled === null ? '' : finalKilled.footer)}`
+      + ` ps=${baseline}/${during}/${after} keys=${fallbacks.length === 0 ? 'ctrl+c' : fallbacks.join('+')}`
+      + ` runningLeft=${runningLeft} statusLine=${JSON.stringify(statusLine)}`,
+  }
+})
+
 /* ---------------------------------------------------------------- main ---- */
 
 function summarize(fixture, fixtureState) {
@@ -2996,8 +3290,9 @@ async function main() {
     await installHelpers(page)
 
     // A checks measure the log baseline, B/C the native surface; E2 walks all
-    // three itself. Mode buttons are ordered native, cards, log.
-    const MODE_FOR_CATEGORY = { A: 2, B: 0, C: 0, D: 0, E: 0, I: 0 }
+    // three itself. N drives local shell rows, which the host-embedded native
+    // transcript does not paint, so N reads the log renderer.
+    const MODE_FOR_CATEGORY = { A: 2, B: 0, C: 0, D: 0, E: 0, I: 0, N: 2 }
     let currentMode = 0
     let openedId = null
     const ctx = {
@@ -3028,6 +3323,10 @@ async function main() {
      * the primary. `notes` records which session each switch actually opened.
      */
     const fixtureFor = item => {
+      // N drives the composer and the local shell rows only; it must not open
+      // or resume a transcript fixture first (a fixture from another profile
+      // would fail the /resume picker and delay every N check).
+      if (item.cat === 'N') return null
       // A blind fence never highlights; I3 needs a session whose tail window
       // carries an assistant text fence with a language.
       if (item.id === 'I3') return shikiFixture || primary
@@ -3037,8 +3336,10 @@ async function main() {
       if (item.id === 'F4') return turnFailFixture
       return item.id === 'C3' ? injectionFixture : item.cat === 'A' ? logFixture : primary
     }
-    // D1 splits the view, so it must run after the keyboard/chip checks.
-    const ORDER = ['A', 'B', 'C', 'E', 'I', 'K', 'L', 'D']
+    // D1 splits the view, so it must run after the keyboard/chip checks. N runs
+    // after D and before M: the local shell checks need a mounted, bound pane
+    // (D leaves one), while M re-seeds the whole layout (and reloads) at the end.
+    const ORDER = ['A', 'B', 'C', 'E', 'I', 'K', 'L', 'D', 'N']
     const queue = ORDER.flatMap(cat => checks.filter(item => item.cat === cat))
       .concat(checks.filter(item => ORDER.indexOf(item.cat) < 0))
 

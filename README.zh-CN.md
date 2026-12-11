@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.23" src="https://img.shields.io/badge/release-v1.0.24-blue?style=flat-square">
+  <img alt="release v1.0.25" src="https://img.shields.io/badge/release-v1.0.25-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="1,259 条测试断言" src="https://img.shields.io/badge/tests-1259%20assertions-brightgreen?style=flat-square">
+  <img alt="1,324 条测试断言" src="https://img.shields.io/badge/tests-1324%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel 演示：发提示词、markdown 表格与代码复制、Ctrl+R 历史搜索、/ 命令面板、? 快捷键表、卡片／日志／原生三种模式" width="900">
 </p>
 
-一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.24`。
+一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.25`。
 
 | 卡片模式 | 日志模式 |
 | --- | --- |
@@ -69,13 +69,14 @@
 
 ### 键盘优先
 
-`KEY_SPECS` 里有 **19** 条键位。最常用的几条：
+`KEY_SPECS` 里有 **21** 条键位。最常用的几条：
 
 | 键位 | 作用 |
 | --- | --- |
 | `Ctrl+R`（macOS）／`Ctrl+Shift+R` | 跨会话反向历史搜索，带相对时间与预览面板；`Ctrl+S` 在搜索打开时循环范围 *所有会话 → 本会话 → 本项目* |
 | `Opt+P`／`Alt+P` | 模型选择（macOS 某些键盘布局会发出 `π`，处理器同样接受） |
 | `Esc`／`Esc Esc` | 单按 `Esc` 只开一个 500 ms 窗口，别的什么都不做；第二按才取消正在跑的回合，空闲时清空草稿 |
+| `Ctrl+C`／`Esc` | 本地 `!命令` 运行时中断它（`Esc` 仅在浮层未打开时生效） |
 | `Ctrl+O` | 全部展开／折叠可折叠行，包含 diff 行 |
 | `Ctrl+G` | 跳转到某个回合（回合列表浮层） |
 | `Ctrl+T` | 待办浮层 |
@@ -95,6 +96,16 @@
 - **`/` 打开命令面板**（内置命令 + 宿主命令 + 技能）；`Tab` 补全高亮项，输入完整 `/命令` 按一次 `Enter` 立即执行。
 - **`@` 补全文件路径**，走宿主的 workspace 目录服务（宿主没暴露时浮层会直说，而不是静默失败）；点击路径在面板内预览，带行数与字节数——目录与不存在的路径会明确提示。
 
+### 本地 shell（`!命令`）
+
+`/shell status|on|off` 是开关。Host 是唯一权威——每条 `!` 命令执行前都重新读回开关状态——开关文件（`~/.dsh/profiles/desktop/dsh-cli.shell.json`）**fail-closed**：文件缺失、损坏或不可读一律视为关闭。关闭时 `!` 开头只打一行 `shell 未启用，输入 /shell on 开启`，不执行、不发模型。
+
+`!命令` 通过 Host 的五条路由在本地执行：`GET /api/dsh-cli/shell/state`、`POST /api/dsh-cli/shell/enable`、`POST /api/dsh-cli/shell`、`GET /api/dsh-cli/shell/stream?id=`、`POST /api/dsh-cli/shell/kill`。Host 用 `/bin/bash -lc <cmd>` 以 detached 方式在窗格 cwd 里执行，输出上限 **1 MB**，超时 **300 s** 强杀，客户端断开即 **SIGKILL**。命令行与输出只进 transcript：不进对话上下文、不调用 `prompt`、不写 `dsh-cli.history.*`。只有单个前导 `!` 才算 shell——`!!x` 与单个 `!` 都按普通提示词处理。
+
+三种 transcript 模式共用 `renderShell` 渲染这一行；`chunk` 事件流式追加到同一行，`exit` / `error` 收尾 footer。命令行是 `! pwd`，输出在 `  ⎿  ` 缩进下，stderr 用错误色，footer 是次级色的 `(退出码 0 · 12ms)`；非 0 退出或启动失败转错误色，撞到 1 MB 上限时追加 `（输出已截断）`。输出超过 **200** 行时只留前 20 行，其余折叠成 `… 另有 N 行`（英文界面为 `… +N lines`）。
+
+命令运行中按 `Ctrl+C`，或浮层未打开时按 `Esc`，会发 kill 请求并把 footer 改成 `(已中断)`；窗格卸载会关闭 `EventSource` 并发 `keepalive` kill，不留孤儿进程。`/shell on` 会打一行警告：`已启用本地 shell：输入 !命令 将直接在你的机器上执行，输出不进对话上下文`。
+
 ### 本地队列
 
 回合运行中发的消息进本地队列，不会直接丢进会话。回合结束时合并成一条——各条之间空一行——再按顺序投递。每条排队消息也可以单独立即发送或删除（`Ctrl+Enter` 发送队列里的第一条）。只有 `prompt` 调用成功之后该行才会被移除，且每行都有防重入，连点不会重复发送。
@@ -103,7 +114,8 @@
 
 插件还注册了一个很小的 Host 半边：
 
-- **5 条 exact 路由**——`/api/dsh-cli/search`、`/attachment`、`/commands`、`/file`、`/catalog`。
+- **10 条 exact 路由**——原有五条 `/api/dsh-cli/search`、`/attachment`、`/commands`、`/file`、`/catalog`，加上五条本地 shell 路由（`/shell/state`、`/shell/enable`、`/shell`、`/shell/stream`、`/shell/kill`）。
+- **本地 shell 默认关闭且 fail-closed**——开关是插件自己的 `dsh-cli.shell.json`，从不碰宿主配置；文件缺失、损坏或不可读一律视为关闭。
 - **`/file` 有白名单**：只有 `realpath` 落在 `$HOME`、host 当前工作目录或 `/tmp` 之下的普通文件才会被送出。越权 `403`；目录、FIFO、设备 `400`；超过 **256 KiB** 的文件 `413`；错误只回显 basename。
 - **`/search` 是扫描，不是索引**：走会话存储最近 **30 天**（每次查询最多 **150** 个文件、60 条命中（每会话最多 3 条）、每文件解压上限 **8 MB**），触顶时返回 `truncated`。
 - 客户端是**单文件、无依赖、无构建步骤**，React 由宿主注入。这是 manifest 里的平台契约，不是风格选择。
@@ -127,13 +139,13 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **刷新页面没有用。** 客户端插件只在应用启动时读一次，所以改完 `client.js` 必须完全退出应用再开才会生效。如果改代码看起来毫无反应，原因就是这个。
 
-**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.24`。
+**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.25`。
 
 ## 用法
 
 ### 快捷键
 
-`KEY_SPECS` 共 19 行；其中四行是分发规则（选择器的 `Esc`、焦点在输入框外时的浮层 `Esc`、每个浮层自己的按键、以及图片预览层按键）而不是独立快捷键，为了和注册表数目一致也列在表里。
+`KEY_SPECS` 共 21 行；其中五行是分发规则（选择器的 `Esc`、焦点在输入框外时的浮层 `Esc`、每个浮层自己的按键、图片预览层按键，以及 shell 中断规则）而不是独立快捷键，为了和注册表数目一致也列在表里。
 
 | # | 键位 | 生效面 | 作用 |
 | --- | --- | --- | --- |
@@ -156,10 +168,12 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | 17 | `Enter` | 输入框 | 发送；`\`+`Enter` 与 `Shift+Enter` 是换行 |
 | 18 | `Esc` `Esc` | 输入框 | 500 ms 窗口；第二按取消正在跑的回合，空闲时清空草稿 |
 | 19 | `Esc`／`←`／`→` | 预览层 | 关闭大图，或在同一条消息的多张图之间切换 |
+| 20 | `Ctrl+Shift+M` | 输入框、window | 循环切换 transcript 模式：原生 → 卡片 → 日志 |
+| 21 | `Ctrl+C`／`Esc` | 输入框、window | 中断正在运行的本地 `!命令`（`Esc` 仅在浮层未打开时生效） |
 
 ### 斜杠命令
 
-24 条内置命令，分组与 `/help` 一致。其他 `/` 开头的内容交给宿主的命令表。
+25 条内置命令，分组与 `/help` 一致。其他 `/` 开头的内容交给宿主的命令表。
 
 **会话（7）**
 
@@ -196,7 +210,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | --- | --- |
 | `/help` | 命令列表，按组显示 |
 
-**诊断（4）**
+**诊断（5）**
 
 | 命令 | 作用 |
 | --- | --- |
@@ -204,6 +218,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | `/jobs` | 探测宿主的后台任务／子代理投影 |
 | `/probe` | 列出会话方法与快照字段 |
 | `/init` | 起草项目说明提示词 |
+| `/shell` | `!命令` 的本地 shell 开关：`status`、`on`、`off` |
 
 ## 兼容性与限制
 
@@ -214,7 +229,6 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | 跨会话搜索只有文件扫描 | DSH 没有全局索引接口；`/api/dsh-cli/search` 扫最近 30 天的会话文件，触顶返回 `truncated` |
 | 点路径不会打开右栏 | 右栏按会话绑定，从面板打开会把 CLI 面挤掉；所以改为面板内预览 |
 | `/compact` 与 `Shift+Tab` 权限轮换不可用 | 宿主没有对应写接口 |
-| 没有 `!` shell 模式 | 需要新增宿主执行路由，安全面会变大，本轮明确不做 |
 | `/usage` 只有 token，没有金额 | 宿主只暴露 token 投影，没有计费投影 |
 | 思考块只有字数，没有时长 | 事件流里没有 reasoning 起止时间 |
 | 没有文件级 rewind | 没有文件快照；rewind 只分叉会话 |
@@ -234,13 +248,13 @@ node scripts/verify-history.mjs --port 52050 --token <tok>  # 真浏览器：Ctr
 ## 架构
 
 ```
-index.js    Host 半边：probe 命令、5 条 exact 路由、/file 白名单
+index.js    Host 半边：probe 命令、10 条 exact 路由、/file 白名单
 client.js   Client 半边：纯核心、四张注册表、React 组件、apply()
 search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 ```
 
 - **`CORE`**——文件顶层的 IIFE，不碰 React、DOM 或宿主服务：文本／裁剪助手、`buildRows`、`ansiSegments`、markdown 渲染。Node 可以直接 `import('./client.js')` 后读 `globalThis.__DSH_CLI_CORE__`，所以测试跑的就是面板真正执行的同一份函数。
-- **四张注册表**——`MODES`（3）、`COMMAND_SPECS`（24）、`OVERLAY_SPECS`（11）、`KEY_SPECS`（20）。它们不持有任何面板状态；每个 runner 收到的是每次渲染现组装的显式 context。
+- **四张注册表**——`MODES`（3）、`COMMAND_SPECS`（25）、`OVERLAY_SPECS`（11）、`KEY_SPECS`（21）。它们不持有任何面板状态；每个 runner 收到的是每次渲染现组装的显式 context。
 - **`useAlive`**——一个生命周期门；异步路径（`openResource`、模型目录、会话创建／分叉、`/commands`、`/catalog`）在 `setState` 前先过这道门，卸载后的窗格写不进状态。
 - **`rowsOfEntry` / `buildRows`**——共享数据层：只产出中性 cell 与稳定 `rowId`；卡片与日志各自 `buildCardRows` / `buildLogRows` 建行、各自渲染，展开状态每种模式一份 Set。native 改为嵌入宿主 Conversation（`renderFactorySlot('conversation.content', { variant: 'embedded' })`，由 pane 持有的 `SessionProvider` 包裹），`renderNative` 保留为回落。
 - **单文件、无依赖、无构建步骤**——这是 manifest 的契约；React 由宿主注入。模块有两个出口，同一个文件既服务浏览器也服务 Node 测试。
@@ -249,18 +263,18 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 
 | 指标 | 数值 | 出处 |
 | --- | --- | --- |
-| 版本 | 1.0.24 | 本次发布 |
-| 测试断言 | **1,259** —— core 351、registry 478、render 430 | `npm run check`；render 条数见 `test/render.mjs` |
+| 版本 | 1.0.25 | 本次发布 |
+| 测试断言 | **1,324** —— core 376、registry 488、render 460 | `npm run check`；render 条数见 `test/render.mjs` |
 | Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | transcript 模式 | 3 —— native、cards、log | `MODES` |
 | 单窗口格数 | 最多 9（3×3） | `client.js` 分屏上限 |
-| Host 路由 | 5 | `index.js` |
-| 内置斜杠命令 | 24 | `COMMAND_SPECS` |
+| Host 路由 | 10 | `index.js` |
+| 内置斜杠命令 | 25 | `COMMAND_SPECS` |
 | 浮层 | 11 | `OVERLAY_SPECS` |
-| 键盘绑定 | 20 | `KEY_SPECS` |
-| `client.js` | 12,241 行 | `wc -l` |
-| 翻译键 | 243 | `test/smoke.mjs` |
+| 键盘绑定 | 21 | `KEY_SPECS` |
+| `client.js` | 12,736 行 | `wc -l` |
+| 翻译键 | 249 | `test/smoke.mjs` |
 
 上表数字随每次发版手工更新，并由 CI 校验；当前 checkout 的实际读数请跑 `npm run check`。
 
@@ -272,7 +286,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 npm run check
 ```
 
-它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,259 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
+它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,324 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
 
 ## 社区
 

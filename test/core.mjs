@@ -60,6 +60,12 @@ const translate = (key, params) => {
     'row.more': 'more',
     'row.thinking': 'thinking',
     'row.turnEnded': 'turn {turn} ended: {reason}',
+    'shell.running': 'running',
+    'shell.exit': 'exit {code} · {ms}ms',
+    'shell.interrupted': 'interrupted',
+    'shell.failed': 'failed to start',
+    'shell.truncated': '(truncated)',
+    'shell.more': '… +{count} lines',
   }[key] ?? key
   if (params === undefined || typeof params !== 'object') return text
   return text.replace(/\{(\w+)\}/g, (match, name) => (params[name] === undefined ? match : String(params[name])))
@@ -88,9 +94,9 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'imageRecordOf', 'imageRecordsForStorage', 'draftRecordOf', 'parseDraftRecord',
   'normalizePromptEntry', 'embedFallbackReason', 'createEmbedReferenceRegistry',
   'PANE_MAX', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
-  'paneSplit', 'paneDropAction', 'submitText',
+  'paneSplit', 'paneDropAction', 'submitText', 'parseBang', 'shellCell',
 ].sort())
-check('countLines stays a normal function beside the 72 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 72)
+check('countLines stays a normal function beside the 74 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 74)
 
 // The optional Host markdown facade: a module with MarkdownText wins, and
 // every failure mode (no loader, throw, renamed export) returns null.
@@ -1081,5 +1087,42 @@ equal('submit drops image tokens', CORE.submitText('a[img#x]b'), 'a b')
 equal('submit drops the image sentinel', CORE.submitText('a\u2063b'), 'ab')
 check('the submit path calls the pure cleaner', SRC.includes('const cleanText = CORE.submitText(expandedText)'))
 check('the submit path no longer collapses whitespace', !SRC.includes("const cleanText = expandedText.replace(/\\[img#[^\\]]+\\]/g, ' ').replace(/\\s+/g, ' ').trim()"))
+
+// ------------------------------------------------------- bang / local shell
+// The `!command` prefix: exactly one leading `!` is a command, `!!x` is a
+// normal prompt, and nothing beyond the `!` and the surrounding blanks is
+// rewritten (the Host is the one that spawns, not us).
+equal('parseBang reads a simple command', CORE.parseBang('!ls'), { cmd: 'ls' })
+equal('parseBang trims the leading blanks and the command ends', CORE.parseBang('   !ls -la  '), { cmd: 'ls -la' })
+equal('parseBang keeps the interior of the command verbatim', CORE.parseBang('!echo  a    && echo b'), { cmd: 'echo  a    && echo b' })
+equal('parseBang ignores a normal prompt', CORE.parseBang('echo hi'), null)
+equal('parseBang ignores a double bang', CORE.parseBang('!!x'), null)
+equal('parseBang ignores a lone bang', CORE.parseBang('!'), null)
+equal('parseBang ignores a bang after text', CORE.parseBang('a !b'), null)
+equal('parseBang rejects a non-string', CORE.parseBang(undefined), null)
+check('the submit path parses the bang before sending anything', SRC.includes('const bang = CORE.parseBang(text)'))
+check('a bang submit is answered locally, never by the model', /if \(bang !== null && shellApi\) \{[\s\S]{0,320}?await shellApi\.run\(bang\.cmd\)/.test(SRC))
+check('the shell stream is consumed with EventSource', SRC.includes("new EventSource(`/api/dsh-cli/shell/stream?id=${encodeURIComponent(id)}`)"))
+
+// `shellCell` is the one data builder the three view models paint.
+const plain = CORE.shellCell({ cmd: 'pwd', stdout: '/tmp/a\n', status: 'done', code: 0, ms: 12 }, translate)
+equal('shellCell keeps the command line', plain.header, '! pwd')
+equal('shellCell splits output into lines and drops the terminator', plain.lines.map(line => line.text), ['/tmp/a'])
+equal('shellCell reports the exit footer', plain.footer, 'exit 0 · 12ms')
+const three = CORE.shellCell({ cmd: "printf 'a\\nb\\nc'", stdout: 'a\nb\nc', status: 'done', code: 0, ms: 3 }, translate)
+equal('shellCell keeps embedded newlines as three lines', three.lines.map(line => line.text), ['a', 'b', 'c'])
+equal('shellCell marks stderr lines', CORE.shellCell({ cmd: 'x', stdout: 'out', stderr: 'err', status: 'done', code: 1, ms: 1 }, translate).lines.map(line => line.stream), ['stdout', 'stderr'])
+equal('shellCell strips ANSI from output', CORE.shellCell({ cmd: 'x', stdout: '\u001b[31mred\u001b[0m', status: 'done', code: 0, ms: 1 }, translate).lines[0].text, 'red')
+const foldedCell = CORE.shellCell({ cmd: 'seq', stdout: Array.from({ length: 250 }, (_, index) => String(index)).join('\n'), status: 'done', code: 0, ms: 9 }, translate)
+equal('shellCell folds output above 200 lines', [foldedCell.total, foldedCell.visible, foldedCell.more], [250, 20, 230])
+equal('shellCell names the hidden lines', foldedCell.moreLabel, '… +230 lines')
+equal('shellCell leaves 200 lines unfolded', CORE.shellCell({ cmd: 'seq', stdout: Array.from({ length: 200 }, (_, index) => String(index)).join('\n'), status: 'done', code: 0, ms: 9 }, translate).more, 0)
+const killedCell = CORE.shellCell({ cmd: 'sleep 5', status: 'killed', interrupted: true }, translate)
+equal('shellCell marks an interrupt', [killedCell.killed, killedCell.footer], [true, 'interrupted'])
+const failedCell = CORE.shellCell({ cmd: 'ls /nonexistent', stderr: 'ls: /nonexistent: No such file or directory', status: 'done', code: 2, ms: 4 }, translate)
+equal('shellCell marks a non-zero exit through the footer code', [failedCell.failed, failedCell.code, failedCell.footer], [false, 2, 'exit 2 · 4ms'])
+equal('shellCell paints a Host error message verbatim', CORE.shellCell({ cmd: 'x', status: 'failed', message: 'boom' }, translate).footer, 'boom')
+equal('shellCell appends the truncation note', CORE.shellCell({ cmd: 'x', stdout: 'a', status: 'done', code: 0, ms: 1, truncated: true }, translate).footer, 'exit 0 · 1ms (truncated)')
+equal('shellCell treats a running row as running', CORE.shellCell({ cmd: 'sleep 5', status: 'running' }, translate).footer, 'running')
 
 console.log(`core assertions: ${passed} passed`)

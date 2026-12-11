@@ -1916,6 +1916,93 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
         .trim()
     }
 
+    /**
+     * The one `!command` parser.
+     *
+     * Only a single leading `!` starts a local shell command. `!!x` is a normal
+     * prompt (a human typing two bangs means the exclamation mark), and a lone
+     * `!` is not a command either. Exactly two characters are removed: leading
+     * blanks before the `!` and the `!` itself; the command text keeps its
+     * own interior spacing, then only the ends are trimmed.
+     * @returns `{ cmd }` or null when the text is an ordinary prompt.
+     */
+    function parseBang(raw) {
+      const text = typeof raw === 'string' ? raw : String(raw === undefined || raw === null ? '' : raw)
+      const trimmed = text.replace(/^[ \t\r\n\u00a0]+/, '')
+      if (trimmed.charAt(0) !== '!' || trimmed.charAt(1) === '!') return null
+      const cmd = trimmed.slice(1).trim()
+      return cmd === '' ? null : { cmd }
+    }
+
+    /** Output above this many lines folds behind `… +N lines` by default. */
+    const SHELL_FOLD_LINES = 200
+    /** Lines a collapsed shell row prints before the fold. */
+    const SHELL_HEAD_LINES = 20
+
+    /**
+     * One local shell row as data for the three view models.
+     *
+     * The cell owns no glyph, no colour and no class: it merges the two
+     * streams in arrival order (stdout first, then stderr — the Host gives no
+     * interleaving metadata), strips ANSI, drops the terminator newline, and
+     * reports the fold, the status line and whether the row is an error.
+     * @param shell - `{ cmd, stdout, stderr, status, code, signal, ms, truncated, message, interrupted }`.
+     */
+    function shellCell(shell, translate) {
+      const tr = typeof translate === 'function' ? translate : key => key
+      const state = shell && typeof shell === 'object' ? shell : {}
+      const cmd = String(state.cmd === undefined ? '' : state.cmd)
+      const stdout = stripAnsi(String(state.stdout === undefined ? '' : state.stdout)).replace(/\r/g, '')
+      const stderr = stripAnsi(String(state.stderr === undefined ? '' : state.stderr)).replace(/\r/g, '')
+      const lines = []
+      const push = (body, stream) => {
+        if (body === '') return
+        for (const line of body.split('\n')) lines.push({ text: line, stream })
+      }
+      push(stdout, 'stdout')
+      push(stderr, 'stderr')
+      // A trailing newline terminates the last line; it does not open a blank
+      // one. (`printf 'a\nb\nc'` is three lines, `echo a` is one.)
+      while (lines.length > 0 && lines[lines.length - 1].text === '') lines.pop()
+      const status = String(state.status === undefined ? 'running' : state.status)
+      const killed = status === 'killed' || state.interrupted === true
+      const failed = status === 'error' || status === 'failed'
+      const running = status === 'running'
+      const code = Number.isFinite(Number(state.code)) ? Number(state.code) : 0
+      // A finished command that exited non-zero is an error row too; a start
+      // failure (`failed`) has no code and owns its message instead.
+      const exitError = !running && !failed && !killed && code !== 0
+      const ms = Number.isFinite(Number(state.ms)) ? Math.max(0, Math.round(Number(state.ms))) : 0
+      let footer = ''
+      if (running) footer = tr('shell.running')
+      else if (killed) footer = tr('shell.interrupted')
+      else if (failed) footer = String(state.message === undefined || state.message === '' ? tr('shell.failed') : state.message)
+      else footer = tr('shell.exit', { code, ms })
+      if (state.truncated === true) footer = `${footer} ${tr('shell.truncated')}`
+      const total = lines.length
+      const folded = total > SHELL_FOLD_LINES
+      const visible = folded ? Math.min(SHELL_HEAD_LINES, total) : total
+      const more = folded ? total - visible : 0
+      return {
+        cmd,
+        header: `! ${cmd}`,
+        lines,
+        total,
+        visible,
+        more,
+        moreLabel: more > 0 ? tr('shell.more', { count: more }) : '',
+        status,
+        running,
+        killed,
+        failed,
+        exitError,
+        code,
+        ms,
+        truncated: state.truncated === true,
+        footer,
+      }
+    }
+
     /** Which drop a pointer inside a pane means: `{ mode:'merge' }` on the tab
         strip, `{ mode:'split', side }` inside the 25% edge band, else null
         (invalid: the drop does nothing at all). */
@@ -2029,6 +2116,8 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     paneSplit,
     paneDropAction,
     submitText,
+    parseBang,
+    shellCell,
   }
   return api
 })()
@@ -2325,8 +2414,7 @@ function formatHelp(commands, groups, t, skills) {
     lines.push(`[${t('help.group.other')}]`)
     for (const command of extra) lines.push(`  /${command.name}  ${t(command.hintKey)}`)
   }
-  lines.push('', `[${t('help.group.missing')}]`, `  !  ${t('help.missingShell')}`)
-  lines.push('', t('help.keys'), `  ${t('help.keysList')}`)
+  lines.push('', t('help.keys'), `  ${t('help.keysList')}`, `  ${t('help.bang')}`)
   if (skills.length > 0) lines.push('', `${t('overlay.skills')}: ${skills.slice(0, 8).map(skill => skill.name).join(', ')}${skills.length > 8 ? ' …' : ''}`)
   lines.push('', t('help.tail'))
   return lines
@@ -2344,6 +2432,45 @@ function formatHelp(commands, groups, t, skills) {
       const { setOverlay } = cmd
       const rest = arg.rest
       setOverlay('status')
+    }
+
+    /**
+     * `/shell` — the switch for the local `!command` mode.
+     *
+     * The Host is the only authority: `state` is read back on every call (a
+     * switch flipped in another pane or an older build is never trusted), and
+     * the enabled line is a warning, not a status: a bang command runs on the
+     * user's machine and its output never enters the conversation.
+     */
+    async function runShell(cmd, arg) {
+      const { t, setLocal, shell } = cmd
+      const action = String(arg && arg.rest !== undefined ? arg.rest : '').trim().split(/\s+/)[0].toLowerCase()
+      if (!shell || typeof shell.status !== 'function') return
+      if (action === '' || action === 'status') {
+        const state = await shell.status()
+        const enabled = state && state.enabled === true
+        setLocal(previous => previous.concat({
+          tone: 'dim',
+          text: enabled ? t('shell.statusOn') : t('shell.statusOff'),
+        }))
+        return
+      }
+      if (action === 'on' || action === 'off') {
+        const result = await shell.enable(action === 'on')
+        const enabled = result && result.enabled === true
+        if (action === 'on' && enabled) {
+          setLocal(previous => previous.concat({ tone: 'warn', text: t('shell.enableWarn') }))
+          return
+        }
+        setLocal(previous => previous.concat({
+          tone: result && result.message ? 'error' : 'dim',
+          text: result && result.message
+            ? t('shell.switchFailed', { message: result.message })
+            : (enabled ? t('shell.statusOn') : t('shell.statusOff')),
+        }))
+        return
+      }
+      setLocal(previous => previous.concat({ tone: 'dim', text: t('shell.usage') }))
     }
 
     async function runCost(cmd, arg) {
@@ -2865,6 +2992,7 @@ var COMMAND_SPECS = [
   { name: 'vim', hintKey: 'cmd.vim', group: 'display', order: 10, run: runVim },
   { name: 'jobs', hintKey: 'cmd.jobs', group: 'diag', order: 1, run: runJobs },
   { name: 'probe', hintKey: 'cmd.probe', group: 'diag', order: 2, run: runProbe },
+  { name: 'shell', hintKey: 'cmd.shell', group: 'diag', order: 4, run: runShell },
 ]
 
 // ---------------------------------------------------------------- overlays
@@ -4194,6 +4322,29 @@ var MODE_SHORTCUT = {
 
 var KEY_SPECS = [
   {
+    // A running local shell command owns Ctrl+C and (with no overlay open)
+    // Escape: the kill request is the whole action, the key must not also
+    // clear the draft or stop the model turn.
+    id: 'shellInterrupt',
+    surface: ['textarea', 'window'],
+    beforeComposition: true,
+    when: (ctx, event, surface) => {
+      if (typeof ctx.shellRunning !== 'function' || ctx.shellRunning() !== true) return false
+      // Same ownership rule as every other window key: a foreign input or
+      // another panel's focus never reaches this panel's shell.
+      const mine = surface === 'textarea'
+        || (event.target !== ctx.inputRef.current && ownsWindow(ctx, event))
+      if (!mine) return false
+      if (event.key === 'c' && (event.ctrlKey === true || event.metaKey === true)) return true
+      return event.key === 'Escape' && ctx.overlay === null
+    },
+    run: (ctx, event, surface) => {
+      event.preventDefault()
+      if (surface === 'window' && typeof event.stopPropagation === 'function') event.stopPropagation()
+      ctx.shellKill()
+    },
+  },
+  {
     id: 'pickingEscape',
     surface: ['window'],
     when: (ctx, event) => {
@@ -4868,7 +5019,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.24'
+    const VERSION = '1.0.25'
 
     // ---------------------------------------------------------------------- css
 
@@ -5191,6 +5342,28 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-notice-more { margin: 4px 0 0 16px; border: 0; background: none; color: var(--dsw-alias-label-secondary);
   font: inherit; font-size: 11.5px; line-height: 16px; cursor: pointer; padding: 0; text-decoration: underline; }
 .dsh-cli-notice-more:hover { color: var(--dsw-alias-brand-primary); }
+/* Native mode embeds the host conversation, which cannot carry our local
+   rows; the shell strip floats over its bottom edge instead. */
+.dsh-cli-embed-shells { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 4;
+  max-height: 46%; overflow: auto; padding: 8px 12px; border-radius: 8px;
+  background: var(--dsw-alias-bg-base, #ffffff); border: 1px solid var(--dsw-alias-border-l2);
+  box-shadow: 0 4px 16px var(--dcli-shadow-2); }
+/* Local bang-command rows: command line, output gutter, exit footer. The
+   gutter is 5 columns so a continuation line lines up under the first one. */
+.dsh-cli-shell { margin: 8px 0; font-family: var(--dcli-mono); font-size: 12.5px; line-height: 18px; color: var(--dsw-alias-label-primary); }
+.dsh-cli-shell-cmd { white-space: pre-wrap; word-break: break-word; font-weight: 600; }
+.dsh-cli-shell-out { margin-top: 1px; }
+.dsh-cli-shell-line { display: flex; align-items: flex-start; }
+.dsh-cli-shell-gutter { flex: 0 0 auto; white-space: pre; color: var(--dsw-alias-label-tertiary); user-select: none; }
+.dsh-cli-shell-text { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; word-break: break-word; }
+.dsh-cli-shell-line.is-stderr .dsh-cli-shell-text { color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-shell-foot { display: flex; align-items: flex-start; color: var(--dsw-alias-label-secondary); font-size: 11.5px; }
+.dsh-cli-shell-foot.is-error { color: var(--dsw-alias-state-error-primary); }
+.dsh-cli-shell-foot.is-killed { color: var(--dsw-alias-state-warn-primary); }
+.dsh-cli-shell-more { margin: 2px 0 2px 5px; border: 0; background: none; color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 11.5px; line-height: 16px; cursor: pointer; padding: 0; text-decoration: underline; }
+.dsh-cli-shell-more:hover { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-shell.is-running .dsh-cli-shell-cmd::after { content: ' ●'; color: var(--dsw-alias-state-warn-primary); }
 .dsh-cli-cta { margin-top: 8px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer;
   border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; background: none; color: inherit; }
 .dsh-cli-cta:hover { border-color: var(--dsw-alias-brand-primary); }
@@ -6695,6 +6868,49 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           ])
         }
 
+        /**
+         * A local `!command` row. All three modes share this body: the command
+         * line, the streamed output under the `⎿` gutter (stderr tinted), the
+         * `… +N lines` fold above 200 lines, and the exit/interrupt footer.
+         * Data comes from the pure `CORE.shellCell`; this function only paints.
+         */
+        function renderShell(row, rowKey, variant) {
+          const cell = CORE.shellCell(row && row.shell, t)
+          const open = opened(rowKey)
+          const shown = open ? cell.lines : cell.lines.slice(0, cell.visible)
+          const lines = shown.map((line, index) => h('div', {
+            key: `s${index}`,
+            className: `dsh-cli-shell-line${line.stream === 'stderr' ? ' is-stderr' : ''}`,
+          }, [
+            h('span', { key: 'g', className: 'dsh-cli-shell-gutter' }, index === 0 ? '  \u23BF\u00A0 ' : '     '),
+            h('span', { key: 't', className: 'dsh-cli-shell-text' }, line.text === '' ? '\u00a0' : line.text),
+          ]))
+          const more = cell.more > 0 ? h('button', {
+            key: 'm',
+            type: 'button',
+            className: 'dsh-cli-shell-more',
+            'aria-expanded': open ? 'true' : 'false',
+            onClick: event => { event.stopPropagation(); writeOpen(rowKey, !open) },
+          }, open ? t('row.less') : cell.moreLabel) : null
+          return h('div', {
+            key: `sh${rowKey}`,
+            className: `dsh-cli-shell dsh-cli-shell-${variant}${cell.failed ? ' is-error' : ''}${cell.killed ? ' is-killed' : ''}${cell.running ? ' is-running' : ''}`,
+            'data-shell-cmd': cell.cmd,
+            'data-shell-status': cell.status,
+          }, [
+            h('div', { key: 'c', className: 'dsh-cli-shell-cmd' }, cell.header),
+            lines.length === 0 ? null : h('div', { key: 'o', className: 'dsh-cli-shell-out' }, lines),
+            more,
+            h('div', {
+              key: 'f',
+              className: `dsh-cli-shell-foot${cell.failed || cell.exitError ? ' is-error' : ''}${cell.killed ? ' is-killed' : ''}`,
+            }, [
+              h('span', { key: 'g', className: 'dsh-cli-shell-gutter' }, '     '),
+              h('span', { key: 't' }, `(${cell.footer})`),
+            ]),
+          ])
+        }
+
         /** Write body: line numbers are real (a whole-file write starts at 1). */
         function termWriteBody(content, key, control) {
           const lines = String(content === undefined ? '' : content).replace(/\r/g, '').split('\n')
@@ -6995,6 +7211,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           if (row.tone === 'todo') return renderTodo(row, rowKey, 'log')
           if (row.tone === 'job') return renderLogJob(row, rowKey, now)
           if (row.tone === 'turnend') return renderTurnFail(row, rowKey, 'log')
+          if (row.tone === 'shell') return renderShell(row, rowKey, 'log')
           if (row.turnStats !== undefined) return renderLogTurn(row, rowKey)
           if (row.tone === 'reason') return renderLogThink(row, rowKey)
           if (row.tone === 'tool' || row.tone === 'edit') return renderLogTool(row, rowKey)
@@ -7031,6 +7248,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           if (row.tone === 'todo') return renderTodo(row, rowKey, 'cards')
           if (row.tone === 'job') return renderJobCard(row, rowKey, now)
           if (row.tone === 'turnend') return renderTurnFail(row, rowKey, 'cards')
+          if (row.tone === 'shell') return renderShell(row, rowKey, 'cards')
           if (row.full !== undefined && row.diff === undefined) {
             return h('details', {
               key: `cr${rowKey}`,
@@ -7304,6 +7522,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               index += 1
               continue
             }
+            if (row.tone === 'shell') {
+              nodes.push(renderShell(row, row.rowId, 'native'))
+              index += 1
+              continue
+            }
             if (row.tone === 'user') {
               const text = String(row.text || '').replace(/^\u276F /, '').trim()
               nodes.push(h('div', { key: nextKey(), className: 'dsh-cli-native-user', 'data-turn': turnOf(row) },
@@ -7419,6 +7642,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }
 
       if (embed) {
+        // The host conversation owns the durable transcript, but a local row
+        // (a `/` notice or a `!command`) has no host event behind it: repaint
+        // those here, shell rows through the same renderer as the other modes.
+        const embedLocal = (displayRows || []).filter(row => row && typeof row.rowId === 'string'
+          && (row.rowId.startsWith('local:') || row.rowId.startsWith('shell:')))
+        const embedShells = embedLocal.map((row, index) => {
+          if (row.tone === 'shell') return renderShell(row, row.rowId === undefined ? `shell-embed-${index}` : row.rowId, 'native')
+          return h('div', { key: `lo${index}`, className: 'dsh-cli-native-note' }, stripAnsi(String(row.text || '')))
+        })
         return h('div', {
           className: 'dsh-cli-flow',
           ref: flowRef,
@@ -7430,7 +7662,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const node = event.currentTarget
             pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32
           },
-        }, embed)
+        }, embedShells.length === 0 ? embed : [embed, h('div', {
+          key: 'shells',
+          className: 'dsh-cli-embed-shells',
+        }, embedShells)])
       }
 
       return h(
@@ -8588,6 +8823,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         historyWalk, historyDraft, sentQueued, paletteMoved, historyFor,
         stashFor, pasteStash, query, remoteHits, histScope, targets, tabTitles,
         modelLabel, focus, vim, vimNormal, ids, byId, setLocal, setOverlay, setNotice, setExpanded,
+        shellApi, cwdNow,
         setViewCleared, setVim, setVimNormal, setSessionId, setTabTitles,
         switchSession, canSwitchSession,
         setPickQuery, setPicking, setCursor, setFocus, setAutoPick, setDraft, clearDraftForSession, setPastes,
@@ -8818,7 +9054,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               title: t('status.limits'),
               list: [
                 t('status.limit.rightPanel'),
-                t('status.limit.shell'),
                 t('status.limit.permission'),
                 t('status.limit.rewind'),
               ],
@@ -9104,6 +9339,20 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const text = CORE.stripImageSlots(rawDraft).trim()
           const activePastes = pastes.slice(0, slots).filter(image => image && image.unsaved !== true)
           if (text === '' && activePastes.length === 0) return
+          // A `!command` line is a local shell command, not a prompt: no
+          // history entry, no model request, and the input is cleared here.
+          // It is checked before the session-ready guard so a bang never joins
+          // the pending-prompt queue, and before the history write so
+          // `dsh-cli.history.*` never sees it. `!!x` is not a bang.
+          const bang = CORE.parseBang(text)
+          if (bang !== null && shellApi) {
+            setViewCleared(false)
+            setNotice('')
+            clearDraftForSession(sessionId, text)
+            setPastes([])
+            await shellApi.run(bang.cmd)
+            return
+          }
           const face = faceRef.current
           if (!face || readyIdRef.current !== sessionId) {
             // Queue it: the session may still be opening right after a switch.
@@ -9320,6 +9569,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         submit, commands: COMMAND_SPECS, helpGroups: HELP_GROUPS,
         modelCursor: () => api.modelCursor(),
         isAlive: () => life.isAlive(),
+        shell: shellApi,
+        cwdNow,
       }
       return {
         chooseModel, choosePermission, runningNow, usageNow, pressureNow, breakdownNow, effortNow,
@@ -9488,6 +9739,219 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         /** Set once the user moves the `/` palette highlight, so Enter cannot execute by accident. */
         const paletteMoved = React.useRef(false)
         const [local, setLocal] = React.useState([])
+
+        // -------------------------------------------------- local shell (`!`)
+        // The Host owns execution (`/api/dsh-cli/shell*`); this panel owns one
+        // EventSource per command, one `local` row that the stream appends to,
+        // and the id a Ctrl+C / Esc / unmount has to kill. Nothing here ever
+        // reaches the model: a bang submit never calls `face.prompt`.
+        const shellRef = React.useRef(null)
+        if (shellRef.current === null) shellRef.current = { enabled: null, active: null, seq: 0 }
+        const shellApiRef = React.useRef(null)
+        const SHELL_KEEP = 400 * 1024
+        /** Replace one shell row's payload in place; streaming chunks land here. */
+        function updateShellRow(key, mutate) {
+          if (!life.isAlive()) return
+          setLocal(previous => previous.map(item => {
+            if (!item || item.tone !== 'shell' || item.rowId !== key) return item
+            return { ...item, shell: mutate(item.shell) }
+          }))
+        }
+        /** The Host is the only authority: read the switch back every time. */
+        async function shellStatus() {
+          try {
+            const response = await fetch('/api/dsh-cli/shell/state', { headers: { accept: 'application/json' } })
+            if (!response || !response.ok) throw new Error(`HTTP ${response ? response.status : '?'}`)
+            const payload = await response.json()
+            const enabled = Boolean(payload && payload.ok !== false && payload.enabled === true)
+            shellRef.current.enabled = enabled
+            return { enabled }
+          } catch (error) {
+            shellRef.current.enabled = false
+            return { enabled: false, message: String(error && error.message || error) }
+          }
+        }
+        async function shellEnable(on) {
+          try {
+            const response = await fetch('/api/dsh-cli/shell/enable', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ on: on === true }),
+            })
+            const payload = await response.json().catch(() => null)
+            if (!response.ok || !payload || payload.ok === false) {
+              return { enabled: shellRef.current.enabled === true, message: String(payload && payload.error || `HTTP ${response.status}`) }
+            }
+            const enabled = payload.enabled === true
+            shellRef.current.enabled = enabled
+            return { enabled }
+          } catch (error) {
+            return { enabled: false, message: String(error && error.message || error) }
+          }
+        }
+        /** Ctrl+C / Esc: stop the command, not the turn. */
+        function killShell() {
+          const active = shellRef.current.active
+          if (active === null || active === undefined) return false
+          shellRef.current.active = null
+          active.done = true
+          try { active.source.close() } catch { /* already closed */ }
+          try {
+            fetch('/api/dsh-cli/shell/kill', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id: active.id }),
+            }).catch(() => {})
+          } catch { /* the fetch itself threw */ }
+          updateShellRow(active.key, entry => ({
+            ...entry,
+            status: 'killed',
+            interrupted: true,
+            ms: Math.max(0, Date.now() - Number(entry.startedAt || Date.now())),
+          }))
+          return true
+        }
+        /** Unmount / pane close: never leave an orphan process behind. */
+        function disposeShell() {
+          const active = shellRef.current.active
+          if (active === null || active === undefined) return
+          shellRef.current.active = null
+          active.done = true
+          try { active.source.close() } catch { /* already closed */ }
+          try {
+            fetch('/api/dsh-cli/shell/kill', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id: active.id }),
+              keepalive: true,
+            }).catch(() => {})
+          } catch { /* the fetch itself threw */ }
+        }
+        /**
+         * Run one `!command`.
+         *
+         * 1. read `/state`; disabled means a hint line, never an execution;
+         * 2. POST the command with the pane's cwd (null lets the Host pick);
+         * 3. attach the SSE stream and append every chunk to the same row;
+         * 4. the row's footer becomes the exit line, the error, or `已中断`.
+         */
+        async function runBang(text) {
+          const cmd = String(text === undefined || text === null ? '' : text)
+          if (cmd === '') return
+          const state = await shellStatus()
+          if (!life.isAlive()) return
+          if (!state.enabled) {
+            setLocal(previous => previous.concat({ tone: 'dim', text: t('shell.disabled') }))
+            return
+          }
+          shellRef.current.seq += 1
+          const key = `shell:${Date.now().toString(36)}:${shellRef.current.seq}`
+          setLocal(previous => previous.concat({
+            tone: 'shell',
+            rowId: key,
+            shell: { cmd, stdout: '', stderr: '', status: 'running', truncated: false, startedAt: Date.now() },
+          }))
+          let id = ''
+          try {
+            const response = await fetch('/api/dsh-cli/shell', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ cmd, cwd: cwdRef.current || null }),
+            })
+            const payload = await response.json().catch(() => null)
+            if (!life.isAlive()) return
+            if (!response.ok || !payload || payload.ok === false) {
+              const raw = String(payload && payload.error || `HTTP ${response.status}`)
+              updateShellRow(key, entry => ({
+                ...entry,
+                status: 'error',
+                message: raw === 'shell-disabled' ? t('shell.disabled') : raw,
+                ms: Math.max(0, Date.now() - Number(entry.startedAt || Date.now())),
+              }))
+              return
+            }
+            id = payload.id === undefined || payload.id === null ? '' : String(payload.id)
+            if (id === '') {
+              updateShellRow(key, entry => ({ ...entry, status: 'error', message: t('shell.failed') }))
+              return
+            }
+          } catch (error) {
+            if (!life.isAlive()) return
+            updateShellRow(key, entry => ({ ...entry, status: 'error', message: String(error && error.message || error) }))
+            return
+          }
+          if (typeof EventSource !== 'function') {
+            updateShellRow(key, entry => ({ ...entry, status: 'error', message: t('shell.streamLost') }))
+            return
+          }
+          let source
+          try {
+            source = new EventSource(`/api/dsh-cli/shell/stream?id=${encodeURIComponent(id)}`)
+          } catch (error) {
+            updateShellRow(key, entry => ({ ...entry, status: 'error', message: String(error && error.message || error) }))
+            return
+          }
+          const active = { id, key, source, done: false }
+          shellRef.current.active = active
+          const finish = outcome => {
+            if (active.done) return
+            active.done = true
+            try { source.close() } catch { /* already closed */ }
+            if (shellRef.current.active === active) shellRef.current.active = null
+            updateShellRow(key, entry => ({ ...entry, ...outcome }))
+          }
+          const append = (stream, chunk) => {
+            if (active.done || chunk === '') return
+            updateShellRow(key, entry => {
+              const name = stream === 'stderr' ? 'stderr' : 'stdout'
+              const next = `${String(entry[name] || '')}${chunk}`
+              return { ...entry, [name]: next.length > SHELL_KEEP ? next.slice(next.length - SHELL_KEEP) : next }
+            })
+          }
+          source.addEventListener('chunk', event => {
+            if (!life.isAlive() || active.done) return
+            let data = null
+            try { data = JSON.parse(event.data) } catch { return }
+            if (!data || typeof data !== 'object') return
+            append(data.stream === 'stderr' ? 'stderr' : 'stdout', String(data.text === undefined ? '' : data.text))
+          })
+          source.addEventListener('exit', event => {
+            let data = {}
+            try { data = JSON.parse(event.data) || {} } catch { data = {} }
+            finish({
+              status: 'done',
+              code: Number.isFinite(Number(data.code)) ? Number(data.code) : 0,
+              signal: data.signal === undefined ? null : data.signal,
+              ms: Number.isFinite(Number(data.ms)) ? Math.max(0, Math.round(Number(data.ms))) : 0,
+              truncated: data.truncated === true,
+              message: '',
+            })
+          })
+          source.addEventListener('error', event => {
+            // A named `error` event carries a payload; a transport failure does
+            // not. The first one is the Host's message, the second a dead pipe.
+            if (event && typeof event.data === 'string' && event.data !== '') {
+              let data = {}
+              try { data = JSON.parse(event.data) || {} } catch { data = {} }
+              finish({ status: 'failed', message: String(data.message || t('shell.failed')) })
+              return
+            }
+            if (source.readyState === 2) finish({ status: 'failed', message: t('shell.streamLost') })
+          })
+        }
+        const shellApi = {
+          status: shellStatus,
+          enable: shellEnable,
+          run: runBang,
+          kill: killShell,
+          dispose: disposeShell,
+          running: () => shellRef.current.active !== null,
+        }
+        shellApiRef.current = shellApi
+        React.useEffect(() => () => {
+          if (shellApiRef.current !== null) shellApiRef.current.dispose()
+        }, [])
+
         const [tabTitles, setTabTitles] = React.useState({})
         /** `Ctrl+S` inside the history overlay cycles these three scopes. */
         /** `/focus` hides tools and thinking, remembered per session. */
@@ -10229,6 +10693,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         const actionApi = {
           t, ctx, sessions, props, fixedSessionId, faceRef, readyIdRef, pendingRef, panelIdRef,
+          shellApi, cwdNow: () => cwdRef.current,
           sessionId, entries, displayRows, allRows, rows, summary, title, ids, byId,
           local, skills, PROBLEMS, TABS, VERSION, branchEchoRef, life, cwdRef,
           queued, pastes, getDraft: draft.get, targets, tabTitles, remoteHits, histScope, query,
@@ -10553,6 +11018,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           sole: () => panelMounted <= 1,
           runningNow, commands: COMMANDS, hostCommands, skills, query, cursor,
           modelCursor, lightbox, closeImage, stepImage, paletteMoved, overlayView,
+          shellRunning: () => shellRef.current.active !== null,
+          shellKill: () => killShell(),
           dispatchOverlayKey: (id, event) => dispatchOverlayKey(id, event, overlayView),
         }
         keyCtxRef.current = keyCtx
@@ -11070,6 +11537,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'cmd.vim': 'toggle vim keys (Esc · hjkl · x · i/a)',
         'cmd.jobs': 'probe host projections for jobs and agents',
         'cmd.probe': 'list session methods and snapshot keys',
+        'cmd.shell': 'local shell for !command (status / on / off)',
+        'shell.statusOn': 'shell: enabled',
+        'shell.statusOff': 'shell: disabled',
+        'shell.enableWarn': 'Local shell enabled: a !command runs directly on this machine. Its output stays out of the conversation context.',
+        'shell.disabled': 'shell is off — type /shell on to enable it',
+        'shell.running': 'running…',
+        'shell.exit': 'exit {code} · {ms}ms',
+        'shell.interrupted': 'interrupted',
+        'shell.failed': 'the command could not be started',
+        'shell.truncated': '(output truncated)',
+        'shell.more': '… +{count} lines',
+        'shell.usage': 'usage: /shell [status|on|off]',
+        'shell.switchFailed': 'shell switch failed: {message}',
+        'shell.streamLost': 'the output stream closed unexpectedly',
+        'help.bang': '!command  run a command in the local shell (/shell on)',
+        'row.shell': 'shell',
         'cmd.noJobs': 'the host exposes none of: jobs, tasks, subagents, plan',
         'cmd.vimOn': 'vim keys on — Esc for normal mode',
         'cmd.vimOff': 'vim keys off',
@@ -11203,7 +11686,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'status.limits': 'limits',
         'status.notExposed': 'not exposed by the host',
         'status.limit.rightPanel': 'right panel is per-session; paths preview inside the panel',
-        'status.limit.shell': '! shell mode: needs a new host execution route (not implemented)',
         'status.limit.permission': 'Shift+Tab permission cycle: the host exposes no write path',
         'status.limit.rewind': 'file-level rewind: no file snapshots, /rewind forks the session only',
         'help.group.session': 'session',
@@ -11212,7 +11694,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'help.group.diag': 'diagnostics',
         'help.group.other': 'other',
         'help.group.missing': 'not implemented',
-        'help.missingShell': '! shell mode — requires a new host execution route, deliberately out of scope',
         'cmd.branch': 'branch at the end of this conversation',
         'cmd.usage': 'cost and usage summary',
         'cmd.context': 'what fills the context',
@@ -11400,6 +11881,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'cmd.vim': '切换 vim 键位（Esc · hjkl · x · i/a）',
         'cmd.jobs': '探测宿主的后台任务/子代理投影',
         'cmd.probe': '列出会话方法与快照字段',
+        'cmd.shell': '本地 shell 开关（status / on / off），配 !命令 使用',
+        'shell.statusOn': 'shell：已启用',
+        'shell.statusOff': 'shell：未启用',
+        'shell.enableWarn': '已启用本地 shell：输入 !命令 将直接在你的机器上执行，输出不进对话上下文',
+        'shell.disabled': 'shell 未启用，输入 /shell on 开启',
+        'shell.running': '运行中…',
+        'shell.exit': '退出码 {code} · {ms}ms',
+        'shell.interrupted': '已中断',
+        'shell.failed': '命令未能启动',
+        'shell.truncated': '（输出已截断）',
+        'shell.more': '… 另有 {count} 行',
+        'shell.usage': '用法：/shell [status|on|off]',
+        'shell.switchFailed': 'shell 切换失败：{message}',
+        'shell.streamLost': '输出流异常断开',
+        'help.bang': '!命令  在本地 shell 里执行（/shell on 开启）',
+        'row.shell': 'shell',
         'cmd.noJobs': '宿主未暴露 jobs / tasks / subagents / plan 中的任何一项',
         'cmd.vimOn': 'vim 键位已开启 — Esc 进入普通模式',
         'cmd.vimOff': 'vim 键位已关闭',
@@ -11533,7 +12030,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'status.limits': '限制',
         'status.notExposed': '宿主未暴露',
         'status.limit.rightPanel': '右栏按会话隔离，路径只在面板内预览',
-        'status.limit.shell': '! shell 模式：需新增宿主执行路由（未实现）',
         'status.limit.permission': 'Shift+Tab 权限轮换：宿主未暴露写接口',
         'status.limit.rewind': '文件级回滚：无文件快照，/rewind 只分叉会话',
         'help.group.session': '会话',
@@ -11542,7 +12038,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'help.group.diag': '诊断',
         'help.group.other': '其他',
         'help.group.missing': '未实现',
-        'help.missingShell': '! shell 模式 — 需新增宿主执行路由，本轮明确不做',
         'cmd.branch': '在当前位置分叉会话',
         'cmd.usage': '成本与用量汇总',
         'cmd.context': '上下文占用明细',

@@ -258,6 +258,28 @@ function build(mode, options = {}) {
   // Only the in-column View effect touches the DOM; that is all we need.
   globalThis.document = { body: { classList: { add() {}, remove() {} } } }
   // Dropped images are read through FileReader; the browser API is not in Node.
+  // The local `!command` transport. One fake stream per command; the test
+  // drives `chunk` / `exit` and audits the kill requests the panel sent.
+  const shellSources = []
+  const shellPosts = []
+  const shellKills = []
+  globalThis.EventSource = class {
+    constructor(url) {
+      this.url = String(url)
+      this.listeners = {}
+      this.readyState = 0
+      shellSources.push(this)
+    }
+    addEventListener(type, handler) {
+      if (!Array.isArray(this.listeners[type])) this.listeners[type] = []
+      this.listeners[type].push(handler)
+    }
+    close() { this.readyState = 2 }
+    emit(type, payload) {
+      const event = { data: payload === undefined ? '' : JSON.stringify(payload) }
+      for (const handler of this.listeners[type] || []) handler(event)
+    }
+  }
   globalThis.FileReader = class {
     readAsDataURL(file) {
       this.result = `data:${file && file.type ? file.type : 'image/png'};base64,${options.imageBase64 || 'QUJD'}`
@@ -266,8 +288,26 @@ function build(mode, options = {}) {
   }
   let captured = options.module || null
   globalThis.window = { __ModuleLoader__: { load: m => { captured = m } }, addEventListener: () => {}, removeEventListener: () => {} }
-  globalThis.fetch = async input => {
+  globalThis.fetch = async (input, init) => {
     const url = String(input)
+    if (url.includes('/api/dsh-cli/shell/state')) {
+      if (options.shellStateFails === true) return { ok: false, status: 500, json: async () => ({ ok: false }) }
+      return { ok: true, status: 200, json: async () => ({ ok: true, enabled: options.shellEnabled === true }) }
+    }
+    if (url.includes('/api/dsh-cli/shell/enable')) {
+      const body = JSON.parse(String(init && init.body || '{}'))
+      return { ok: true, status: 200, json: async () => ({ ok: true, enabled: body.on === true }) }
+    }
+    if (url.includes('/api/dsh-cli/shell/kill')) {
+      shellKills.push(JSON.parse(String(init && init.body || '{}')))
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+    if (/\/api\/dsh-cli\/shell$/.test(url)) {
+      if (options.shellStartFails === true) return { ok: false, status: 403, json: async () => ({ ok: false, error: 'shell-disabled' }) }
+      const body = JSON.parse(String(init && init.body || '{}'))
+      shellPosts.push(body)
+      return { ok: true, status: 200, json: async () => ({ ok: true, id: options.shellId || 'sh-1' }) }
+    }
     if (url.includes('/api/dsh-cli/search')) {
       return {
         ok: true,
@@ -470,6 +510,9 @@ function build(mode, options = {}) {
     getInputKeyHandlers: () => inputKeyHandlers,
     getElements: () => elements,
     getPrompts: () => prompts,
+    shellSources,
+    shellPosts,
+    shellKills,
     /** Run the updaters a deferred build queued during the last dispatch. */
     flushUpdates: react.flush,
     hostCommands,
@@ -636,12 +679,12 @@ if (process.env.STATUS_SHOTS === '1') {
   writeShot('dsh-status-fail', failHtml)
 }
 
-// `/help` is grouped and names the unimplemented shell mode.
+// `/help` is grouped and documents the local `!command` mode.
 const helpBuilt = build('log')
 const helpHtml = runCommand(helpBuilt, '/help')
 expect('/help must group the session commands', helpHtml.includes('help.group.session'))
 expect('/help must group the diagnostics commands', helpHtml.includes('help.group.diag'))
-expect('/help must say that ! shell mode is not implemented', helpHtml.includes('help.missingShell'))
+expect('/help must document !command as a local shell command', helpHtml.includes('help.bang'))
 
 // `/focus` keeps the last prompt and its answer only.
 const focusBuilt = build('native')
@@ -2495,6 +2538,123 @@ const newlineText = newlinePrompts.length > 0 ? String(newlinePrompts[newlinePro
 expect('N1: the submitted prompt keeps its two newlines', (newlineText.match(/\n/g) || []).length === 2)
 expect('N1: the submitted lines are in order', newlineText === 'line-A\nline-B\nline-C')
 expect('N1: the submitted prompt is not folded into one line', !newlineText.includes('line-A line-B'))
+
+// O1–O7 (1.0.25): the local `!command` row. The transport is faked at the
+// `fetch`/`EventSource` boundary, so this exercises the real submit guard, the
+// real stream consumer and the real three-mode renderer — no mock of ours.
+const nextTick = () => new Promise(resolve => setTimeout(resolve, 0))
+const shellRows = built => built.getElements().filter(node => node.type === 'div'
+  && typeof node.props.className === 'string' && node.props.className.includes('dsh-cli-shell dsh-cli-shell-'))
+const submitRaw = (built, text) => {
+  typeOnly(built, text)
+  pressEnter(built)
+  return built
+}
+
+await (async () => {
+  // O1: disabled → a hint row, no execution, no model request, input cleared.
+  const offRun = build('log', { shellEnabled: false })
+  offRun.rerender()
+  submitRaw(offRun, '!pwd')
+  await nextTick()
+  const offHtml = offRun.rerender()
+  expect('O1: a disabled shell prints the hint row', offHtml.includes('shell.disabled'))
+  expect('O1: a disabled bang never reaches the model', offRun.getPrompts().length === 0)
+  expect('O1: a disabled bang starts no process', offRun.shellPosts.length === 0 && offRun.shellSources.length === 0)
+  const offArea = textareaOf(offRun)
+  expect('O1: a disabled bang clears the input', offArea === undefined || String(offArea.props.value || '') === '')
+  expect('O1: a bang is not written to prompt history', !Array.from(offRun.written.keys()).some(key => key.includes('dsh-cli.history')))
+
+  // O2: `!!x` is an ordinary prompt, not a bang.
+  const bangRun = build('log')
+  bangRun.rerender()
+  submitRaw(bangRun, '!!x')
+  await nextTick()
+  bangRun.rerender()
+  expect('O2: a double bang stays a prompt', bangRun.getPrompts().length === 1
+    && String(bangRun.getPrompts()[0].text) === '!!x'
+    && bangRun.shellPosts.length === 0)
+
+  // O3: enabled → the command line, streamed stdout and the exit footer.
+  const run = build('log', { shellEnabled: true })
+  run.rerender()
+  submitRaw(run, '  !pwd  ')
+  await nextTick()
+  let html = run.rerender()
+  expect('O3: the command line is painted', html.includes('! pwd'))
+  expect('O3: the command row is running', shellRows(run).length === 1
+    && shellRows(run)[0].props['data-shell-status'] === 'running')
+  expect('O3: the Host received the trimmed command and the pane cwd',
+    run.shellPosts.length === 1 && run.shellPosts[0].cmd === 'pwd' && run.shellPosts[0].cwd === '/tmp/demo')
+  expect('O3: a bang never reaches the model', run.getPrompts().length === 0)
+  expect('O3: one SSE stream is opened for the id', run.shellSources.length === 1
+    && run.shellSources[0].url.includes('/api/dsh-cli/shell/stream?id=sh-1'))
+  const stream = run.shellSources[0]
+  stream.emit('chunk', { stream: 'stdout', text: '/tmp/demo\n' })
+  html = run.rerender()
+  expect('O3: a stdout chunk lands in the row', html.includes('/tmp/demo'))
+  stream.emit('chunk', { stream: 'stderr', text: 'warn: beep\n' })
+  html = run.rerender()
+  expect('O4: stderr keeps its own class', html.includes('dsh-cli-shell-line is-stderr'))
+  expect('O4: stderr text is painted', html.includes('warn: beep'))
+  stream.emit('exit', { code: 0, signal: null, ms: 12, truncated: false })
+  html = run.rerender()
+  expect('O3: the exit footer replaces the running line', shellRows(run)[0].props['data-shell-status'] === 'done')
+  expect('O3: the exit footer carries the code and the duration', html.includes('shell.exit'))
+  expect('O3: the closed stream is closed', stream.readyState === 2)
+
+  // O5: a 250-line output folds and expands from the same row.
+  const foldRun = build('log', { shellEnabled: true })
+  foldRun.rerender()
+  submitRaw(foldRun, '!seq 250')
+  await nextTick()
+  foldRun.rerender()
+  const foldStream = foldRun.shellSources[0]
+  foldStream.emit('chunk', { stream: 'stdout', text: Array.from({ length: 250 }, (_, index) => `row ${index + 1}`).join('\n') })
+  let foldHtml = foldRun.rerender()
+  const lineCount = foldHtml => (foldHtml.match(/class="dsh-cli-shell-line/g) || []).length
+  expect('O5: a long output starts folded', lineCount(foldHtml) === 20)
+  const moreButton = foldRun.getElements().find(node => node.type === 'button' && node.props.className === 'dsh-cli-shell-more')
+  expect('O5: the fold button exists and is collapsed', moreButton !== undefined && moreButton.props['aria-expanded'] === 'false')
+  if (moreButton !== undefined) {
+    moreButton.props.onClick({ stopPropagation() {} })
+    foldHtml = foldRun.rerender()
+    expect('O5: expanding paints every line', lineCount(foldHtml) === 250 && foldHtml.includes('row 250'))
+    const closeButton = foldRun.getElements().find(node => node.type === 'button' && node.props.className === 'dsh-cli-shell-more')
+    expect('O5: the expansion state is per row', closeButton !== undefined && closeButton.props['aria-expanded'] === 'true')
+  }
+  foldStream.emit('exit', { code: 0, signal: null, ms: 5, truncated: true })
+  foldHtml = foldRun.rerender()
+  expect('O5: truncation is reported in the footer', foldHtml.includes('shell.truncated'))
+
+  // O6: Ctrl+C kills the process, marks the row and never stops the turn.
+  const killRun = build('log', { shellEnabled: true })
+  killRun.rerender()
+  submitRaw(killRun, '!sleep 5')
+  await nextTick()
+  killRun.rerender()
+  const handler = killRun.getKeyHandlers()[0]
+  handler.props.onKeyDown({ key: 'c', ctrlKey: true, metaKey: false, nativeEvent: {}, preventDefault() {} })
+  const killHtml = killRun.rerender()
+  expect('O6: Ctrl+C sends one kill with the stream id',
+    killRun.shellKills.length === 1 && killRun.shellKills[0].id === 'sh-1')
+  expect('O6: the row says it was interrupted', killHtml.includes('is-killed') && killHtml.includes('shell.interrupted'))
+  expect('O6: Ctrl+C does not cancel the turn', killRun.cancels.length === 0)
+  expect('O6: the stream is closed after the kill', killRun.shellSources[0].readyState === 2)
+
+  // O7: the three modes paint the same row.
+  for (const mode of ['native', 'cards', 'log']) {
+    const modeRun = build(mode, { shellEnabled: true })
+    modeRun.rerender()
+    submitRaw(modeRun, '!pwd')
+    await nextTick()
+    const modeHtml = modeRun.rerender()
+    expect(`O7: ${mode} paints the command line`, modeHtml.includes('! pwd') && modeHtml.includes(`dsh-cli-shell-${mode}`))
+  }
+})()
+
+expect('O8: unmount disposes the live stream and kills the process', SRC.includes('shellApiRef.current.dispose()')
+  && SRC.includes('keepalive: true'))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

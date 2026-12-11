@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.23" src="https://img.shields.io/badge/release-v1.0.24-blue?style=flat-square">
+  <img alt="release v1.0.25" src="https://img.shields.io/badge/release-v1.0.25-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="1,259 test assertions" src="https://img.shields.io/badge/tests-1259%20assertions-brightgreen?style=flat-square">
+  <img alt="1,324 test assertions" src="https://img.shields.io/badge/tests-1324%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@ It is a real, iterated plugin: 1.0.0 is the first public release and corresponds
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel demo: prompt, markdown table and code copy, Ctrl+R history search, / palette, ? key sheet, cards/log/native modes" width="900">
 </p>
 
-A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.24`.
+A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.25`.
 
 | Cards mode | Log mode |
 | --- | --- |
@@ -69,13 +69,14 @@ Cards and log are projections of one row model (`buildRows`); native is the host
 
 ### Keyboard first
 
-`KEY_SPECS` holds **19** bindings. The ones you will use hourly:
+`KEY_SPECS` holds **21** bindings. The ones you will use hourly:
 
 | Binding | What it does |
 | --- | --- |
 | `Ctrl+R` (macOS) / `Ctrl+Shift+R` | Reverse history search across sessions, with relative timestamps and a preview pane; `Ctrl+S` cycles the scope *everywhere → session → project* while the search is open |
 | `Opt+P` / `Alt+P` | Model picker (the handler also accepts the `π` some macOS layouts emit) |
 | `Esc` / `Esc Esc` | A single `Esc` opens a 500 ms window and nothing else; the second press cancels a running turn, or clears an idle draft |
+| `Ctrl+C` / `Esc` | While a `!command` runs: interrupt the local shell job (`Esc` only when no overlay is open) |
 | `Ctrl+O` | Expand or collapse every foldable row, diff rows included |
 | `Ctrl+G` | Jump to a turn (turn list overlay) |
 | `Ctrl+T` | Todos overlay |
@@ -95,6 +96,16 @@ The full table is under [Usage](#usage).
 - **`/` opens the command palette** (built-in commands plus host commands and skills); `Tab` completes the highlighted entry, `Enter` runs a full `/command` immediately.
 - **`@` completes file paths** through the host's workspace directory service (when the host does not expose it, the overlay says so instead of failing silently), and a clicked path is previewed inside the panel with line and byte counts — directories and missing paths say so.
 
+### Local shell (`!command`)
+
+`/shell status|on|off` is the switch. The host is the only authority — every `!` line reads the switch back before running — and the switch file (`~/.dsh/profiles/desktop/dsh-cli.shell.json`) is **fail-closed**: missing, corrupt or unreadable means off. While it is off a `!` line only prints `shell is off — type /shell on to enable it`; nothing runs and no prompt is sent.
+
+A `!command` line runs on your machine through five host routes: `GET /api/dsh-cli/shell/state`, `POST /api/dsh-cli/shell/enable`, `POST /api/dsh-cli/shell`, `GET /api/dsh-cli/shell/stream?id=` and `POST /api/dsh-cli/shell/kill`. The host runs `/bin/bash -lc <cmd>` detached in the pane's cwd, caps output at **1 MB**, kills a job after **300 s**, and kills it with **SIGKILL** as soon as the stream drops. The command line and its output live in the transcript only: they never enter the conversation context, never call `prompt`, and never write `dsh-cli.history.*`. Only a single leading `!` counts — `!!x` and a lone `!` are ordinary prompts.
+
+The row is painted by `renderShell` in all three modes: `chunk` events append to the same row as they arrive, and `exit` / `error` close out the footer. The command line is `! pwd`, output sits under the `  ⎿  ` gutter, stderr uses the error colour, and the footer is `(exit 0 · 12ms)` in the secondary colour; a non-zero exit or a failed start turns the footer red, and hitting the 1 MB cap appends `(output truncated)`. Above **200** output lines the row keeps the first 20 and folds the rest behind `… +N lines`.
+
+While a command runs, `Ctrl+C` — or `Esc` when no overlay is open — sends the kill request and the footer becomes `(interrupted)`; closing the pane closes the `EventSource` and sends a `keepalive` kill, so no orphan process is left behind. `/shell on` prints a warning line: `Local shell enabled: a !command runs directly on this machine. Its output stays out of the conversation context.`
+
 ### A local queue
 
 Messages sent while a turn is running are queued locally, not dropped into the session. At the end of the turn the queue is merged into one message — entries separated by a blank line — and delivered in order. Each queued line can also be sent on its own right away or deleted (`Ctrl+Enter` sends the first queued line). A row is retired only after its prompt call succeeds, and a per-row guard stops a double send.
@@ -103,7 +114,8 @@ Messages sent while a turn is running are queued locally, not dropped into the s
 
 The plugin also registers a small host half:
 
-- **Five exact routes** — `/api/dsh-cli/search`, `/attachment`, `/commands`, `/file`, `/catalog`.
+- **Ten exact routes** — the original five `/api/dsh-cli/search`, `/attachment`, `/commands`, `/file`, `/catalog`, plus the five local-shell routes (`/shell/state`, `/shell/enable`, `/shell`, `/shell/stream`, `/shell/kill`).
+- **The local shell is opt-in and fail-closed** — the switch is the plugin's own `dsh-cli.shell.json`, never the host configuration; a missing, corrupt or unreadable file means disabled.
 - **`/file` is whitelisted**: only regular files whose `realpath` lands under `$HOME`, the host's current working directory, or `/tmp` are served. Anything else is `403`; directories, FIFOs and devices are `400`; files above **256 KiB** are `413`; errors echo the basename only.
 - **`/search` scans, it does not index**: it walks the session store for the last **30 days** (up to **150** files per query, **60** hits with at most 3 per session, **8 MB** decompressed per file) and reports `truncated` when a file hits the cap.
 - The client bundle is a **single file with no dependencies and no build step**; React is injected by the host. That is the platform contract in the manifest, not a style choice.
@@ -127,13 +139,13 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **Reloading the page is not enough.** The client plugin is read once at app start, so a changed `client.js` only appears after a full quit-and-relaunch. If a code change seems to have no effect, this is why.
 
-**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.24` in this release.
+**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.25` in this release.
 
 ## Usage
 
 ### Keyboard
 
-`KEY_SPECS` has 19 rows; four of them are dispatch rules (the picker `Esc`, the overlay `Esc` outside the composer, per-overlay keys, and the image-preview keys) rather than standalone shortcuts, and they are listed here so the count matches the registry.
+`KEY_SPECS` has 21 rows; five of them are dispatch rules (the picker `Esc`, the overlay `Esc` outside the composer, per-overlay keys, the image-preview keys, and the shell-interrupt rule) rather than standalone shortcuts, and they are listed here so the count matches the registry.
 
 | # | Binding | Surface | What it does |
 | --- | --- | --- | --- |
@@ -156,10 +168,12 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | 17 | `Enter` | composer | Send; `\`+`Enter` and `Shift+Enter` insert a newline |
 | 18 | `Esc` `Esc` | composer | 500 ms window; the second press cancels a running turn or clears an idle draft |
 | 19 | `Esc` / `←` / `→` | preview layer | Close the large image, or step between the images of one message |
+| 20 | `Ctrl+Shift+M` | composer, window | Cycle the transcript mode: native → cards → log |
+| 21 | `Ctrl+C` / `Esc` | composer, window | Interrupt a running local `!command` (`Esc` only while no overlay is open) |
 
 ### Slash commands
 
-24 built-in commands, grouped the way `/help` groups them. Any other `/line` is handed to the host's command registry.
+25 built-in commands, grouped the way `/help` groups them. Any other `/line` is handed to the host's command registry.
 
 **Session (7)**
 
@@ -196,7 +210,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | --- | --- |
 | `/help` | List commands, grouped |
 
-**Diagnostics (4)**
+**Diagnostics (5)**
 
 | Command | What it does |
 | --- | --- |
@@ -204,6 +218,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | `/jobs` | Probe host projections for jobs and subagents |
 | `/probe` | List session methods and snapshot keys |
 | `/init` | Draft a project brief prompt |
+| `/shell` | Local shell switch for `!command`: `status`, `on`, `off` |
 
 ## Compatibility and limits
 
@@ -214,7 +229,6 @@ These are host boundaries, not open bugs. They are listed so nobody promises oth
 | Cross-session search is a file scan | DSH exposes no global index; `/api/dsh-cli/search` walks the last 30 days of session files and flags `truncated` |
 | A path click does not open the right rail | The right rail is bound per session; opening it from the panel would evict the CLI surface, so preview happens in-panel |
 | `/compact` and `Shift+Tab` permission cycling are unavailable | The host exposes no write channel for them |
-| No `!` shell mode | It would need a new host execution route; the security surface was deliberately not widened |
 | `/usage` shows tokens, not money | The host exposes a token projection only |
 | Reasoning blocks report characters, not durations | The event stream carries no reasoning start/end timestamps |
 | No file-level rewind | There are no file snapshots; rewinding branches the conversation |
@@ -234,13 +248,13 @@ node scripts/verify-history.mjs --port 52050 --token <tok>  # real browser: Ctrl
 ## Architecture
 
 ```
-index.js    host half: probe command, 5 exact routes, /file whitelist
+index.js    host half: probe command, 10 exact routes, /file whitelist
 client.js   client half: pure core, four registries, React components, apply()
 search.js   host-side cross-session search (8 MB cap per file)
 ```
 
 - **`CORE`** — a top-level IIFE with no React, DOM or host access: text/clip helpers, the neutral `buildRows` cells and the three view-model builders, `ansiSegments`, markdown rendering. Node can `import('./client.js')` and read `globalThis.__DSH_CLI_CORE__`, so the tests exercise the same functions the panel runs.
-- **Four registries** — `MODES` (3), `COMMAND_SPECS` (24), `OVERLAY_SPECS` (11), `KEY_SPECS` (20). They hold no panel state; every runner receives an explicit context built per render.
+- **Four registries** — `MODES` (3), `COMMAND_SPECS` (25), `OVERLAY_SPECS` (11), `KEY_SPECS` (21). They hold no panel state; every runner receives an explicit context built per render.
 - **`useAlive`** — one lifecycle gate; async paths (`openResource`, model catalog, session create/fork, `/commands`, `/catalog`) check it before `setState`, so an unmounted pane cannot write.
 - **`rowsOfEntry` / `buildRows`** — the shared data layer: neutral cells plus a stable `rowId`. Cards and log build their own rows (`buildCardRows` / `buildLogRows`) and render them; expansion state is one Set per mode. Native embeds the host Conversation (`renderFactorySlot('conversation.content', { variant: 'embedded' })` under a pane-owned `SessionProvider`) and keeps `renderNative` as the fallback.
 - **Single file, no dependencies, no build step** — the manifest contract; React is injected by the host. The module has dual exits so the same file serves the browser and Node tests.
@@ -249,18 +263,18 @@ search.js   host-side cross-session search (8 MB cap per file)
 
 | Metric | Value | Source |
 | --- | --- | --- |
-| Release | 1.0.24 | this release |
-| Test assertions | **1,259** — core 351, registry 478, render 430 | `npm run check`; render count per `test/render.mjs` |
+| Release | 1.0.25 | this release |
+| Test assertions | **1,324** — core 376, registry 488, render 460 | `npm run check`; render count per `test/render.mjs` |
 | Claude Code parity, slash commands | **65.7 %** (23 of 35 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Claude Code parity, shortcuts | **84.6 %** (11 of 13 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Transcript modes | 3 — native, cards, log | `MODES` |
 | Panes per window | up to 9 (3×3) | `client.js` split limit |
-| Host routes | 5 | `index.js` |
-| Built-in slash commands | 24 | `COMMAND_SPECS` |
+| Host routes | 10 | `index.js` |
+| Built-in slash commands | 25 | `COMMAND_SPECS` |
 | Overlays | 11 | `OVERLAY_SPECS` |
-| Keyboard bindings | 20 | `KEY_SPECS` |
-| `client.js` | 12,241 lines | `wc -l` |
-| Translation keys | 243 | `test/smoke.mjs` |
+| Keyboard bindings | 21 | `KEY_SPECS` |
+| `client.js` | 12,736 lines | `wc -l` |
+| Translation keys | 249 | `test/smoke.mjs` |
 
 Counts live in the table above, are updated by hand with each release, and are verified in CI; run `npm run check` for what this checkout actually produces.
 
@@ -272,7 +286,7 @@ Reproduce the numbers:
 npm run check
 ```
 
-It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 1,259 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
+It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 1,324 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
 
 ## Community
 

@@ -45,12 +45,13 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 
 ## 项目要点（派单时要给 agent 的最小上下文）
 
-- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.24**。
+- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.25**。
 - 装载方式：软链进 `~/.dsh/profiles/desktop/node_modules/dsh-cli-panel`；改完需完全退出应用再开。
-- 代码：`client.js`（面板/transcript/输入/浮层/状态行）、`index.js`（Host：5 条 exact 路由 + `/file` 白名单）、`search.js`（跨会话搜索，每会话最多 3 条 + `sourceKind`，8MB 解压上限）。
+- 代码：`client.js`（面板/transcript/输入/浮层/状态行）、`index.js`（Host：10 条 exact 路由，含 5 条 `/api/dsh-cli/shell*` + `/file` 白名单）、`search.js`（跨会话搜索，每会话最多 3 条 + `sourceKind`，8MB 解压上限）。
+- 本地 shell（1.0.25）：`!命令` 由 Host 执行（`bash -lc`、detached、输出上限 1MB、超时 300s、客户端断开即 SIGKILL），开关在插件自己的 `~/.dsh/profiles/desktop/dsh-cli.shell.json`，fail-closed；命令行与输出只进 transcript，不进对话上下文、不写输入历史；`/shell status|on|off` 切换。
 - 架构骨架：顶层纯核心 `CORE` IIFE（无 React，可被 Node 直接 import）+ 四张注册表 `MODES`/`COMMAND_SPECS`/`OVERLAY_SPECS`/`KEY_SPECS` + `useAlive` 生命周期门 + 中性 cell 层（`rowsOfEntry`/`buildRows`，只出数据与稳定 `rowId`）+ 卡片／日志各自的 `build*Rows` 与 `render*`，展开状态三份（`expanded.{native,cards,log}`）。**native 模式改为嵌入宿主 Conversation**（`renderFactorySlot('conversation.content', {variant:'embedded'})`，pane 持有 `sessions.retain(..., {source:'cliEmbed'})` 引用），宿主席位不可用/抛错/变体变化时回落 `renderNative`（本轮保留，下一轮再删）；`?cliEmbed=0` 或 `localStorage['dsh-cli.embed']='0'` 强制回落。模式切换器在 composer 底栏右侧（模型芯片左边），窄窗收成 `▾` 菜单，`Ctrl+Shift+M` 循环切换。
 - 安全边界：`/api/dsh-cli/file` 只允许 `$HOME`/host cwd/`/tmp` 三处 realpath 下的普通文件，越权 403、超大 413、目录 400，错误只回显 basename。
-- 已知限制（不是 bug，别去"修"）：`!` shell 模式、`/compact`、`Shift+Tab` 权限轮换、`/usage` 金额、文件级 rewind、后台任务面板、窗格拖拽重排——宿主没有对应通道，详见 [README.md](README.md) 的 Compatibility and limits 表。
+- 已知限制（不是 bug，别去"修"）：`/compact`、`Shift+Tab` 权限轮换、`/usage` 金额、文件级 rewind、后台任务面板、窗格拖拽重排——宿主没有对应通道，详见 [README.md](README.md) 的 Compatibility and limits 表。
 
 ## Key Files
 
@@ -59,10 +60,10 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 | `package.json` | bundle manifest（`dsh.bundle.patch` + `dsh.client`）与版本号 |
 | `cordis.patch.yml` | 本 bundle 插入的 Host 行 |
 | `client.js` | 客户端全部：纯核心、注册表、组件、`CliPanel`/`CliMulti`/`CliView`、`apply` |
-| `index.js` | Host 半边：命令探测、5 条路由、`/file` 白名单 |
+| `index.js` | Host 半边：命令探测、10 条路由、`/file` 白名单 |
 | `search.js` | Host 跨会话搜索（frame-aware zstd、每文件 8MB 上限） |
 | `locale/{en,zh}.json` | Plugin Manager 显示元数据（263 个翻译键，需与 `client.js` 同步） |
-| `test/` | `smoke` `host-smoke` `core`（351）`registry`（478）`render`（430 断言） |
+| `test/` | `smoke` `host-smoke` `core`（376）`registry`（488）`render`（460 断言） |
 | `scripts/audit.sh` | 起隔离实例（`scripts/audit.sh 52050`），不动用户 profile |
 
 ## Checks
@@ -71,7 +72,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 npm run check          # 语法 + 冒烟 + Host 冒烟 + 纯核心 + 注册表 + 渲染断言，全绿才算完
 scripts/audit.sh 52050 # 隔离实例真机验证，打印带 token 的 URL
 node scripts/verify-history.mjs --port 52050 --token <token>  # 真浏览器验 Ctrl+R 历史过滤（13 项断言，失败非零退出）
-node scripts/verify-render.mjs --port 52050 --token <token>   # 真浏览器验渲染验收 A/B/C/D/E 共 23 条 + F1–F4 共 4 条 + G1–G6 共 6 条 + H1–H3 共 3 条 + I1–I3 共 3 条 + J1–J2 共 2 条 + K1–K5 共 5 条 + L1 共 1 条 + M1–M3 共 3 条，合计 50 条（失败非零退出）
+node scripts/verify-render.mjs --port 52050 --token <token>   # 真浏览器验渲染验收 A/B/C/D/E 共 23 条 + F1–F4 共 4 条 + G1–G6 共 6 条 + H1–H3 共 3 条 + I1–I3 共 3 条 + J1–J2 共 2 条 + K1–K5 共 5 条 + L1 共 1 条 + M1–M3 共 3 条 + N1–N3 共 3 条，合计 53 条（失败非零退出）
 ```
 
 ## 文档地图

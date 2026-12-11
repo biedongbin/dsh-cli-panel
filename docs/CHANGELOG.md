@@ -1,3 +1,19 @@
+## 1.0.25 · `!命令` 在本地 shell 执行（2026-12-11）
+
+`!命令` 从宿主半边接到客户端：输入框里 `!` 开头的一行不再当提示词，而是在本机 shell 里执行，输出以终端行的形状进 transcript。执行面仍是宿主上一版已提交的五条 `/api/dsh-cli/shell*` 路由；本版做客户端半边、三模式渲染、中断与 `/shell` 开关。
+
+- **Host 半边（上一版已提交）**：`GET /api/dsh-cli/shell/state`、`POST /api/dsh-cli/shell/enable`、`POST /api/dsh-cli/shell`、`GET /api/dsh-cli/shell/stream?id=`、`POST /api/dsh-cli/shell/kill`。执行走 `/bin/bash -lc`、`detached: true`，输出上限 **1 MB**、超时 **300 s** 强杀；客户端断开 SSE 即 SIGKILL 进程组，kill 路由先 SIGINT、1 s 后再 SIGKILL。开关文件是插件自己的 `~/.dsh/profiles/desktop/dsh-cli.shell.json`，缺失/损坏/不可读一律 fail-closed 为关闭，从不读写宿主配置。
+- **纯核心（`client.js` `CORE`）**：新增 `parseBang`（只认单个前导 `!`；`!!x` 与单个 `!` 都不当 shell，按普通提示词走；只去掉 `!` 与首尾空白，命令内部空格原样保留）与 `shellCell`（先 stdout 后 stderr 合并（Host 不提供交错元数据）、去 ANSI、去终止换行；输出超过 **200** 行时只留前 20 行 + `… +N lines`（中文界面 `… 另有 N 行`）；footer 覆盖退出码/耗时、已中断、失败与 `（输出已截断）`）。
+- **提交流程**：`submit()` 在会话就绪判断之前用 `parseBang` 拦截，先 `GET /state`；未启用只打 `shell 未启用，输入 /shell on 开启`，不执行、不调用 `prompt`、不写 `dsh-cli.history.*`；启用后 `POST /api/dsh-cli/shell` + `EventSource` 消费 `chunk` / `exit` / `error`，chunk 流式追加到同一行。
+- **transcript 行**：native / cards / log 三模式共用 `renderShell`——命令行 `! pwd`、输出缩进 `  ⎿  `、footer `(退出码 0 · 12ms)`、stderr 用错误色、非 0 退出或失败转错误色、1 MB 上限触发时追加 `（输出已截断）`。
+- **中断**：`KEY_SPECS` 新增 `shellInterrupt`（Ctrl+C，或无浮层时 Esc；走与其它 window 键相同的归属判定）→ `POST /api/dsh-cli/shell/kill` + footer `(已中断)`；组件卸载关闭 `EventSource` 并发 `keepalive` kill，不留孤儿进程。
+- **`/shell` 命令**：`status` / `on` / `off`，缺省为 `status`；`/shell on` 打警告行 `已启用本地 shell：输入 !命令 将直接在你的机器上执行，输出不进对话上下文`；`/shell off` 打 `shell：未启用`，未知参数打用法。
+- **测试**：`core` 351 → **376**、`registry` 478 → **488**、`render` 430 → **460**，合计 **1,259** → **1,324**；`npm run check` 全绿。
+- **审计脚本**：新增 N1–N3（N1 未启用时 `!` 不执行且有提示；N2 启用后 `!pwd` 输出含目录且退出码 0；N3 Ctrl+C 后 2 s 内进程消失），总条数 **50** → **53**。
+- **真机读数（53115 隔离实例，`DSH_HOME=/tmp/dsh-bang`，由 `/tmp/dsh-audit` `rsync -a` 复制）**：① 未启用 `!pwd` → `[data-shell-cmd]` 节点 0 个、提示行 `shell 未启用，输入 /shell on 开启`、输入框 `value=""`、POST 0 条；② `/shell on` → Host `/state` 读回 `{ok:true,enabled:true}`、警告行出现，`!pwd` 行 317 ms 变 `done`、命令行 `! pwd`、输出 `/Users/biedongbin`、footer `(退出码 0 · 279ms)`；③ `!printf 'a\nb\nc'` → 输出行 `["a","b","c"]`；④ `!sleep 5` + Ctrl+C → 8 ms 出现 `data-shell-status="killed"`、footer `(已中断)`，`ps` 运行中新增 pid `86866`、1.5 s 后消失；⑤ `!ls /nonexistent` → footer `(退出码 1 · 259ms)`、footer 颜色 `rgb(236, 19, 19)` 与 `--dsw-alias-state-error-primary` 实测值相同；⑥ `/shell off` 后 `!pwd` → 行数 `4 → 4`（无新增）、提示行重现；⑦ 三模式同一行各 1 个（`{"native":1,"cards":1,"log":1}`）；⑧ 截图 `/tmp/bang-1-hint.png`、`/tmp/bang-2-run.png`、`/tmp/bang-3-interrupt.png`、`/tmp/bang-4-multiline.png`，另有三模式 `/tmp/bang-mode-{native,cards,log}.png`。页面 console `page errors: 0`（审计脚本里 1 条 `requestfailed /api/dsh-cli/shell/stream … ERR_ABORTED` 是 kill 时主动关流）。
+- **审计脚本读数**：`--only N` **3/3 pass**（N3 `killedMs=106`、`ps=0/1/0`）；`--only K,L,M` **9/9 pass**（K1–K5、L1、M1–M3 读数与 1.0.24 一致）。
+- 提交：`feat: run bang commands in the local shell`（不 push、不打 tag）。
+
 ## 1.0.24 · 分屏拖放改为"移动/合并/分裂"三态；提交保留用户换行（2026-12-11）
 
 两个用户可见 bug + 一个背景问题：同一个 tab 反复拖动会在多格里复制会话、往上叠放能叠出 4 格以上且每格被裁；面板在透明窗口上像蒙了一层灰。本版把拖放语义重写成一张三态表，提交路径不再把换行折叠成空格。
