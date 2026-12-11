@@ -45,7 +45,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 
 ## 项目要点（派单时要给 agent 的最小上下文）
 
-- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.16**。
+- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.17**。
 - 装载方式：软链进 `~/.dsh/profiles/desktop/node_modules/dsh-cli-panel`；改完需完全退出应用再开。
 - 代码：`client.js`（面板/transcript/输入/浮层/状态行）、`index.js`（Host：5 条 exact 路由 + `/file` 白名单）、`search.js`（跨会话搜索，每会话最多 3 条 + `sourceKind`，8MB 解压上限）。
 - 架构骨架：顶层纯核心 `CORE` IIFE（无 React，可被 Node 直接 import）+ 四张注册表 `MODES`/`COMMAND_SPECS`/`OVERLAY_SPECS`/`KEY_SPECS` + `useAlive` 生命周期门 + 中性 cell 层（`rowsOfEntry`/`buildRows`，只出数据与稳定 `rowId`）+ 三种模式各自的 `build*Rows` 与 `render*`，展开状态三份（`expanded.{native,cards,log}`）。
@@ -62,7 +62,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 | `index.js` | Host 半边：命令探测、5 条路由、`/file` 白名单 |
 | `search.js` | Host 跨会话搜索（frame-aware zstd、每文件 8MB 上限） |
 | `locale/{en,zh}.json` | Plugin Manager 显示元数据（263 个翻译键，需与 `client.js` 同步） |
-| `test/` | `smoke` `host-smoke` `core`（304）`registry`（463）`render`（354 断言） |
+| `test/` | `smoke` `host-smoke` `core`（332）`registry`（463）`render`（372 断言） |
 | `scripts/audit.sh` | 起隔离实例（`scripts/audit.sh 52050`），不动用户 profile |
 
 ## Checks
@@ -71,7 +71,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 npm run check          # 语法 + 冒烟 + Host 冒烟 + 纯核心 + 注册表 + 渲染断言，全绿才算完
 scripts/audit.sh 52050 # 隔离实例真机验证，打印带 token 的 URL
 node scripts/verify-history.mjs --port 52050 --token <token>  # 真浏览器验 Ctrl+R 历史过滤（13 项断言，失败非零退出）
-node scripts/verify-render.mjs --port 52050 --token <token>   # 真浏览器验渲染验收 A/B/C/D/E 共 23 条 + F1–F4 共 4 条（失败非零退出）
+node scripts/verify-render.mjs --port 52050 --token <token>   # 真浏览器验渲染验收 A/B/C/D/E 共 23 条 + F1–F4 共 4 条 + G1–G6 共 6 条（失败非零退出）
 ```
 
 ## 文档地图

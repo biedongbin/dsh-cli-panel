@@ -1,3 +1,17 @@
+## 1.0.17 · 图片附件贯穿输入框、历史与草稿（2026-12-11）
+
+图片附件的身份不再降级成文本 token：textarea 里每张图只剩一个零宽哨兵 `U+2063`，chip 区渲染真实缩略图；草稿与历史输入改成 `{text, images}` 结构化存储，离开 React 树也能复原。
+
+- **输入框（P0-1）**：`[img#id]` token 换成零宽哨兵；chip 由 `<img class="dsh-cli-paste-img">` 缩略图（高 48px、圆角 6、右上角 ×）承载，`data:`/`/api/dsh-cli/attachment?sha=` 两种源；删 chip 与删哨兵是同一编辑；`Backspace`/`Delete` 落在哨兵上整张删除；多选覆盖多个哨兵按 ordinal 同步删除（`imageSlotsRemoved`）。
+- **草稿与历史（P0-2）**：`dsh-cli.draft.<sid>[#pane]` 与 `dsh-cli.history.<sid>` 都写 `{text, images:[{attachmentId?,mediaType,width,height,bytes,name,data?}]}`；单图 ≤512KB 存 `data`，总量 >2MB 的图省略字节并标 `"unsaved":true`，恢复时渲染"图片未保存，请重新粘贴"占位 chip；旧字符串按 `text` 处理、`images:[]`，`[img#…]` 从文本里剥掉但不丢文字。
+- **历史回填（P1-3）**：`Ctrl+R` 本地条目显示 `N 张图片` 标记；Enter/点击用 `setDraftEntry` 同时恢复文本与附件，输入框重建 N 个缩略图并可再次发送。
+- **队列持久化（P1-4）**：`writeQueue` 存 `images` 数组，不再写 `"[image]"` 占位字符串；拿不到字节的图明确标 `unsaved`，读回时丢弃并保留文本。
+- **跨会话搜索（P2-5）**：`search.js` 的 `textOf` 返回 `{text, imageCount}`，历史行按 `hit.imageCount` 渲染张数标记；host-smoke 既有断言未受影响。
+- **文件名（P2-6）**：image part 带 `name`（原文件名），无文件名时用 sha 前 8 位；会话 JSONL 的 `attachment.name` 实测为 `payload-a.png` / `payload-b.png`。
+- 测试：`core` 304 → **332**、`render` 354 → **372**、`registry` 463 不变，合计 **1,167**；`client.js` **11,278** 行。
+- `node scripts/verify-render.mjs`：改前 **27/27**；新增 G1–G6 后 **33/33**（G1 `[img#=0 imgs=2 heights=48/48`；G2 本地行 `2 张图片`；G3 chips=2 且发送清空；G4 切会话回来 chips=1；G5 history 结构化 `images2=2`；G6 旧格式迁移 `旧格式文字`）。
+- `node scripts/check-docs.mjs` 绿。
+
 ## 1.0.16 · 待办、后台任务、回合失败进入 transcript，日志结果折叠受控（2026-12-11）
 
 - **INFO-20 待办**：`todo/write` 只保留最新一份完整 `todos[]`，渲染 `☑ 待办 · done/total`；完成项删除线 + 次级色，进行中项强调色；>8 项默认显示 8 项 + `+N 项`，接 `expanded.{native,cards,log}`。原生 `.dsh-cli-todo-block`、卡片 `.dsh-cli-todo-card`、日志 `☐/◐/☑` 逐行。

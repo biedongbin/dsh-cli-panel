@@ -1613,6 +1613,334 @@ CHECKS.push({
   },
 })
 
+/* ------------------------------------- G1-G6: image input, history, draft -- */
+
+// One tiny valid PNG; the bytes are irrelevant, the chip and the record are not.
+const G = {
+  token: ['IMG','FIX','MARK','1701'].join('-'),
+  draftText: 'G-DRAFT-1701',
+  legacyText: '旧格式文字',
+  sid: '',
+  title: '',
+}
+
+const pasteImages = (page, names) => page.evaluate(async names => {
+  const b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8IafBgA0wYRUdtBIA2HwBHmyUUMcAAAAASUVORK5CYII='
+  const bytes = Uint8Array.from(atob(b64), char => char.charCodeAt(0))
+  const transfer = new DataTransfer()
+  for (const name of names) transfer.items.add(new File([bytes], name, { type: 'image/png' }))
+  const area = document.querySelector('.dsh-cli-input textarea')
+  if (!area) return false
+  area.focus()
+  const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', { value: transfer })
+  area.dispatchEvent(event)
+  return true
+}, names)
+
+const inputState = page => page.evaluate(() => {
+  const area = document.querySelector('.dsh-cli-input textarea')
+  const chips = Array.from(document.querySelectorAll('.dsh-cli-paste-chip'))
+  const images = chips.map(chip => chip.querySelector('img.dsh-cli-paste-img')).filter(Boolean)
+  return {
+    value: area ? String(area.value || '') : '',
+    tokens: area ? (String(area.value || '').match(/\[img#/g) || []).length : -1,
+    slotted: area ? String(area.value || '').split('\u2063').length - 1 : -1,
+    chips: chips.length,
+    images: images.length,
+    heights: images.map(image => image.getBoundingClientRect().height),
+  }
+})
+
+// The pane key and the session key hold the same record at different write
+// moments; return the most complete one, not whichever key localStorage lists
+// first.
+const draftOf = (page, needle) => page.evaluate(needle => {
+  const found = []
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith('dsh-cli.draft.')) continue
+    const raw = localStorage.getItem(key) || ''
+    if (!raw.includes(needle)) continue
+    try {
+      const record = JSON.parse(raw)
+      if (!record || !Array.isArray(record.images)) continue
+      const sid = key.slice('dsh-cli.draft.'.length).split('#')[0]
+      found.push({ key, sid, record })
+    } catch {
+      // not our record
+    }
+  }
+  found.sort((left, right) => {
+    const score = item => String(item.record.text || '').length + item.record.images.filter(image => image.data).length * 1000
+    return score(right) - score(left)
+  })
+  return found[0] || null
+}, needle)
+
+const historyOf = (page, needle) => page.evaluate(needle => {
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith('dsh-cli.history.')) continue
+    const raw = localStorage.getItem(key) || ''
+    if (!raw.includes(needle)) continue
+    try {
+      const list = JSON.parse(raw)
+      if (!Array.isArray(list)) continue
+      return { key, raw, list, sid: key.slice('dsh-cli.history.'.length) }
+    } catch {
+      // next key
+    }
+  }
+  return null
+}, needle)
+
+// The pane's ＋ opens the picker without touching the draft; the old
+// `/resume` path typed into the composer and overwrote the very draft G4
+// is meant to prove survives.
+const openSessionPicker = async page => {
+  const add = page.locator('.dsh-cli-pane-add').first()
+  if (await add.count() === 0) throw new Missing('.dsh-cli-pane-add (session picker)')
+  await add.click()
+  await page.waitForTimeout(900)
+}
+
+/** Click a picker row by the session id inside its title; `away` skips it. */
+const pickSessionByTitle = (page, key, away) => page.evaluate(({ key, away }) => {
+  const rows = Array.from(document.querySelectorAll('button.dsh-cli-session'))
+  const wanted = rows.find(row => {
+    const title = String(row.getAttribute('title') || '')
+    return away ? !title.includes(key) : title.includes(key)
+  })
+  if (!wanted) return ''
+  const label = String(wanted.textContent || '').slice(0, 80)
+  wanted.click()
+  return label
+}, { key, away: away === true })
+
+/** Activate an already-open pane tab by session id; `away` avoids it. */
+const activateTab = (page, key, away) => page.evaluate(({ key, away }) => {
+  const tabs = Array.from(document.querySelectorAll('.dsh-cli-pane-tab'))
+  const wanted = tabs.find(tab => {
+    const id = String(tab.getAttribute('title') || '')
+    return away ? id !== key : id === key
+  })
+  if (!wanted) return ''
+  const label = String(wanted.textContent || '').slice(0, 40)
+  wanted.click()
+  return label
+}, { key, away: away === true })
+
+/** Switch away: an open tab first, otherwise add a session through the ＋. */
+const switchAway = async (page, key) => {
+  const tab = await activateTab(page, key, true)
+  if (tab !== '') return tab
+  await openSessionPicker(page)
+  const taken = await page.evaluate(() => Array.from(document.querySelectorAll('.dsh-cli-pane-tab')).map(tab => String(tab.getAttribute('title') || '')))
+  return page.evaluate(({ key, taken }) => {
+    const rows = Array.from(document.querySelectorAll('button.dsh-cli-session'))
+    const wanted = rows.find(row => {
+      const id = String(row.getAttribute('title') || '').split('\n').pop()
+      return id !== key && !taken.includes(id)
+    })
+    if (!wanted) return ''
+    const label = String(wanted.textContent || '').slice(0, 40)
+    wanted.click()
+    return label
+  }, { key, taken })
+}
+
+/** Switch back to the session that owns the draft. */
+const switchBack = async (page, key) => {
+  const tab = await activateTab(page, key, false)
+  if (tab !== '') return tab
+  await openSessionPicker(page)
+  return pickSessionByTitle(page, key, false)
+}
+
+/** G1 · two pasted images: no visible token, two real thumbnails. */
+check('G1', 'paste 2 images: sentinel only, 2 thumbnails', async ctx => {
+  const page = ctx.page
+  const area = page.locator('.dsh-cli-input textarea').first()
+  if (await area.count() === 0) throw new Missing('.dsh-cli-input textarea')
+  await area.click()
+  await area.fill('')
+  await pasteImages(page, ['g1-a.png', 'g1-b.png'])
+  await page.waitForTimeout(1200)
+  const state = await inputState(page)
+  const pasted = await draftOf(page, 'g1-a.png')
+  if (pasted === null) throw new Missing('no structured dsh-cli.draft record after the paste')
+  G.sid = pasted.sid
+  await page.keyboard.type(` ${G.token}`)
+  await page.waitForTimeout(900)
+  // Read after typing: the record now carries the human text and the bytes.
+  const draft = await draftOf(page, 'g1-a.png')
+  if (draft === null) throw new Missing('no structured dsh-cli.draft record after typing')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(1800)
+  const afterSend = await inputState(page)
+  const history = await historyOf(page, G.token)
+  if (history !== null) G.sid = history.sid
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(600)
+  const heightsOk = state.heights.length === 2 && state.heights.every(height => height > 0 && height <= 48)
+  const structured = draft.record.text === G.token && draft.record.images.length === 2
+    && draft.record.images.every(image => typeof image.data === 'string' && image.data !== '')
+  return {
+    ok: state.tokens === 0 && state.images === 2 && heightsOk && structured
+      && afterSend.value === '' && G.sid !== '',
+    measured: `[img#=${state.tokens} imgs=${state.images} heights=${state.heights.map(value => Math.round(value)).join('/')}`
+      + ` slotted=${state.slotted} draft={text:${JSON.stringify(draft.record.text)},images:${draft.record.images.length},data:${draft.record.images.filter(image => image.data).length}}`
+      + ` sent=${afterSend.value === ''} historyKey=${history === null ? 'none' : 'yes'} sid=${G.sid.slice(0, 8)}`,
+  }
+})
+
+/** G2 · Ctrl+R: the local row says "2 images" and carries no token. */
+check('G2', 'Ctrl+R row shows 2 images, no [img#', async ctx => {
+  const page = ctx.page
+  const area = page.locator('.dsh-cli-input textarea').first()
+  await area.click()
+  await area.fill('')
+  await page.keyboard.press('Control+r')
+  await page.waitForTimeout(900)
+  const search = page.locator('.dsh-cli-hist .dsh-cli-search').first()
+  if (await search.count() === 0) throw new Missing('.dsh-cli-hist (Ctrl+R overlay)')
+  await search.fill(G.token)
+  await page.waitForTimeout(700)
+  const rows = await page.evaluate(() => {
+    const overlay = document.querySelector('.dsh-cli-hist')
+    const active = document.querySelector('.dsh-cli-match-active')
+    return {
+      overlay: overlay !== null,
+      html: overlay ? String(overlay.textContent || '') : '',
+      rowText: active ? String(active.textContent || '') : '',
+      imageBadges: Array.from(document.querySelectorAll('.dsh-cli-hist-images')).map(node => String(node.textContent || '')),
+      crossBadges: Array.from(document.querySelectorAll('.dsh-cli-hist-hit .dsh-cli-hist-images')).map(node => String(node.textContent || '')),
+    }
+  })
+  if (rows.overlay !== true) throw new Missing('.dsh-cli-hist after Ctrl+R')
+  const badge = rows.imageBadges.find(text => /2\s*(?:张图片|images)/.test(text)) || ''
+  return {
+    ok: rows.rowText.includes(G.token) && badge !== '' && !rows.html.includes('[img#'),
+    measured: `row=${JSON.stringify(rows.rowText.slice(0, 60))} badges=${JSON.stringify(rows.imageBadges)}`
+      + ` localBadge=${JSON.stringify(badge)} crossRows=${rows.crossBadges.length} token=${rows.html.includes('[img#')}`,
+  }
+})
+
+/** G3 · Enter adopts the row: two chips come back and the prompt can send. */
+check('G3', 'adopt history row: 2 chips and send', async ctx => {
+  const page = ctx.page
+  const pre = await page.evaluate(() => ({
+    rows: Array.from(document.querySelectorAll('.dsh-cli-matches button')).map(node => String(node.textContent || '').slice(0, 50)),
+    active: String((document.querySelector('.dsh-cli-match-active') || {}).textContent || '').slice(0, 50),
+    query: String((document.querySelector('.dsh-cli-hist .dsh-cli-search') || {}).value || ''),
+  }))
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(900)
+  const restored = await inputState(page)
+  // The overlay closed and focus went back to the page, not the composer.
+  await page.locator('.dsh-cli-input textarea').first().click()
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(1800)
+  const sent = await inputState(page)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(500)
+  return {
+    ok: restored.images === 2 && restored.value.includes(G.token) && restored.slotted === 2
+      && restored.tokens === 0 && sent.value === '',
+    measured: `chips=${restored.images} value=${JSON.stringify(restored.value.slice(0, 40))}`
+      + ` codes=${restored.value.slice(0, 6).split('').map(ch => ch.codePointAt(0).toString(16)).join('.')}`
+      + ` preQuery=${JSON.stringify(pre.query)} preActive=${JSON.stringify(pre.active)} preRows=${JSON.stringify(pre.rows.slice(0, 2))}`
+      + ` slotted=${restored.slotted} tokens=${restored.tokens} sent=${sent.value === ''}`,
+  }
+})
+
+/** G4 · a draft with an image survives a session round trip. */
+check('G4', 'draft image survives a session switch', async ctx => {
+  const page = ctx.page
+  const area = page.locator('.dsh-cli-input textarea').first()
+  await area.click()
+  await area.fill('')
+  await pasteImages(page, ['g4-draft.png'])
+  await page.waitForTimeout(800)
+  await page.keyboard.type(` ${G.draftText}`)
+  await page.waitForTimeout(900)
+  const before = await draftOf(page, 'g4-draft.png')
+  if (before === null) throw new Missing('no structured draft record for the pasted draft image')
+  const away = await switchAway(page, G.sid)
+  if (away === '') throw new Missing('no other session to switch to')
+  await page.waitForTimeout(1800)
+  const awayState = await inputState(page)
+  const back = await switchBack(page, G.sid)
+  if (back === '') throw new Missing('the original session is not reachable')
+  await page.waitForTimeout(2000)
+  const after = await inputState(page)
+  const restored = after.value.includes(G.draftText) && after.chips === 1 && after.images === 1
+  return {
+    ok: before.record.images.length === 1 && before.record.images[0].data !== undefined && restored
+      && awayState.chips === 0 && awayState.value === '',
+    measured: `draft={text:${JSON.stringify(before.record.text)},images:${before.record.images.length}}`
+      + ` away={value:${JSON.stringify(awayState.value.slice(0, 30))},chips:${awayState.chips}}`
+      + ` after={value:${JSON.stringify(after.value.slice(0, 40))},chips:${after.chips},imgs:${after.images}}`
+      + ` sid=${G.sid.slice(0, 20)} awayPicked=${JSON.stringify(away.slice(0, 30))} backPicked=${JSON.stringify(back.slice(0, 30))}`
+      + ` switched=${away !== '' && back !== ''}`,
+  }
+})
+
+/** G5 · dsh-cli.history.<sid> is a structured array with images. */
+check('G5', 'history localStorage is structured', async ctx => {
+  const page = ctx.page
+  const area = page.locator('.dsh-cli-input textarea').first()
+  await area.click()
+  await area.fill('')
+  const stored = await historyOf(page, G.token)
+  if (stored === null) throw new Missing(`no dsh-cli.history key carrying ${G.token}`)
+  const withImages = stored.list.filter(entry => entry && Array.isArray(entry.images) && entry.images.length === 2)
+  const textEntry = stored.list.filter(entry => entry && typeof entry.text === 'string' && entry.text === G.token)
+  return {
+    ok: stored.raw.startsWith('[') && textEntry.length > 0 && withImages.length > 0
+      && !stored.raw.includes('[img#') && !stored.raw.includes('[object Object]'),
+    measured: `key=${stored.key.slice(0, 40)} entries=${stored.list.length} images2=${withImages.length}`
+      + ` textEntry=${textEntry.length} imgToken=${stored.raw.includes('[img#')} objectObject=${stored.raw.includes('[object Object]')}`,
+  }
+})
+
+/** G6 · an old string-array history still reads its words after a reopen. */
+check('G6', 'legacy history migrates its text', async ctx => {
+  const page = ctx.page
+  const sid = G.sid
+  if (sid === '') throw new Missing('no session id from G1')
+  await page.evaluate(({ sid, text }) => {
+    localStorage.setItem(`dsh-cli.history.${sid}`, JSON.stringify([`[img#img-old-1] ${text}`, '/compact']))
+  }, { sid, text: G.legacyText })
+  if (await switchAway(page, sid) === '') throw new Missing('no other session to switch to')
+  await page.waitForTimeout(1500)
+  if (await switchBack(page, sid) === '') throw new Missing('the original session is not reachable')
+  await page.waitForTimeout(1800)
+  await page.keyboard.press('Control+r')
+  await page.waitForTimeout(900)
+  const search = page.locator('.dsh-cli-hist .dsh-cli-search').first()
+  if (await search.count() === 0) throw new Missing('.dsh-cli-hist after reopen')
+  await search.fill(G.legacyText)
+  await page.waitForTimeout(700)
+  const state = await page.evaluate(() => {
+    const overlay = document.querySelector('.dsh-cli-hist')
+    const active = document.querySelector('.dsh-cli-match-active')
+    return {
+      html: overlay ? String(overlay.textContent || '') : '',
+      rowText: active ? String(active.textContent || '') : '',
+    }
+  })
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(700)
+  const value = (await inputState(page)).value
+  return {
+    ok: state.rowText.includes(G.legacyText) && !state.html.includes('[img#') && value === G.legacyText,
+    measured: `row=${JSON.stringify(state.rowText.slice(0, 50))} token=${state.html.includes('[img#')}`
+      + ` adopted=${JSON.stringify(value.slice(0, 40))}`,
+  }
+})
+
 /* ---------------------------------------------------------------- main ---- */
 
 function summarize(fixture, fixtureState) {

@@ -104,13 +104,21 @@ const CORE = (() => {
      * Keep a stored prompt list to human lines only, newest 200.
      * The input box is the only writer, but a list saved by an older build (or
      * a foreign tab) can still carry host notices, so both the read and the
-     * write path run through this one filter.
+     * write path run through this one filter. Entries are `{text, images}`
+     * now; a bare string from an older build migrates to `images: []`.
      * @param lines - whatever was stored.
-     * @returns string[] the entries worth keeping.
+     * @returns `{text, images}[]` the entries worth keeping.
      */
     function trimPromptHistory(lines) {
       if (!Array.isArray(lines)) return []
-      return lines.filter(line => typeof line === 'string' && isUserAuthored(line)).slice(-200)
+      const out = []
+      for (const line of lines) {
+        const entry = normalizePromptEntry(line)
+        if (entry === null) continue
+        if (entry.text === '' || !isUserAuthored(entry.text)) continue
+        out.push(entry)
+      }
+      return out.slice(-200)
     }
 
     /** Read `dsh-cli.history.<id>` through the one filter. */
@@ -1755,6 +1763,23 @@ const CORE = (() => {
     countLines,
     scrollSnapshot,
     resolveInitialScroll,
+    imageSlotCount,
+    stripImageSlots,
+    stampImageSlots,
+    removeImageSlot,
+    imageSlotBefore,
+    imageSlotAfter,
+    imageSlotsRemoved,
+    legacyImageText,
+    imagePreviewSrc,
+    imageNameOf,
+    imageDataOf,
+    imagePartOf,
+    imageRecordOf,
+    imageRecordsForStorage,
+    draftRecordOf,
+    parseDraftRecord,
+    normalizePromptEntry,
   }
   return api
 })()
@@ -2781,11 +2806,21 @@ const OVERLAY_SPECS = {
     titleKey: 'overlay.history',
     title: view => `${view.t('overlay.history')} · ${view.historyList === null ? 0 : view.historyList.unified.length}`,
     body: view => {
-      const { h, t, historyList, cursor, query, setQuery, setCursor, setDraft, switchSession, setOverlay, setNotice, relativeAgo, dispatchOverlayKey } = view
+      const { h, t, historyList, cursor, query, setQuery, setCursor, setDraft, setDraftEntry, switchSession, setOverlay, setNotice, relativeAgo, dispatchOverlayKey } = view
       const localMatches = historyList === null ? [] : historyList.local
       const scoped = historyList === null ? [] : historyList.scoped
       const unified = historyList === null ? [] : historyList.unified
-      const selected = unified.length === 0 ? '' : unified[Math.max(0, Math.min(cursor, unified.length - 1))].text
+      const selected = unified.length === 0 ? null : unified[Math.max(0, Math.min(cursor, unified.length - 1))]
+      const imageBadge = (count, key) => (count > 0
+        ? h('span', { key, className: 'dsh-cli-hist-images' }, t('history.imageCount', { count }))
+        : null)
+      /** Adopt one row into the input: its text and its attachments together. */
+      const adopt = item => {
+        if (item === null || item === undefined) return
+        if (typeof setDraftEntry === 'function') setDraftEntry({ text: item.text, images: item.images || [] })
+        else setDraft(item.text)
+        setOverlay(null)
+      }
       return h('div', { className: 'dsh-cli-hist', ref: view.historyRef }, [
         h('div', { key: 'left', className: 'dsh-cli-hist-left' }, [
           h('input', {
@@ -2812,22 +2847,35 @@ const OVERLAY_SPECS = {
           }, [
             h('span', { key: 't', className: 'dsh-cli-hist-time' }, relativeAgo(hit.at)),
             h('span', { key: 'x', className: 'dsh-cli-hist-text' }, `${String(hit.sessionId).slice(-6)} · ${hit.text}`),
+            imageBadge(Number.isFinite(hit.imageCount) ? hit.imageCount : 0, 'i'),
           ]))),
           h('div', { key: 'm', className: 'dsh-cli-matches' },
-            localMatches.map((text, index) => {
-              const at = unified[scoped.length + index] ? unified[scoped.length + index].at : undefined
+            localMatches.map((entry, index) => {
+              const row = unified[scoped.length + index]
+              const at = row ? row.at : undefined
+              const images = Array.isArray(entry.images) ? entry.images : []
               return h('button', {
                 key: index,
                 type: 'button',
                 className: scoped.length + index === cursor ? 'dsh-cli-match-active' : undefined,
-                onClick: () => { setDraft(text); setOverlay(null) },
+                onClick: () => adopt(entry),
               }, at === undefined
-                ? h('span', { key: 'x', className: 'dsh-cli-hist-text' }, text)
-                : [h('span', { key: 't', className: 'dsh-cli-hist-time' }, relativeAgo(at)), h('span', { key: 'x', className: 'dsh-cli-hist-text' }, text)])
+                ? [
+                  h('span', { key: 'x', className: 'dsh-cli-hist-text' }, entry.text),
+                  imageBadge(images.length, 'i'),
+                ]
+                : [
+                  h('span', { key: 't', className: 'dsh-cli-hist-time' }, relativeAgo(at)),
+                  h('span', { key: 'x', className: 'dsh-cli-hist-text' }, entry.text),
+                  imageBadge(images.length, 'i'),
+                ])
             })),
           view.remoteLoading ? h('div', { key: 'searching', className: 'dsh-cli-hist-searching' }, t('overlay.searching')) : null,
         ]),
-        view.historyNarrow ? null : h('div', { key: 'preview', className: 'dsh-cli-hist-preview' }, selected || t('overlay.noMatch')),
+        view.historyNarrow ? null : h('div', { key: 'preview', className: 'dsh-cli-hist-preview' }, [
+          h('span', { key: 'p', className: 'dsh-cli-hist-text' }, selected === null ? t('overlay.noMatch') : selected.text),
+          selected === null ? null : imageBadge(Number.isFinite(selected.imageCount) ? selected.imageCount : 0, 'i'),
+        ]),
       ])
     },
     keys: {
@@ -2856,7 +2904,15 @@ const OVERLAY_SPECS = {
         event.preventDefault()
         const list = view.historyList === null ? [] : view.historyList.unified
         const pick = list[Math.max(0, Math.min(view.cursor, list.length - 1))]
-        if (pick !== undefined) { view.setDraft(pick.text); view.setOverlay(null) }
+        if (pick === undefined) return
+        // A local row carries the attachment records too; adopting it rebuilds
+        // the chips, not just the text.
+        if (pick.kind === 'local' && typeof view.setDraftEntry === 'function') {
+          view.setDraftEntry({ text: pick.text, images: pick.images || [] })
+        } else {
+          view.setDraft(pick.text)
+        }
+        view.setOverlay(null)
       },
     },
   },
@@ -3218,6 +3274,250 @@ function referencedPasteIds(text) {
 function referencedImages(pastes, text) {
   const ids = referencedImageIds(text)
   return (pastes || []).filter(image => image && ids.has(String(image.id)))
+}
+
+/**
+ * The input model carried attachments as the literal text `[img#<id>]`, so the
+ * token was visible in the textarea and the only copy of the bytes lived in
+ * React state. The token is a zero-width sentinel now: a chip is one character
+ * the human cannot see but can still delete, and the Nth sentinel is the Nth
+ * attachment. The clean text and the image metadata are stored separately.
+ */
+const IMAGE_SENTINEL = '\u2063'
+/** One draft image above this is stored without its bytes. */
+const IMAGE_DATA_LIMIT = 512 * 1024
+/** The whole draft image set above this drops bytes and says so. */
+const IMAGE_DATA_TOTAL_LIMIT = 2 * 1024 * 1024
+
+function imageSlotText(text) {
+  return String(text === undefined || text === null ? '' : text)
+}
+
+function imageSlotCount(text) {
+  let count = 0
+  for (const char of imageSlotText(text)) if (char === IMAGE_SENTINEL) count += 1
+  return count
+}
+
+/** The human text: sentinels are zero-width, so they leave no trace. */
+function stripImageSlots(text) {
+  return imageSlotText(text).split(IMAGE_SENTINEL).join('')
+}
+
+/** Rebuild the editable value: the clean text plus one sentinel per image. */
+function stampImageSlots(text, count) {
+  const slots = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0
+  return `${stripImageSlots(text)}${IMAGE_SENTINEL.repeat(slots)}`
+}
+
+/** Remove the ordinal-th sentinel; `-1` returns the input unchanged. */
+function removeImageSlot(text, ordinal) {
+  const value = imageSlotText(text)
+  const want = Number(ordinal)
+  if (!Number.isFinite(want) || want < 0) return value
+  let seen = 0
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] !== IMAGE_SENTINEL) continue
+    if (seen === want) return `${value.slice(0, index)}${value.slice(index + 1)}`
+    seen += 1
+  }
+  return value
+}
+
+/** The attachment ordinal just before `caret`, or -1 when the caret is not on one. */
+function imageSlotBefore(text, caret) {
+  const value = imageSlotText(text)
+  const at = Number(caret)
+  if (!Number.isFinite(at) || at <= 0 || value[at - 1] !== IMAGE_SENTINEL) return -1
+  return imageSlotCount(value.slice(0, at - 1))
+}
+
+/** The attachment ordinal just after `caret`, or -1. */
+function imageSlotAfter(text, caret) {
+  const value = imageSlotText(text)
+  const at = Number(caret)
+  if (!Number.isFinite(at) || at < 0 || value[at] !== IMAGE_SENTINEL) return -1
+  return imageSlotCount(value.slice(0, at))
+}
+
+/**
+ * Which attachment ordinals an edit removed. Comparing the two values is the
+ * one derivation that stays right when a selection covers several chips.
+ * @returns number[] ascending ordinals.
+ */
+function imageSlotsRemoved(previous, next) {
+  const before = imageSlotText(previous)
+  const after = imageSlotText(next)
+  let prefix = 0
+  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1
+  let suffix = 0
+  while (suffix < before.length - prefix && suffix < after.length - prefix
+    && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) suffix += 1
+  const removed = before.slice(prefix, before.length - suffix)
+  const count = imageSlotCount(removed)
+  if (count === 0) return []
+  const start = imageSlotCount(before.slice(0, prefix))
+  return Array.from({ length: count }, (_, offset) => start + offset)
+}
+
+/** Old drafts/history stored `[img#id]` in the text; the id is gone by now. */
+function legacyImageText(text) {
+  return imageSlotText(text)
+    .replace(/\[img#[^\]]+\]/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/^[ \t]+|[ \t]+$/g, '')
+}
+
+/** The sha inside an `attachmentId` (`sha256:<64 hex>`), or ''. */
+function shaOfAttachment(image) {
+  const raw = String(image && image.attachmentId || '')
+  const match = /sha256:([0-9a-f]{64})/i.exec(raw)
+  return match === null ? '' : match[1].toLowerCase()
+}
+
+/** The browser source for one chip / one restored attachment. */
+function imagePreviewSrc(image) {
+  const record = image || {}
+  if (typeof record.data === 'string' && record.data !== '') {
+    if (record.data.startsWith('data:')) return record.data
+    return `data:${record.mediaType || 'image/png'};base64,${record.data}`
+  }
+  const sha = shaOfAttachment(record)
+  return sha === '' ? '' : `/api/dsh-cli/attachment?sha=${sha}`
+}
+
+/** The image part's display name: the original file name, else the sha prefix. */
+function imageNameOf(image) {
+  const record = image || {}
+  if (typeof record.name === 'string' && record.name.trim() !== '') return record.name
+  const sha = shaOfAttachment(record)
+  return sha === '' ? 'image' : sha.slice(0, 8)
+}
+
+/** The base64 payload (no `data:` prefix) the Host accepts for an image part. */
+function imageDataOf(image) {
+  const record = image || {}
+  const data = String(record.data || '')
+  if (data === '') return ''
+  const comma = data.startsWith('data:') ? data.indexOf(',') : -1
+  return comma < 0 ? data : data.slice(comma + 1)
+}
+
+/**
+ * One image part for `prompt`. `name` is the original file name, so the
+ * transcript's alt text and lightbox are not all "image"; an image restored
+ * from a draft only has its sha, which becomes an 8-character fallback.
+ */
+function imagePartOf(image) {
+  const record = image || {}
+  const part = { type: 'image', mediaType: record.mediaType || 'image/png' }
+  const data = imageDataOf(record)
+  if (data !== '') part.data = data
+  else if (typeof record.attachmentId === 'string' && record.attachmentId !== '') {
+    part.attachment = { attachmentId: record.attachmentId }
+  }
+  part.name = imageNameOf(record)
+  return part
+}
+
+/**
+ * One plain image record for localStorage. Only fields that survive a reload
+ * are kept; `id` and React handlers are dropped.
+ */
+function imageRecordOf(image) {
+  if (!image || typeof image !== 'object') return null
+  const out = {}
+  if (typeof image.attachmentId === 'string' && image.attachmentId !== '') out.attachmentId = image.attachmentId
+  if (typeof image.mediaType === 'string' && image.mediaType !== '') out.mediaType = image.mediaType
+  if (Number.isFinite(image.width) && image.width > 0) out.width = Math.floor(image.width)
+  if (Number.isFinite(image.height) && image.height > 0) out.height = Math.floor(image.height)
+  if (Number.isFinite(image.bytes) && image.bytes > 0) out.bytes = Math.floor(image.bytes)
+  if (typeof image.name === 'string' && image.name !== '') out.name = image.name
+  const data = imageDataOf(image)
+  if (data !== '') out.data = data
+  if (image.unsaved === true || (out.data === undefined && out.attachmentId === undefined)) out.unsaved = true
+  return out
+}
+
+/**
+ * The durable form of the chip strip. Bytes are kept only while they are
+ * small: a single image above 512 KB or a set above 2 MB is stored as
+ * `unsaved`, never as a silent empty slot.
+ */
+function imageRecordsForStorage(images) {
+  const out = []
+  let total = 0
+  for (const image of Array.isArray(images) ? images : []) {
+    const record = imageRecordOf(image)
+    if (record === null) continue
+    if (typeof record.data === 'string' && record.data !== '') {
+      const bytes = Math.floor(record.data.length * 3 / 4)
+      if (bytes > IMAGE_DATA_LIMIT || total + bytes > IMAGE_DATA_TOTAL_LIMIT) {
+        delete record.data
+        record.unsaved = true
+      } else {
+        total += bytes
+        if (!Number.isFinite(record.bytes) || record.bytes <= 0) record.bytes = bytes
+      }
+    }
+    if (record.data === undefined && record.attachmentId === undefined) record.unsaved = true
+    out.push(record)
+  }
+  return out
+}
+
+/** One stored image record as a live chip entry. */
+function pasteOfRecord(image, seq) {
+  const record = imageRecordOf(image) || {}
+  const data = imageDataOf(record)
+  const attachmentId = typeof record.attachmentId === 'string' ? record.attachmentId : ''
+  return {
+    id: `restored-${seq === undefined ? 0 : seq}`,
+    mediaType: record.mediaType || 'image/png',
+    attachmentId,
+    data,
+    bytes: record.bytes,
+    name: record.name,
+    unsaved: data === '' && attachmentId === '',
+  }
+}
+
+/** The structured `{text, images}` value written under `dsh-cli.draft.*`. */
+function draftRecordOf(text, images) {
+  return {
+    text: stripImageSlots(text).replace(/[ \t]+$/gm, '').trim(),
+    images: imageRecordsForStorage(images),
+  }
+}
+
+/**
+ * Read a stored draft in either shape: the structured record this build writes,
+ * or the bare string older builds left behind. Never throws.
+ */
+function parseDraftRecord(raw) {
+  const stored = imageSlotText(raw)
+  if (stored === '') return { text: '', images: [] }
+  let parsed = null
+  try { parsed = JSON.parse(stored) } catch { parsed = null }
+  if (typeof parsed === 'string') return { text: legacyImageText(parsed), images: [] }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.text === 'string') {
+    return {
+      text: legacyImageText(parsed.text),
+      images: (Array.isArray(parsed.images) ? parsed.images : []).map(imageRecordOf).filter(Boolean),
+    }
+  }
+  return { text: legacyImageText(stored), images: [] }
+}
+
+/** One history row in either shape (old plain string, new `{text, images}`). */
+function normalizePromptEntry(entry) {
+  if (typeof entry === 'string') return { text: legacyImageText(entry).trim(), images: [] }
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
+  if (typeof entry.text !== 'string') return null
+  return {
+    text: legacyImageText(entry.text).trim(),
+    images: (Array.isArray(entry.images) ? entry.images : []).map(imageRecordOf).filter(Boolean),
+  }
 }
 
 /**
@@ -4094,7 +4394,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.16'
+    const VERSION = '1.0.17'
 
     // ---------------------------------------------------------------------- css
 
@@ -4411,8 +4711,18 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__) window.__ModuleLoa
 body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !important; }
 .dsh-cli-kbd { font-size: 10.5px; opacity: 0.6; margin-left: 6px; }
 .dsh-cli-pastes { display: flex; gap: 8px; flex-wrap: wrap; }
-.dsh-cli-paste-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px;
-  border: 1px solid var(--dsw-alias-border-l1); border-radius: 4px; font-size: 11px; }
+.dsh-cli-paste-chip { position: relative; display: inline-flex; align-items: center; justify-content: center;
+  padding: 2px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; font-size: 11px;
+  background: var(--dsw-alias-bg-base); }
+.dsh-cli-paste-img { display: block; height: 48px; max-height: 48px; width: auto; max-width: 160px;
+  border-radius: 6px; object-fit: contain; }
+.dsh-cli-paste-missing { display: inline-block; max-width: 160px; padding: 6px 8px; border-radius: 6px;
+  color: var(--dsw-alias-state-warn-primary, #b7791f); background: rgba(183, 121, 31, 0.08);
+  font-size: 10.5px; line-height: 14px; }
+.dsh-cli-paste-remove { position: absolute; top: -6px; right: -6px; width: 16px; height: 16px; padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2); border-radius: 50%; background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary); font: inherit; font-size: 11px; line-height: 14px; cursor: pointer; }
+.dsh-cli-paste-remove:hover { color: var(--dsw-alias-state-error-primary); border-color: var(--dsw-alias-state-error-primary); }
 .dsh-cli-hint { flex: none; padding: 0 var(--dcli-pad-x) 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; }
 .dsh-cli-queue-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .dsh-cli-queue-first { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4530,6 +4840,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-hist .dsh-cli-matches { max-height: none; overflow: visible; }
 .dsh-cli-hist .dsh-cli-matches button { display: flex; align-items: baseline; min-width: 0; }
 .dsh-cli-hist-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-hist-images { flex: 0 0 auto; margin-left: 6px; padding: 0 5px; border-radius: 4px;
+  font-size: 10.5px; color: var(--dsw-alias-label-secondary); border: 1px solid var(--dsw-alias-border-l1); }
 .dsh-cli-hist-left > .dsh-cli-empty { margin: 4px 0; }
 .dsh-cli-hist-more { font-size: 11px; opacity: 0.6; }
 .dsh-cli-hist-searching { font-size: 11px; opacity: 0.55; padding: 2px 0; }
@@ -5096,9 +5408,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         if (!file) continue
         if (String(file.type).startsWith('image/')) {
           const id = nextImageId()
-          const token = `[img#${id}]`
-          sink.setPastes(list => list.concat({ id, mediaType: file.type, data: '' }))
-          sink.setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}${token}`)
+          sink.setPastes(list => list.concat({ id, mediaType: file.type, data: '', name: file.name, bytes: file.size }))
+          sink.setDraft(value => `${value}${value === '' || /\s$/.test(value) ? '' : ' '}${IMAGE_SENTINEL}`)
           if (typeof FileReader !== 'function') continue
           const reader = new FileReader()
           reader.onload = () => {
@@ -6752,39 +7063,89 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
       React.useEffect(() => { resizeInput(inputRef.current) }, [value])
 
-      // Tokens are the source of truth for attachments: deleting [img#id] or
-      // [pasted #id] drops the corresponding payload immediately. The paste
-      // stash is this panel's own, and the prune is scoped to the session that
-      // owns the visible draft: switching to session B must not delete the
-      // payload session A is about to send.
+      // Chips are the source of truth for attachments now; the sentinel count
+      // is the only thing the text carries. A trailing deletion trims the list
+      // here, a deletion in the middle is resolved by `imageSlotsRemoved` in
+      // onChange. The paste stash is this panel's own, and the prune is scoped
+      // to the session that owns the visible draft: switching to session B must
+      // not delete the payload session A is about to send.
       React.useEffect(() => {
-        const imageIds = referencedImageIds(value)
+        // Read the controller, not the render prop: hydration writes the
+        // newest value there first, and a prune from the previous render must
+        // not clear chips the new value owns.
+        const current = String(draft.get() || '')
+        const slots = CORE.imageSlotCount(current)
         setPastes(list => {
-          const next = list.filter(image => imageIds.has(String(image.id)))
+          const next = list.slice(0, slots)
           return next.length === list.length ? list : next
         })
         // The session is read here rather than listed as a dependency: the
         // prune must run for the value that belongs to it, and that value lands
         // one render after the session changes.
-        pasteStash.prune(value, draft.sessionId())
-      }, [value, pasteStash])
+        pasteStash.prune(current, draft.sessionId())
+        // Bytes arrive after the paste; persist the draft again once they do.
+        draft.refresh?.()
+      }, [value, pasteStash, pastes])
+
+      /** Remove one chip and the sentinel it owns, in one edit. */
+      const removeChip = index => {
+        setLocal(current => CORE.removeImageSlot(current, index))
+        setPastes(list => list.filter((item, at) => at !== index))
+      }
+
+      /**
+       * One Backspace/Delete on a sentinel drops the whole attachment. The
+       * chip and the character are the same edit, so neither can outlive the
+       * other.
+       */
+      const removeSlotAtCaret = event => {
+        if (event.key !== 'Backspace' && event.key !== 'Delete') return false
+        const node = event.currentTarget
+        if (!node) return false
+        const start = node.selectionStart == null ? value.length : node.selectionStart
+        const end = node.selectionEnd == null ? start : node.selectionEnd
+        if (start !== end) return false
+        const ordinal = event.key === 'Backspace'
+          ? CORE.imageSlotBefore(value, start)
+          : CORE.imageSlotAfter(value, start)
+        if (ordinal < 0) return false
+        event.preventDefault()
+        removeChip(ordinal)
+        if (typeof node.setSelectionRange === 'function') {
+          const caret = event.key === 'Backspace' ? start - 1 : start
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => node.setSelectionRange(caret, caret))
+          else node.setSelectionRange(caret, caret)
+        }
+        return true
+      }
 
       const onKeyDown = React.useCallback(event => {
+        if (removeSlotAtCaret(event)) return
         const keyContext = keyCtxRef.current
         if (keyContext) dispatchKeys(KEY_SPECS, keyContext, event, 'textarea')
-      }, [keyCtxRef])
+      }, [keyCtxRef, value])
 
       return h(React.Fragment, null,
-        pastes.length === 0 ? null : h('div', { className: 'dsh-cli-hint dsh-cli-pastes' }, pastes.map((image, index) => h('span', { key: image.id || index, className: 'dsh-cli-paste-chip' }, [
-          h('span', { key: 'l' }, `${t('input.image')}${index + 1}`),
+        pastes.length === 0 ? null : h('div', { className: 'dsh-cli-hint dsh-cli-pastes' }, pastes.map((image, index) => h('span', {
+          key: image.id || index,
+          className: `dsh-cli-paste-chip${image.unsaved === true ? ' is-missing' : ''}`,
+          title: image.unsaved === true ? t('input.imageMissing') : CORE.imageNameOf(image),
+        }, [
+          image.unsaved === true
+            ? h('span', { key: 'm', className: 'dsh-cli-paste-missing' }, `⚠ ${t('input.imageMissing')}`)
+            : h('img', {
+              key: 'i',
+              className: 'dsh-cli-paste-img',
+              src: CORE.imagePreviewSrc(image),
+              alt: CORE.imageNameOf(image),
+              loading: 'lazy',
+            }),
           h('button', {
             key: 'x',
             type: 'button',
-            className: 'dsh-cli-tab-close',
-            onClick: () => {
-              if (image.id !== undefined) setLocal(current => current.replace(`[img#${image.id}]`, ''))
-              setPastes(list => list.filter(item => item.id !== image.id))
-            },
+            className: 'dsh-cli-paste-remove',
+            title: t('input.removeImage'),
+            onClick: () => removeChip(index),
           }, '×'),
         ]))),
         notice === '' ? null : h('div', { className: 'dsh-cli-hint' }, notice),
@@ -6868,12 +7229,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               const node = event.currentTarget
               const start = node.selectionStart == null ? valueRef.current.length : node.selectionStart
               const end = node.selectionEnd == null ? start : node.selectionEnd
+              // The sentinel belongs at the ordinal the caret names, and the
+              // chip list must be spliced at the same place: chips and
+              // characters share one order.
+              const slotAt = CORE.imageSlotCount(valueRef.current.slice(0, start))
               const base = `${valueRef.current.slice(0, start)}${valueRef.current.slice(end)}`
               const additions = []
               for (const file of files) {
                 const id = nextImageId()
-                const token = `[img#${id}]`
-                additions.push({ id, mediaType: file.type, data: '' })
+                additions.push({ id, mediaType: file.type, data: '', name: file.name, bytes: file.size })
                 const reader = new FileReader()
                 reader.onload = () => {
                   if (!life.isAlive()) return
@@ -6886,13 +7250,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               }
               let nextValue = base
               let cursor = start
-              for (const addition of additions) {
-                const token = `[img#${addition.id}]`
-                nextValue = `${nextValue.slice(0, cursor)}${token}${nextValue.slice(cursor)}`
-                cursor += token.length
+              for (let index = 0; index < additions.length; index += 1) {
+                const prefix = nextValue.slice(0, cursor)
+                const pad = prefix === '' || /\s$/.test(prefix) ? '' : ' '
+                nextValue = `${prefix}${pad}${IMAGE_SENTINEL}${nextValue.slice(cursor)}`
+                cursor += pad.length + 1
               }
               setLocal(nextValue)
-              setPastes(list => list.concat(additions))
+              setPastes(list => list.slice(0, slotAt).concat(additions, list.slice(slotAt)))
               if (typeof node.setSelectionRange === 'function') {
                 if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => node.setSelectionRange(cursor, cursor))
                 else node.setSelectionRange(cursor, cursor)
@@ -6900,6 +7265,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             },
             onChange: event => {
               const nextValue = event.target.value
+              // A selection that covered chips removed them from the text; take
+              // the same ordinals out of the chip strip before the write.
+              const removed = CORE.imageSlotsRemoved(valueRef.current, nextValue)
+              if (removed.length > 0) setPastes(list => list.filter((item, at) => !removed.includes(at)))
               setLocal(nextValue)
               const at = /(?:^|\s)@([^\s@]*)$/.exec(nextValue)
               if (at !== null) {
@@ -7280,6 +7649,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         bindingErrorRef,
       } = api
       const [pastes, setPastes] = React.useState([])
+      /** The chip strip as it is right now; persistence reads this ref. */
+      const pastesRef = React.useRef(pastes)
+      pastesRef.current = pastes
+      const restoreSeq = React.useRef(0)
       const pasteStashRef = React.useRef(null)
       if (pasteStashRef.current === null) pasteStashRef.current = createPasteStash()
       const valueRef = React.useRef('')
@@ -7298,14 +7671,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const writtenKey = (sid, pane) => `${sid}#${pane}`
 
       const write = pending => {
-        if (!pending || pending.value === '') return
+        if (!pending || !pending.record) return
+        const record = pending.record
+        if (record.text === '' && record.images.length === 0) return
+        const serialized = JSON.stringify(record)
         const key = writtenKey(pending.sessionId, pending.paneKey)
-        if (writtenRef.current.get(key) === pending.value) return
-        writtenRef.current.set(key, pending.value)
+        if (writtenRef.current.get(key) === serialized) return
+        writtenRef.current.set(key, serialized)
         try {
-          localStorage.setItem(draftKey(pending.sessionId, pending.paneKey), pending.value)
+          localStorage.setItem(draftKey(pending.sessionId, pending.paneKey), serialized)
           // A session-level copy survives a pane whose key changed on remount.
-          localStorage.setItem(sessionDraftKey(pending.sessionId), pending.value)
+          localStorage.setItem(sessionDraftKey(pending.sessionId), serialized)
         } catch {
           // storage is optional
         }
@@ -7341,7 +7717,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         if (sid === null) return
         if (value === '') { purge(); return }
         const pane = paneKeyRef.current
-        DRAFTS.set(`${panelIdRef.current}:${sid}`, value)
+        const record = draftRecordOf(value, pastesRef.current)
+        DRAFTS.set(`${panelIdRef.current}:${sid}`, record)
         const existing = pendingWrite.current
         if (existing && existing.timer) clearTimeout(existing.timer)
         const timer = setTimeout(() => {
@@ -7350,7 +7727,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           pendingWrite.current = null
           write(pending)
         }, DRAFT_DEBOUNCE_MS)
-        pendingWrite.current = { sessionId: sid, paneKey: pane, value, timer }
+        pendingWrite.current = { sessionId: sid, paneKey: pane, record, timer }
       }
       scheduleRef.current = schedule
       flushRef.current = flush
@@ -7363,7 +7740,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const value = typeof next === 'function' ? next(valueRef.current) : String(next ?? '')
             valueRef.current = value
             if (setterRef.current) setterRef.current(value)
-            if (value !== LAST_SUBMITTED.get(sessionRef.current)) LAST_SUBMITTED.delete(sessionRef.current)
+            if (stripImageSlots(value) !== LAST_SUBMITTED.get(sessionRef.current)) LAST_SUBMITTED.delete(sessionRef.current)
             if (value === '') purge()
             else scheduleRef.current?.(value)
             return value
@@ -7371,9 +7748,30 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           input: value => {
             const next = String(value ?? '')
             valueRef.current = next
-            if (next !== LAST_SUBMITTED.get(sessionRef.current)) LAST_SUBMITTED.delete(sessionRef.current)
+            if (stripImageSlots(next) !== LAST_SUBMITTED.get(sessionRef.current)) LAST_SUBMITTED.delete(sessionRef.current)
             if (next === '') purge()
             else scheduleRef.current?.(next)
+          },
+          /**
+           * Adopt a structured history/draft entry: the clean text plus one
+           * sentinel per restored attachment, and the chips it belongs to.
+           */
+          setEntry: entry => {
+            const record = entry && typeof entry === 'object' ? entry : parseDraftRecord(entry)
+            const images = Array.isArray(record.images) ? record.images : []
+            const next = stampImageSlots(String(record.text || ''), images.length)
+            valueRef.current = next
+            if (setterRef.current) setterRef.current(next)
+            LAST_SUBMITTED.delete(sessionRef.current)
+            setPastes(images.map(image => pasteOfRecord(image, ++restoreSeq.current)))
+            if (next === '') purge()
+            else scheduleRef.current?.(next)
+            return next
+          },
+          /** Re-persist after the chip bytes arrive asynchronously. */
+          refresh: () => {
+            if (valueRef.current === '') return
+            scheduleRef.current?.(valueRef.current)
           },
           clear: () => {
             valueRef.current = ''
@@ -7417,13 +7815,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         flushRef.current?.()
         if (sessionId === null) return undefined
         let saved = DRAFTS.get(`${panelIdRef.current}:${sessionId}`)
-        if (typeof saved !== 'string' || saved === '') {
+        if (!saved || typeof saved !== 'object') {
+          let raw = ''
           try {
-            saved = localStorage.getItem(draftKey(sessionId, paneKey)) || localStorage.getItem(sessionDraftKey(sessionId)) || ''
-          } catch { saved = '' }
+            raw = localStorage.getItem(draftKey(sessionId, paneKey)) || localStorage.getItem(sessionDraftKey(sessionId)) || ''
+          } catch { raw = '' }
+          // Old builds stored the bare string; `parseDraftRecord` migrates it.
+          saved = raw === '' ? { text: '', images: [] } : parseDraftRecord(raw)
         }
-        if (typeof saved === 'string' && saved !== '' && LAST_SUBMITTED.get(sessionId) === saved) saved = ''
-        const nextSaved = typeof saved === 'string' ? saved : ''
+        if (saved.text !== '' && LAST_SUBMITTED.get(sessionId) === saved.text) saved = { text: '', images: [] }
+        const restored = (Array.isArray(saved.images) ? saved.images : []).map((image, index) => pasteOfRecord(image, index))
+        const nextSaved = stampImageSlots(saved.text, restored.length)
         // A different session hydrates strictly from its own draft. Keeping the
         // live value here copied A's unsent text into B and then wrote it back
         // to B's key; `lastDraftSession` existed but was never read.
@@ -7435,7 +7837,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         lastDraftSession.current = sessionId
         draftHydrated.current = true
         setLocal([])
-        setPastes([])
+        setPastes(restored)
         setViewCleared(false)
         if (branchEchoRef.current.length > 0) {
           setLocal(branchEchoRef.current)
@@ -7875,7 +8277,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           sentQueued.current.add(item.id)
           const parts = []
           if (String(item.text || '').trim() !== '') parts.push({ type: 'text', text: item.text })
-          for (const image of item.images || []) parts.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+          for (const image of item.images || []) {
+            if (image && image.unsaved !== true) parts.push(CORE.imagePartOf(image))
+          }
           const remove = () => setQueued(list => list.filter(entry => entry.id !== item.id))
           const restore = () => setQueued(list => [item, ...list.filter(entry => entry.id !== item.id)])
           const failure = result => result && result.error
@@ -7952,12 +8356,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const items = queued.slice()
           if (items.length === 0) return
           const text = items.map(item => String(item.text || '')).filter(value => value.trim() !== '').join('\n\n').trim()
-          const images = items.flatMap(item => item.images || [])
+          const images = items.flatMap(item => item.images || []).filter(image => image && image.unsaved !== true)
           if (text === '' && images.length === 0) return
           flushGuard.current = true
           const parts = []
           if (text !== '') parts.push({ type: 'text', text })
-          for (const image of images) parts.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+          for (const image of images) parts.push(CORE.imagePartOf(image))
           try {
             const result = await face.prompt(parts, 'queue')
             if (!life.isAlive()) return
@@ -7977,8 +8381,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         async function submit(override) {
           const rawDraft = typeof override === 'string' ? override : getDraft()
-          const text = rawDraft.trim()
-          const activePastes = referencedImages(pastes, rawDraft)
+          const slots = CORE.imageSlotCount(rawDraft)
+          const text = CORE.stripImageSlots(rawDraft).trim()
+          const activePastes = pastes.slice(0, slots).filter(image => image && image.unsaved !== true)
           if (text === '' && activePastes.length === 0) return
           const face = faceRef.current
           if (!face || readyIdRef.current !== sessionId) {
@@ -7990,7 +8395,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           setViewCleared(false)
           setNotice('')
           const mine = historyFor(sessionId)
-          mine.push(text)
+          // History keeps the human text and the attachment records; the
+          // bytes ride along only while they are small (see the storage rule).
+          mine.push({ text, images: CORE.imageRecordsForStorage(pastes.slice(0, slots)) })
           if (mine.length > 200) mine.shift()
           // One filter guards the durable list: host notices can never enter it.
           try { writePromptHistory(localStorage, sessionId, mine) } catch { /* optional */ }
@@ -7998,11 +8405,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const pasteById = new Map(pasteStash.entries().map(([id, text]) => [String(id), text]))
           const missing = [...referencedPasteIds(text)].filter(id => !pasteById.has(String(id)))
           if (missing.length > 0) {
-            setDraft(text)
+            setDraft(rawDraft)
             setNotice(t('panel.pasteLost'))
             return
           }
-          clearDraftForSession(sessionId, rawDraft)
+          clearDraftForSession(sessionId, text)
           const expandedText = text.replace(/\[pasted #([^\s+\]]+) \+\d+ lines?\]/g, (match, id) => pasteById.get(String(id)) || match)
           const [head, ...tail] = expandedText.replace(/\[img#[^\]]+\]/g, ' ').trim().split(/\s+/)
           const rest = tail.join(' ').trim()
@@ -8034,7 +8441,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               if (running) {
                 setQueued(list => list.concat({
                   id: nextQueueId(),
-                  text: cleanText === '' ? '[image]' : cleanText,
+                  // Text and attachments are stored side by side; no `[image]`
+                  // placeholder string can be mistaken for a human line.
+                  text: cleanText,
                   images: activePastes.slice(),
                   at: Date.now(),
                 }))
@@ -8044,7 +8453,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               }
               const parts = []
               if (cleanText !== '') parts.push({ type: 'text', text: cleanText })
-              for (const image of activePastes) parts.push({ type: 'image', mediaType: image.mediaType, data: image.data })
+              for (const image of activePastes) parts.push(CORE.imagePartOf(image))
               const result = await face.prompt(parts, 'queue')
               if (!life.isAlive()) return
               setPastes([])
@@ -8088,16 +8497,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         function historyMatches() {
           const needle = query.trim().toLowerCase()
+          // Stored entries are `{text, images}`; transcript rows are text only.
           const source = historyFor(sessionId).slice().reverse()
-            .concat(rows.filter(row => row.tone === 'user' && row.authored !== false).map(row => row.text.replace(/^❯ /, '')).reverse())
+            .map(entry => normalizePromptEntry(entry))
+            .filter(entry => entry !== null)
+            .concat(rows.filter(row => row.tone === 'user' && row.authored !== false)
+              .map(row => ({ text: row.text.replace(/^❯ /, ''), images: [] }))
+              .reverse())
           const seen = new Set()
           const out = []
           for (const candidate of source) {
-            const text = String(candidate || '').trim()
+            const text = String(candidate && candidate.text || '').trim()
             if (text === '' || seen.has(text)) continue
             if (needle !== '' && !text.toLowerCase().includes(needle)) continue
             seen.add(text)
-            out.push(text)
+            const images = Array.isArray(candidate.images) ? candidate.images : []
+            out.push({ text, images })
             if (out.length >= 10) break
           }
           return out
@@ -8144,7 +8559,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const key = String(hit.text || '').trim().toLowerCase()
             if (key !== '') seen.add(key)
           }
-          const local = matches.filter(text => !seen.has(String(text).trim().toLowerCase()))
+          const local = matches.filter(entry => !seen.has(String(entry.text || '').trim().toLowerCase()))
           const timeOfLocal = text => {
             const row = rows.find(item => item.tone === 'user' && item.text === `❯ ${text}`)
             return row && typeof row.at === 'number' ? row.at : undefined
@@ -8153,9 +8568,18 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             kind: 'remote',
             index,
             text: hit.text,
+            images: [],
+            imageCount: Number.isFinite(hit.imageCount) ? hit.imageCount : 0,
             sessionId: hit.sessionId,
             at: hit.at,
-          })).concat(local.map((text, index) => ({ kind: 'local', index, text, at: timeOfLocal(text) })))
+          })).concat(local.map((entry, index) => ({
+            kind: 'local',
+            index,
+            text: entry.text,
+            images: entry.images,
+            imageCount: entry.images.length,
+            at: timeOfLocal(entry.text),
+          })))
           return { local, scoped, unified }
         }
 
@@ -8225,6 +8649,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (items.length === 0) { localStorage.removeItem(key); return }
             localStorage.setItem(key, JSON.stringify(items.map(item => ({
               text: String(item.text || ''),
+              // Attachments travel with the queued text. An image whose bytes
+              // could not be kept is marked `unsaved`, never written as a
+              // `[image]` placeholder string.
+              images: CORE.imageRecordsForStorage(item.images || []),
               at: Number.isFinite(item.at) ? item.at : Date.now(),
             }))))
           } catch {
@@ -8790,7 +9218,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 id: typeof item.id === 'string' && item.id !== '' ? item.id : nextQueueId(),
                 text: String(item.text || ''),
                 at: Number.isFinite(item.at) ? item.at : Date.now(),
-                images: [],
+                images: (Array.isArray(item.images) ? item.images : [])
+                  .map((image, index) => pasteOfRecord(image, index))
+                  .filter(image => image.unsaved !== true),
               }))
             }
           } catch { saved = [] }
@@ -9265,7 +9695,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // lives at file scope; this is the only place it is bound to a panel.
         const overlayView = {
           h, t, setOverlay, preview, turnNumbers, setGroups, groupRows, displayRows,
-          flowRef, todosNow, atEntries, atNote, query, atDir, setDraft: draft.set, loadAtEntries,
+          flowRef, todosNow, atEntries, atNote, query, atDir, setDraft: draft.set, setDraftEntry: draft.setEntry, loadAtEntries,
           setQuery, historyList, cursor, setCursor, setHistScope, relativeAgo, remoteLoading,
           setAutoPick, setSessionId, switchSession, setNotice, commands: COMMANDS, hostCommands,
           skills, statusSections, keySheet: KEY_SHEET, models, modelNote,
@@ -9675,6 +10105,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'input.restored': 'draft restored',
         'input.stashEmpty': 'nothing stashed',
         'input.image': 'image attached',
+        'input.imageMissing': 'image not saved — paste it again',
+        'input.removeImage': 'remove this image',
+        'history.imageCount': '{count} images',
         'panel.workspaces': 'workspaces',
         'panel.noSessions': 'No sessions yet. Start one from the Conversation.',
         'panel.empty': 'No history in this window.',
@@ -9980,6 +10413,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.sessions': '个会话',
         'panel.filter': '按标题或路径过滤',
         'input.image': '已附图片',
+        'input.imageMissing': '图片未保存，请重新粘贴',
+        'input.removeImage': '移除这张图片',
+        'history.imageCount': '{count} 张图片',
         'input.queued': '排队中',
         'input.hostQueue': '宿主队列',
         'input.queueDeleteTitle': '删除这条排队消息',

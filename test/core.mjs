@@ -82,8 +82,13 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'focusRows', 'ansiSegments', 'stripAnsi', 'groupRows', 'shortNumber',
   'inlineNodes', 'linkify', 'markdownBlocks', 'countLines',
   'scrollSnapshot', 'resolveInitialScroll',
+  'imageSlotCount', 'stripImageSlots', 'stampImageSlots', 'removeImageSlot',
+  'imageSlotBefore', 'imageSlotAfter', 'imageSlotsRemoved', 'legacyImageText',
+  'imagePreviewSrc', 'imageNameOf', 'imageDataOf', 'imagePartOf',
+  'imageRecordOf', 'imageRecordsForStorage', 'draftRecordOf', 'parseDraftRecord',
+  'normalizePromptEntry',
 ].sort())
-check('countLines stays a normal function beside the 42 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 42)
+check('countLines stays a normal function beside the 59 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 59)
 check('the new pure helpers live on the registry beside createPasteStash',
   typeof REGISTRY.stripSystemReminders === 'function'
   && typeof REGISTRY.followBottom === 'function'
@@ -522,11 +527,83 @@ const relayText = hostAgentRelay.data.content[0].text
 const realText = realPrompt.data.content[0].text
 const store = fakeStorage()
 store.setItem('dsh-cli.history.s1', JSON.stringify([jobText, realText, subText, '/compact', relayText]))
-equal('readPromptHistory drops the host notices', CORE.readPromptHistory(store, 's1'), [realText, '/compact'])
+equal('readPromptHistory drops the host notices', CORE.readPromptHistory(store, 's1'), [
+  { text: realText, images: [] },
+  { text: '/compact', images: [] },
+])
 const written = CORE.writePromptHistory(store, 's1', [jobText, realText, subText, '/compact', relayText])
-equal('writePromptHistory keeps only human lines', written, [realText, '/compact'])
-equal('localStorage holds only human lines', JSON.parse(store.getItem('dsh-cli.history.s1')), [realText, '/compact'])
+equal('writePromptHistory keeps only human lines', written, [
+  { text: realText, images: [] },
+  { text: '/compact', images: [] },
+])
+equal('localStorage holds only human lines', JSON.parse(store.getItem('dsh-cli.history.s1')), [
+  { text: realText, images: [] },
+  { text: '/compact', images: [] },
+])
 equal('a corrupt stored list reads as empty', CORE.readPromptHistory(fakeStorage(), 'none'), [])
+// 1.0.17: history is a structured array; a bare string from an older build
+// still reads as its text with `images: []` and its `[img#id]` token removed.
+const legacyStore = fakeStorage()
+legacyStore.setItem('dsh-cli.history.s1', JSON.stringify(['[img#img-old-1] 看看这两张图', '/compact']))
+equal('a legacy string history migrates without losing text', CORE.readPromptHistory(legacyStore, 's1'), [
+  { text: '看看这两张图', images: [] },
+  { text: '/compact', images: [] },
+])
+const structuredStore = fakeStorage()
+const structuredEntry = {
+  text: '看看这两张图',
+  images: [{ attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', width: 320, height: 200, bytes: 956, name: 'shot.png' }],
+}
+structuredStore.setItem('dsh-cli.history.s1', JSON.stringify([structuredEntry]))
+equal('a structured history round-trips its images', CORE.readPromptHistory(structuredStore, 's1'), [structuredEntry])
+check('the stored history never carries an [img# token',
+  !JSON.stringify(CORE.writePromptHistory(fakeStorage(), 's1', ['[img#img-1] hi'])).includes('[img#'))
+
+// 1.0.17 image input model: a chip is one zero-width sentinel; the clean text
+// and the image records are stored apart, so leaving React no longer loses it.
+equal('a clean text has no slots', CORE.imageSlotCount('看看这两张图'), 0)
+const stamped = CORE.stampImageSlots('看看这两张图', 2)
+equal('one sentinel per attachment', CORE.imageSlotCount(stamped), 2)
+equal('the sentinels are zero-width', CORE.stripImageSlots(stamped), '看看这两张图')
+check('no visible [img# token survives the model', !stamped.includes('[img#'))
+equal('removing the middle slot keeps the other two', CORE.removeImageSlot(stampThree(), 1), `${'\u2063'}${'\u2063'}`)
+function stampThree() { return CORE.stampImageSlots('', 3) }
+equal('backspace detects the slot before the caret', CORE.imageSlotBefore(stampThree(), 2), 1)
+equal('delete detects the slot after the caret', CORE.imageSlotAfter(stampThree(), 1), 1)
+equal('a text edit removes the exact ordinals', CORE.imageSlotsRemoved(`a${'\u2063'}b${'\u2063'}c${'\u2063'}`, `a${'\u2063'}bc${'\u2063'}`), [1])
+equal('a selection over two chips removes every ordinal it covered', CORE.imageSlotsRemoved(`a${'\u2063'}b${'\u2063'}c${'\u2063'}`, 'ac'), [0, 1, 2])
+equal('typing does not touch the ordinals', CORE.imageSlotsRemoved(`a${'\u2063'}b`, `a${'\u2063'}bX`), [])
+const smallImage = { id: 'x', mediaType: 'image/png', data: 'QUJD', name: 'shot.png', bytes: 3 }
+const draftRecord = CORE.draftRecordOf(`看看这两张图${'\u2063'}`, [smallImage])
+equal('the draft record keeps the human text', draftRecord.text, '看看这两张图')
+equal('the draft record keeps the image metadata', draftRecord.images.map(image => image.name), ['shot.png'])
+check('the draft record carries small bytes', draftRecord.images[0].data === 'QUJD')
+check('the serialized draft has no visible token', !JSON.stringify(draftRecord).includes('[img#'))
+const bigBase64 = 'A'.repeat(Math.ceil(600 * 1024 * 4 / 3))
+const bigRecord = CORE.draftRecordOf('big', [{ mediaType: 'image/png', data: bigBase64, name: 'big.png' }])
+check('an image above 512 KB is stored unsaved without bytes',
+  bigRecord.images[0].unsaved === true && bigRecord.images[0].data === undefined)
+const manyBytes = 'A'.repeat(Math.ceil(450 * 1024 * 4 / 3))
+const manyRecord = CORE.draftRecordOf('many', Array.from({ length: 5 }, (_, index) => (
+  { mediaType: 'image/png', data: manyBytes, name: `${index}.png` }
+)))
+check('a set above 2 MB marks the overflow unsaved',
+  manyRecord.images.slice(0, 4).every(image => image.unsaved !== true)
+  && manyRecord.images[4].unsaved === true
+  && manyRecord.images[4].data === undefined)
+equal('a legacy draft string migrates to text + no images', CORE.parseDraftRecord('[img#img-old-1] 草稿图'), { text: '草稿图', images: [] })
+equal('the structured draft round-trips', CORE.parseDraftRecord(JSON.stringify(draftRecord)).text, '看看这两张图')
+equal('a corrupt draft never throws', CORE.parseDraftRecord('not json at all').text, 'not json at all')
+const legacyEntry = CORE.normalizePromptEntry('[img#img-1][img#img-2] 看看这两张图')
+equal('a legacy history row loses its tokens but not its words', legacyEntry.text, '看看这两张图')
+equal('a legacy history row starts with no images', legacyEntry.images, [])
+equal('the image part keeps the original file name', CORE.imagePartOf({ mediaType: 'image/png', data: 'QUJD', name: 'shot.png' }).name, 'shot.png')
+equal('the image part falls back to the sha prefix',
+  CORE.imagePartOf({ attachmentId: `sha256:8e69${'0'.repeat(60)}`, mediaType: 'image/png' }).name, '8e690000')
+equal('a data image previews as a data URL',
+  CORE.imagePreviewSrc({ mediaType: 'image/png', data: 'QUJD' }), 'data:image/png;base64,QUJD')
+equal('an attachment-only image previews through the route',
+  CORE.imagePreviewSrc({ attachmentId: `sha256:${'a'.repeat(64)}` }), `/api/dsh-cli/attachment?sha=${'a'.repeat(64)}`)
 check('historyMatches skips rows the predicate rejected', SRC.includes("rows.filter(row => row.tone === 'user' && row.authored !== false)"))
 
 // --------------------------------------- cross-session search hits (1.0.8)
@@ -774,7 +851,7 @@ equal('stripping handles a multiline body', REGISTRY.stripSystemReminders('x<sys
 equal('stripping treats an empty string as empty', REGISTRY.stripSystemReminders(''), '')
 equal('stripping rejects non-strings without throwing', REGISTRY.stripSystemReminders(undefined), '')
 check('no call site still uses the backtracking reminder regex', !/\.replace\(\/<system-reminder>/.test(SRC))
-check('search.js strips through the shared pure helper', SEARCH_SRC.includes('stripSystemReminders(textOf(data))'))
+check('search.js strips through the shared pure helper', SEARCH_SRC.includes('stripSystemReminders(parsed.text)'))
 
 // The pathological input is the one from the audit: thousands of unclosed
 // openers. It must stay linear, so a 360 KB prompt may not cost 50 ms.

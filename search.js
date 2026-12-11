@@ -53,12 +53,17 @@ function legacySourceOf(data) {
 }
 
 function textOf(data) {
-  if (!data) return ''
+  if (!data) return { text: '', imageCount: 0 }
   const blocks = Array.isArray(data.content) ? data.content : null
   if (blocks) {
-    return blocks.map(block => (block && typeof block.text === 'string' ? block.text : '')).join(' ')
+    let imageCount = 0
+    const text = blocks.map(block => {
+      if (block && block.type === 'image') { imageCount += 1; return '' }
+      return block && typeof block.text === 'string' ? block.text : ''
+    }).join(' ')
+    return { text, imageCount }
   }
-  return typeof data.text === 'string' ? data.text : ''
+  return { text: typeof data.text === 'string' ? data.text : '', imageCount: 0 }
 }
 
 function sessionFiles(root, maxFiles) {
@@ -209,12 +214,16 @@ export function searchSessions(query, options = {}) {
       const data = event.data || {}
       if (SKIP.test(legacySourceOf(data))) continue
       const sourceKind = sourceKindOf(data)
-      const body = stripSystemReminders(textOf(data)).replace(/\s+/g, ' ').trim()
+      const parsed = textOf(data)
+      const body = stripSystemReminders(parsed.text).replace(/\s+/g, ' ').trim()
       if (body === '' || (needle !== '' && !body.toLowerCase().includes(needle))) continue
       found.push({
         sessionId: file.id,
         cwd: metaCwd || cwdFromDirectory(file.cwd),
         text: body.slice(0, 140),
+        // The text-only route hides every attachment; the count is what lets
+        // the history row say "2 images" without the bytes.
+        imageCount: parsed.imageCount,
         seq: Number(event.seq || 0),
         at: event.at || event.timestamp || file.mtime || 0,
         sourceKind,

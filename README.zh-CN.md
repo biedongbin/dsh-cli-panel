@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.14" src="https://img.shields.io/badge/release-v1.0.16-blue?style=flat-square">
+  <img alt="release v1.0.14" src="https://img.shields.io/badge/release-v1.0.17-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="1,121 条测试断言" src="https://img.shields.io/badge/tests-1121%20assertions-brightgreen?style=flat-square">
+  <img alt="1,167 条测试断言" src="https://img.shields.io/badge/tests-1167%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel 演示：发提示词、markdown 表格与代码复制、Ctrl+R 历史搜索、/ 命令面板、? 快捷键表、卡片／日志／原生三种模式" width="900">
 </p>
 
-一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.16`。
+一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.17`。
 
 | 卡片模式 | 日志模式 |
 | --- | --- |
@@ -90,7 +90,7 @@
 ### 一行输入框
 
 - **草稿会保留。** 草稿按窗格、按会话存；关面板、切会话、开浮层、拆分窗格都不会丢；`↑`／`↓` 在光标边界上翻历史，并把没发出去的草稿放在一边。
-- **图片可粘贴。** `Ctrl+V` 把图片挂成 chip；token（`[img#id]`）是唯一事实来源，删掉 chip 就等于删掉附件。
+- **图片可粘贴。** `Ctrl+V` 把图片挂成缩略图 chip；textarea 里每张图只占一个零宽哨兵，人眼看不到 token，但 `Backspace` 落在 chip 位置仍会整张删除。草稿与历史输入按 `{text, images}` 结构化存储，旧字符串仍能读出。
 - **长文本折叠。** 长粘贴在输入框里折叠成 `[pasted #N]`，发送时展开还原。原文只在内存里——页面重载后会提示重新粘贴，而不是把占位符发给模型。
 - **`/` 打开命令面板**（内置命令 + 宿主命令 + 技能）；`Tab` 补全高亮项，输入完整 `/命令` 按一次 `Enter` 立即执行。
 - **`@` 补全文件路径**，走宿主的 workspace 目录服务（宿主没暴露时浮层会直说，而不是静默失败）；点击路径在面板内预览，带行数与字节数——目录与不存在的路径会明确提示。
@@ -127,7 +127,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **刷新页面没有用。** 客户端插件只在应用启动时读一次，所以改完 `client.js` 必须完全退出应用再开才会生效。如果改代码看起来毫无反应，原因就是这个。
 
-**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.16`。
+**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.17`。
 
 ## 用法
 
@@ -249,8 +249,8 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 
 | 指标 | 数值 | 出处 |
 | --- | --- | --- |
-| 版本 | 1.0.16 | 本次发布 |
-| 测试断言 | **1,121** —— core 304、registry 463、render 354 | `npm run check`；render 条数见 `test/render.mjs` |
+| 版本 | 1.0.17 | 本次发布 |
+| 测试断言 | **1,167** —— core 332、registry 463、render 372 | `npm run check`；render 条数见 `test/render.mjs` |
 | Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | transcript 模式 | 3 —— native、cards、log | `MODES` |
@@ -259,7 +259,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 | 内置斜杠命令 | 24 | `COMMAND_SPECS` |
 | 浮层 | 10 | `OVERLAY_SPECS` |
 | 键盘绑定 | 19 | `KEY_SPECS` |
-| `client.js` | 10,842 行 | `wc -l` |
+| `client.js` | 11,278 行 | `wc -l` |
 | 翻译键 | 210 | `test/smoke.mjs` |
 
 上表数字随每次发版手工更新，并由 CI 校验；当前 checkout 的实际读数请跑 `npm run check`。
@@ -272,7 +272,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 npm run check
 ```
 
-它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,121 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
+它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,167 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
 
 ## 社区
 

@@ -302,7 +302,7 @@ function build(mode, options = {}) {
     prompt: async (parts, promptMode) => {
       const text = (parts || []).filter(part => part && part.type === 'text').map(part => part.text).join(' ')
       const images = (parts || []).filter(part => part && part.type === 'image')
-        .map(part => ({ mediaType: part.mediaType, data: part.data }))
+        .map(part => ({ mediaType: part.mediaType, data: part.data, name: part.name }))
       prompts.push({ text, mode: promptMode, images })
       if (promptMode === 'steer' && options.steerFails === true) return { ok: false, error: { code: 'session/steer-unsupported', message: 'steer not supported' } }
       if (promptMode === 'queue') {
@@ -1214,16 +1214,109 @@ if (dropRoot !== undefined) {
   })
 }
 dropRun.rerender()
-expect('P0-5: a dropped image must render a chip with a real id',
-  dropRun.getHtml().includes('class="dsh-cli-paste-chip"') && /\[img#img-/.test(dropRun.getHtml()))
+// 1.0.17 P0-1: the chip is a real thumbnail, and the text carries only a
+// zero-width sentinel — the `[img#id]` token must not be visible at all.
+expect('1.0.17 P0-1: a dropped image renders a real thumbnail',
+  /class="dsh-cli-paste-img"/.test(dropRun.getHtml()))
+const droppedValue = String((textareaOf(dropRun) || {}).props?.value || '')
+expect('1.0.17 P0-1: the textarea no longer carries a visible [img# token', !droppedValue.includes('[img#'))
+expect('1.0.17 P0-1: the textarea carries one zero-width sentinel', droppedValue === '\u2063')
+typeOnly(dropRun, `${droppedValue} 看看这两张图`)
 dropRun.rerender()
-expect('P0-5: the dropped image chip must survive the next render', dropRun.getHtml().includes('class="dsh-cli-paste-chip"'))
+await tick(350)
+const draftWritten = [...dropRun.written].filter(([key]) => key.startsWith('dsh-cli.draft.s1')).pop()
+const draftRecord = draftWritten === undefined ? null : JSON.parse(draftWritten[1])
+expect('1.0.17 P0-2: the draft is stored as {text, images}', draftRecord !== null
+  && draftRecord.text === '看看这两张图' && Array.isArray(draftRecord.images))
+expect('1.0.17 P0-2: the draft keeps the image name and bytes',
+  draftRecord !== null && draftRecord.images[0] && draftRecord.images[0].name === 'shot.png' && draftRecord.images[0].data === 'QUJD')
+expect('1.0.17 P0-2: the stored draft has no [img# token', draftWritten !== undefined && !draftWritten[1].includes('[img#'))
 pressEnter(dropRun)
 await tick(30)
 const droppedPrompt = dropRun.getPrompts()
-expect('P0-5: the dropped image must be sent with the prompt',
+expect('1.0.17 P0-1: the dropped image must be sent with the prompt',
   droppedPrompt.length === 1 && droppedPrompt[0].images.length === 1 && droppedPrompt[0].images[0].data === 'QUJD')
-expect('P0-5: the dropped image token must be cleared after send', !/\[img#/.test(String((textareaOf(dropRun) || {}).props?.value || '')))
+expect('1.0.17 P2-6: the image part carries the original file name',
+  droppedPrompt.length === 1 && droppedPrompt[0].images[0].name === 'shot.png')
+expect('1.0.17 P0-1: the human text reaches the prompt clean', droppedPrompt.length === 1 && droppedPrompt[0].text === '看看这两张图')
+expect('1.0.17 P0-1: the dropped image clears after send', String((textareaOf(dropRun) || {}).props?.value || '') === '')
+const historyWritten = [...dropRun.written].filter(([key]) => key.startsWith('dsh-cli.history.s1')).pop()
+const storedHistory = historyWritten === undefined ? null : JSON.parse(historyWritten[1])
+expect('1.0.17 P0-2: history is a structured array with images', storedHistory !== null
+  && Array.isArray(storedHistory) && storedHistory[storedHistory.length - 1].text === '看看这两张图'
+  && Array.isArray(storedHistory[storedHistory.length - 1].images))
+expect('1.0.17 P0-2: stored history has no [img# and no [object Object]',
+  historyWritten !== undefined && !historyWritten[1].includes('[img#') && !historyWritten[1].includes('[object Object]'))
+
+// 1.0.17 P1-3: a structured history row rebuilds two chips when adopted.
+const seededImage = (sha, name) => ({
+  attachmentId: `sha256:${sha.repeat(64)}`, mediaType: 'image/png', width: 320, height: 200, bytes: 956, name, data: 'QUJD',
+})
+const backfill = build('log', {
+  remoteHits: [],
+  storage: {
+    'dsh-cli.history.s1': JSON.stringify([{
+      text: '看看这两张图',
+      images: [seededImage('b', 'one.png'), seededImage('c', 'two.png')],
+    }]),
+  },
+})
+backfill.rerender()
+openHistory(backfill)
+await tick(30)
+backfill.rerender()
+const backfillHistory = backfill.getHtml()
+expect('1.0.17 P1-3: the local history row shows the image count marker', backfillHistory.includes('history.imageCount'))
+expect('1.0.17 P1-3: the local history row shows no [img# token', !backfillHistory.includes('[img#'))
+const historyEnterKey = backfill.getInputKeyHandlers().find(node => node.props.className === 'dsh-cli-search')
+expect('1.0.17 P1-3: the seeded row is the one under the cursor', historyEnterKey !== undefined)
+if (historyEnterKey !== undefined) historyEnterKey.props.onKeyDown({ key: 'Enter', preventDefault() {} })
+backfill.rerender()
+const backfillArea = String((textareaOf(backfill) || {}).props?.value || '')
+expect('1.0.17 P1-3: adopting the row rebuilds two chips',
+  (backfill.getHtml().match(/class="dsh-cli-paste-img"/g) || []).length === 2)
+expect('1.0.17 P1-3: adopting the row restores the text and two sentinels',
+  backfillArea === '看看这两张图\u2063\u2063')
+pressEnter(backfill)
+await tick(30)
+const backfillPrompt = backfill.getPrompts()
+expect('1.0.17 P1-3: the rebuilt chips send as two image parts',
+  backfillPrompt.length === 1 && backfillPrompt[0].images.length === 2)
+
+// 1.0.17 P0-2: a structured draft hydrates its chips and bytes on mount.
+const draftRestore = build('log', {
+  storage: {
+    'dsh-cli.draft.s1': JSON.stringify({
+      text: '草稿图',
+      images: [{ mediaType: 'image/png', width: 320, height: 200, bytes: 3, name: 'draft.png', data: 'QUJD' }],
+    }),
+  },
+})
+draftRestore.rerender()
+await tick(20)
+draftRestore.rerender()
+expect('1.0.17 P0-2: a structured draft restores its thumbnail',
+  (draftRestore.getHtml().match(/class="dsh-cli-paste-img"/g) || []).length === 1)
+expect('1.0.17 P0-2: the restored draft keeps its text',
+  String((textareaOf(draftRestore) || {}).props?.value || '') === '草稿图\u2063')
+
+// 1.0.17 P0-2: an unsaved image shows a placeholder chip, never a silent empty.
+const unsavedDraft = build('log', {
+  storage: {
+    'dsh-cli.draft.s1': JSON.stringify({ text: '没存上', images: [{ mediaType: 'image/png', unsaved: true }] }),
+  },
+})
+unsavedDraft.rerender()
+await tick(20)
+unsavedDraft.rerender()
+expect('1.0.17 P0-2: an unsaved draft image is marked, not dropped',
+  unsavedDraft.getHtml().includes('class="dsh-cli-paste-missing"') && unsavedDraft.getHtml().includes('input.imageMissing'))
+
+// 1.0.17 P0-2: an old plain-string draft still hydrates its text.
+const legacyDraft = build('log', { storage: { 'dsh-cli.draft.s1': '[img#img-old-1] 草稿图' } })
+legacyDraft.rerender()
+expect('1.0.17 P0-2: a legacy string draft migrates without losing the words',
+  String((textareaOf(legacyDraft) || {}).props?.value || '') === '草稿图')
 
 // --- assertions -----------------------------------------------------------
 expect('log must not render cards', results.log.cards === 0)
