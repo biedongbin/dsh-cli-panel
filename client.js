@@ -4675,7 +4675,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.21'
+    const VERSION = '1.0.22'
 
     // ---------------------------------------------------------------------- css
 
@@ -4873,6 +4873,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-scroll-bottom:hover { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-border-l2); }
 .dsh-cli-row { margin: 0 0 var(--dsh-cli-row-gap, 0px); }
 .dsh-cli-row.user { color: var(--dsw-alias-brand-primary); margin-top: 8px; }
+.dsh-cli-card-user-text { white-space: pre-wrap; word-break: break-word; }
 .dsh-cli-row.assistant { color: var(--dsw-alias-label-primary); margin-top: 0;
   display: block; align-self: stretch; width: 100%; max-width: 100%; box-sizing: border-box; }
 .dsh-cli-row.tool { color: var(--dsw-alias-state-warn-primary); margin-top: 2px; }
@@ -4990,20 +4991,53 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-pick-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .7; margin-left: auto; }
 body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !important; }
 /* Native mode embeds the host Conversation body. The outer flow stops
-   scrolling itself: the host's own [data-conversation-scroll] body owns the
-   scrollport, so wheel/keyboard/scroll-to-bottom are the host's behaviour. */
-.dsh-cli-flow[data-embed="1"] { display: block; overflow: hidden; }
-.dsh-cli-embed-host { height: 100%; min-height: 240px; display: flex; flex-direction: column; }
-.dsh-cli-embed { flex: 1; min-height: 0; display: flex; flex-direction: column;
+   scrolling itself AND stops above the floating composer: the host occurrence
+   paints its transcript down to its own bottom edge, which used to run under
+   the CLI input. --dcli-composer-bottom is the measured card height plus its
+   8px bottom gap (written by the composer ResizeObserver), so the transcript
+   viewport ends exactly where the input card starts. */
+.dsh-cli-flow[data-embed="1"] { display: block; overflow: hidden; position: absolute;
+  top: 0; left: 0; right: 0; bottom: var(--dcli-composer-bottom, 104px); height: auto; }
+.dsh-cli-embed-host { height: 100%; min-height: 0; display: flex; flex-direction: column; }
+.dsh-cli-embed { flex: 1 1 auto; height: 100%; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+  /* The host centers its main-pane transcript at min(100% - 32px, 920px) and
+     gives the column auto side margins. Inside the CLI pane the transcript owns
+     the whole pane: no cap, no centering, and the CLI's own gutter. */
+  --dsh-chat-content-width: 100%;
+  --dsh-composer-card-max-width: 100%;
+  --dsh-composer-height: 0px;
   /* Do not leak the panel's terminal typography into the host Conversation:
      the host components size against the host app's own inherited values. */
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   font-size: 16px; line-height: normal; white-space: normal; word-break: normal; }
-.dsh-cli-embed > [data-conversation-content] { flex: 1; min-height: 0; }
+/* The host transcript column: no max-width, no auto margins, left aligned, and
+   a 14px gutter so text starts at the pane's padding edge. Scoped through the
+   embedded occurrence's own scrollport so no host pane column is touched. The
+   host chat view pads its own scroll wrapper by 24px (composer clearance); the
+   wrapper is cancelled so the gutter is the CLI's and the full pane width is
+   used (:has targets whichever element directly owns the column). */
+.dsh-cli-embed [data-conversation-scroll] :has(> [class*="column"]) { padding-left: 0 !important; padding-right: 0 !important; }
+.dsh-cli-embed [data-conversation-scroll] [class*="column"] { max-width: none !important; width: 100% !important;
+  margin-left: 0 !important; margin-right: 0 !important; box-sizing: border-box;
+  padding-left: 14px; padding-right: 14px; }
+.dsh-cli-embed > [data-conversation-content] { flex: 1 1 auto; min-height: 0; height: 100%; overflow: hidden; }
+/* The host scrollport owns scrolling, but its height must be the embed's, not
+   its content's: min-height: 0 plus height: 100% is what stops a long
+   transcript from overflowing the pane. */
+.dsh-cli-embed [data-conversation-scroll] { flex: 1 1 auto; min-height: 0; height: 100%; overflow-y: auto; }
+/* The CLI renders user input literally: the host's default user-text factory
+   collapses single newlines (Markdown paragraph rule). The embed overrides that
+   factory for its own subtree and keeps the line breaks with pre-wrap. */
+.dsh-cli-embed-user-text { display: inline; white-space: pre-wrap; }
 .dsh-cli-embed-note { padding: 16px; color: var(--dsw-alias-state-warn-primary, #b7791f); font-size: 12px; }
 /* The embedded occurrence carries the host composer; the CLI owns input, so
-   hide it by its stable seat attribute. Measured gap after hiding: 0px. */
-.dsh-cli-embed:not(.dsh-cli-embed-show-composer) [data-conversation-region="composer"] { display: none !important; }
+   hide it by its stable seat attributes. Both are matched: this runtime labels
+   the seat data-conversation-region="composer", older builds only carry
+   data-composer-seat; leaving either one visible paints a grey card over the
+   CLI input and swallows the mode-switch clicks. */
+.dsh-cli-embed [data-composer-seat],
+.dsh-cli-embed [data-conversation-region="composer"] { display: none !important; }
 .dsh-cli-kbd { font-size: 10.5px; opacity: 0.6; margin-left: 6px; }
 .dsh-cli-pastes { display: flex; gap: 8px; flex-wrap: wrap; }
 .dsh-cli-paste-chip { position: relative; display: inline-flex; align-items: center; justify-content: center;
@@ -7205,7 +7239,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 group.tone === 'meta'
                   ? group.rows.map(row => renderCardMeta(row))
                   : [
-                    ...renderAssistantBlocks(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n'), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }, group.rows.some(row => row.streaming === true)),
+                    // A user turn is literal input, never Markdown: running it
+                    // through the Markdown parser collapsed single newlines and
+                    // joined a numbered list into one paragraph.
+                    group.tone === 'user'
+                      ? h('div', { key: 'usertext', className: 'dsh-cli-card-user-text' }, group.rows.map(row => String(row.text || '')).join('\n'))
+                      : renderAssistantBlocks(`cards:${index}:${group.rows.map(row => row.text).join('\n')}`, group.rows.map(row => row.text).join('\n'), `c${index}-`, { links: OPEN, copy: copyToClipboard, labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') } }, group.rows.some(row => row.streaming === true)),
                     group.tone === 'user'
                       ? renderThumbs(group.rows.reduce((all, item) => all.concat(item.images || []), []))
                       : null,
@@ -10333,7 +10372,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             // The card floats 8px above the panel edge and 10px in from the
             // sides; the transcript reserves the card plus its bottom gap.
             const height = Math.round(node.getBoundingClientRect().height)
-            if (height > 0) root.style.setProperty('--dcli-composer-h', `${height + 16}px`)
+            if (height > 0) {
+              root.style.setProperty('--dcli-composer-h', `${height + 16}px`)
+              // The card floats 8px above the panel edge; the embedded host
+              // transcript must end exactly at the card's top edge.
+              root.style.setProperty('--dcli-composer-bottom', `${height + 8}px`)
+            }
           }
           write()
           if (typeof ResizeObserver !== 'function') return undefined
@@ -10374,8 +10418,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             className: 'dsh-cli-root',
             ref: rootRef,
             'data-panel-id': String(panelIdRef.current),
-            'data-native-embed': mode === 'native' ? (embedActive ? 'host' : 'fallback') : undefined,
+            'data-native-embed': mode === 'native' ? (embedActive ? 'host' : 'fallback') : 'none',
             'data-embed-reason': mode === 'native' && !embedActive ? embedReason : undefined,
+            // The mode is observable even in native mode, where there is no
+            // `.dsh-cli-column` to carry it: the switch must be auditable and
+            // the embed must unmount on the very same render.
+            'data-mode': mode,
             onMouseDownCapture: () => activatePanel(panelIdRef.current),
             onFocusCapture: () => activatePanel(panelIdRef.current),
             onDragOver: event => { event.preventDefault() },
@@ -10436,6 +10484,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                     sessionId,
                     reference: embedReference,
                     expectRows: renderRows.length > 0,
+                    // Any image row in our own model must be visible in native
+                    // mode; the embed reports when the host paints none.
+                    expectImages: nativeRows.some(row => row && row.tone === 'image'),
                     onFail: reason => setEmbedBroken(reason),
                   })
                   : null,
@@ -10538,6 +10589,26 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
 
       /**
+       * User input is literal text, not Markdown. The host's default
+       * `conversation.user.text` factory runs the collapse-whitespace rule,
+       * which turns single newlines into spaces; inside the CLI pane the
+       * user's own line breaks must survive. This local factory override is
+       * scoped to the embedded occurrence through `renderFactorySlot` options,
+       * so the host's own panes keep their default. Assistant markdown is not
+       * touched.
+       */
+      function EmbedUserText(props) {
+        const text = props && props.text === undefined ? '' : String(props.text)
+        return h('span', { className: 'dsh-cli-embed-user-text' }, text)
+      }
+
+      /** Factory overrides for the embedded occurrence (views + literal user text). */
+      // Only slots the `conversation.content` factory itself declares can be
+      // overridden here (views, widthControls); nested factories are validated
+      // by the slot runtime and reject anything else.
+      const EMBED_SLOTS = { views: FixedChatView }
+
+      /**
        * Keep the CLI alive when the host Conversation throws: the boundary
        * reports the failure, the panel switches native back to renderNative,
        * so a host-side regression can never blank the pane.
@@ -10570,7 +10641,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
        * falls back to `renderNative`.
        */
       function EmbeddedConversation(props) {
-        const { kit, sessionId, reference, t, onFail, expectRows } = props
+        const { kit, sessionId, reference, t, onFail, expectRows, expectImages } = props
         const hostRef = React.useRef(null)
         React.useEffect(() => {
           if (typeof onFail !== 'function') return undefined
@@ -10584,9 +10655,15 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (expectRows === true
               && content.querySelectorAll('[data-chat-flow-kind]').length === 0
               && content.getAttribute('data-content-phase') !== 'hero') onFail('no-flow')
-          }, 4000)
+            // Images: the host renders user attachments through its own image
+            // gallery (`loadImage` from the conversation service). When the
+            // occurrence paints zero `<img>` while our own model carries image
+            // rows, the host path cannot show them: fall back to renderNative,
+            // whose thumbnails go through /api/dsh-cli/attachment.
+            if (expectImages === true && content.querySelectorAll('img').length === 0) onFail('no-images')
+          }, 4500)
           return () => clearTimeout(timer)
-        }, [reference, sessionId, expectRows, onFail])
+        }, [reference, sessionId, expectRows, expectImages, onFail])
         if (!kit || typeof kit.renderFactorySlot !== 'function' || typeof kit.SessionProvider !== 'function') {
           return h('div', { className: 'dsh-cli-embed-note' }, t('panel.embedFailed'))
         }
@@ -10596,7 +10673,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             variant: 'embedded',
             phase: reference === null ? 'hero' : 'active',
             hero: reference === null,
-          }, { slots: { views: FixedChatView } })
+          }, { slots: EMBED_SLOTS })
         } catch (error) {
           if (typeof onFail === 'function') setTimeout(() => onFail('slot-threw'), 0)
           return h('div', { className: 'dsh-cli-embed-note' }, t('panel.embedFailed'))
@@ -11866,6 +11943,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
 
       ctx.slots.inject('conversation.view', () => ctx.slots.register(
+        // No session-scoped child here on purpose: the view is rendered inside
+        // the host's own `conversation.content` factory, so embedding that
+        // factory again is a recursive render (the slot runtime rejects it with
+        // "recursive render of factory 'conversation.content'"). The view mount
+        // therefore falls back to renderNative (`data-embed-reason=no-kit`),
+        // which already is full width, unclipped, image-capable and switchable.
         { name: 'conversation.view', id: 'cli', order: 20, label: 'CLI' },
         CliView,
       ))

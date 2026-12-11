@@ -1294,10 +1294,40 @@ check('D3', 'composer grow keeps flow height', async ctx => {
   await input.fill('')
   await ctx.page.waitForTimeout(200)
   const grew = after !== null && after.input > before.input
-  const ok = after !== null && grew && Math.abs(after.flow - before.flow) <= 1
+  const embed = await ctx.page.evaluate(() => {
+    const root = document.querySelector('.dsh-cli-root')
+    const host = root && root.querySelector('.dsh-cli-embed')
+    const composer = root && root.querySelector('.dsh-cli-composer')
+    return host && composer ? { gap: composer.getBoundingClientRect().top - host.getBoundingClientRect().bottom } : null
+  })
+  // Native mode embeds the host transcript: its viewport is pinned to the
+  // composer's top edge, so growing the input MUST shrink it by the same amount
+  // (the alternative is the overlap this release fixes). Cards/log keep the
+  // floating-composer invariant: the flow height never moves.
+  const embedDelta = after === null ? null : after.flow - before.flow
+  const nativeOk = embed !== null && grew && Math.abs(embedDelta + (after.input - before.input)) <= 1 && Math.abs(embed.gap) <= 1
+  let plainOk = true
+  let plainMeasured = 'embed mode'
+  if (embed === null) {
+    plainOk = after !== null && grew && Math.abs(after.flow - before.flow) <= 1
+  } else {
+    await setMode(ctx.page, 1)
+    await ctx.page.waitForTimeout(400)
+    const cardsBefore = await ctx.page.evaluate(() => document.querySelector('.dsh-cli-flow').clientHeight)
+    await input.fill('1\n2\n3\n4\n5\n6')
+    await ctx.page.waitForTimeout(500)
+    const cardsAfter = await ctx.page.evaluate(() => ({ flow: document.querySelector('.dsh-cli-flow').clientHeight, input: document.querySelector('.dsh-cli-input textarea').clientHeight }))
+    await input.fill('')
+    await setMode(ctx.page, 0)
+    await ctx.page.waitForTimeout(500)
+    plainOk = Math.abs(cardsAfter.flow - cardsBefore) <= 1 && cardsAfter.input > 20
+    plainMeasured = `cards flow ${cardsBefore}→${cardsAfter.flow}px input ${cardsAfter.input}px`
+  }
+  const ok = nativeOk && plainOk
   return {
     ok,
-    measured: `flow ${before.flow}→${after === null ? 'n/a' : after.flow}px (delta ${after === null ? 'n/a' : after.flow - before.flow}) input ${before.input}→${after === null ? 'n/a' : after.input}px grew=${grew}`,
+    measured: `flow ${before.flow}→${after === null ? 'n/a' : after.flow}px (delta ${embedDelta}) input ${before.input}→${after === null ? 'n/a' : after.input}px grew=${grew}`
+      + ` embedGap=${embed === null ? 'n/a' : embed.gap.toFixed(1)}px · ${plainMeasured}`,
   }
 })
 
@@ -2410,6 +2440,183 @@ check('J2', 'host composer hidden (display none, height 0)', async ctx => {
   }
 })
 
+/* ------------------------------- K1-K5: native embed layout, images, modes -- */
+
+/** Read the current panel's embed/column geometry in one round trip. */
+async function embedGeometry(page) {
+  return page.evaluate(() => {
+    const root = document.querySelectorAll('.dsh-cli-root')[0] || null
+    if (!root) return { missing: 'no .dsh-cli-root' }
+    const box = node => { if (!node) return null; const rect = node.getBoundingClientRect(); return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height } }
+    const content = root.querySelector('[data-conversation-content]')
+    const scroll = root.querySelector('[data-conversation-scroll]')
+    const embed = root.querySelector('.dsh-cli-embed')
+    const composer = root.querySelector('.dsh-cli-composer')
+    const column = scroll ? Array.from(scroll.querySelectorAll('[class*="column"]')).find(node => /column/i.test(String(node.className))) : null
+    const columnStyle = column ? getComputedStyle(column) : null
+    const textOf = selector => {
+      const nodes = Array.from(root.querySelectorAll(selector))
+      let best = null
+      for (const node of nodes) {
+        const text = node.innerText || ''
+        const lines = text === '' ? 0 : text.split('\n').length
+        if (best === null || lines > best.lines) best = { lines, ws: getComputedStyle(node).whiteSpace, text }
+      }
+      return best
+    }
+    return {
+      mode: root.getAttribute('data-mode'),
+      nativeEmbed: root.getAttribute('data-native-embed'),
+      reason: root.getAttribute('data-embed-reason'),
+      embedCount: root.querySelectorAll('.dsh-cli-embed').length,
+      cards: root.querySelectorAll('[class*="dsh-cli-card"]').length,
+      logRows: root.querySelectorAll('.dsh-cli-row').length,
+      imgs: root.querySelectorAll('img').length,
+      overlays: Array.from(root.querySelectorAll('.dsh-cli-layer > *, .dsh-cli-mode-menu, [class*="scrim"], [class*="backdrop"], [class*="mask"]')).filter(node => {
+        const style = getComputedStyle(node)
+        if (style.display === 'none' || style.visibility === 'hidden') return false
+        const rect = node.getBoundingClientRect()
+        if (rect.width < 40 || rect.height < 20) return false
+        return style.pointerEvents !== 'none'
+      }).length,
+      overlayDetail: Array.from(root.querySelectorAll('.dsh-cli-layer > *, .dsh-cli-mode-menu, [class*="scrim"], [class*="backdrop"], [class*="mask"]')).filter(node => {
+        const style = getComputedStyle(node)
+        if (style.display === 'none' || style.visibility === 'hidden') return false
+        const rect = node.getBoundingClientRect()
+        if (rect.width < 40 || rect.height < 20) return false
+        return style.pointerEvents !== 'none'
+      }).map(node => String(node.className).slice(0, 40)).join(','),
+      content: box(content), scroll: box(scroll), embed: box(embed), composer: box(composer), column: box(column),
+      scrollClientWidth: scroll ? scroll.clientWidth : null,
+      columnPadLeft: columnStyle ? columnStyle.paddingLeft : null,
+      columnPadRight: columnStyle ? columnStyle.paddingRight : null,
+      columnMarginLeft: columnStyle ? columnStyle.marginLeft : null,
+      columnMarginRight: columnStyle ? columnStyle.marginRight : null,
+      columnMaxWidth: columnStyle ? columnStyle.maxWidth : null,
+      scrollHeightPx: scroll ? scroll.scrollHeight : null,
+      scrollClientHeightPx: scroll ? scroll.clientHeight : null,
+      hostComposerDisplay: (() => { const seat = root.querySelector('[data-composer-seat]'); return seat ? getComputedStyle(seat).display : 'absent' })(),
+      bubble: textOf('[data-message-bubble]'),
+      cardUser: textOf('.dsh-cli-card-user-text'),
+      logUser: textOf('.dsh-cli-log-user'),
+      nativeUser: textOf('.dsh-cli-native-user-text'),
+    }
+  })
+}
+
+/** K1 · the embedded transcript is full width and left aligned, not centred. */
+check('K1', 'embed content left aligned at pane gutter (not centred)', async ctx => {
+  await ctx.requireRows()
+  const out = await embedGeometry(ctx.page)
+  if (out.missing) throw new Missing(out.missing)
+  if (out.mode !== 'native' || out.embedCount !== 1) throw new Missing(`native embed is not mounted (data-mode=${out.mode} embeds=${out.embedCount} reason=${JSON.stringify(out.reason)})`)
+  if (!out.column || !out.content || !out.embed) throw new Missing('host column / content / embed not found')
+  const pad = parseFloat(out.columnPadLeft)
+  const padRight = parseFloat(out.columnPadRight)
+  const leftGap = out.column.left - out.scroll.left
+  const textStart = out.column.left + pad
+  const ok = Number.isFinite(pad) && pad >= 12 && pad <= 20 && Math.abs(pad - padRight) <= 0.5
+    && Math.abs(leftGap) <= 1
+    && Math.abs(out.column.width - out.scrollClientWidth) <= 2
+    && parseFloat(out.columnMarginLeft) === 0 && parseFloat(out.columnMarginRight) === 0
+  return {
+    ok,
+    measured: `contentLeft=${out.content.left.toFixed(1)} scrollLeft=${out.scroll.left.toFixed(1)} columnLeft=${out.column.left.toFixed(1)} gap=${leftGap.toFixed(1)}px pad=${pad}px/${padRight}px textStart=${textStart.toFixed(1)}`
+      + ` columnWidth=${out.column.width.toFixed(1)} scrollClientWidth=${out.scrollClientWidth}`
+      + ` margins=${out.columnMarginLeft}/${out.columnMarginRight} maxWidth=${out.columnMaxWidth}`,
+  }
+})
+
+/** K2 · the transcript viewport ends exactly where the composer starts. */
+check('K2', 'embed bottom meets composer top, no overlap or gap', async ctx => {
+  await ctx.requireRows()
+  const out = await embedGeometry(ctx.page)
+  if (out.missing) throw new Missing(out.missing)
+  if (out.mode !== 'native' || out.embedCount !== 1) throw new Missing(`native embed is not mounted (data-mode=${out.mode} embeds=${out.embedCount})`)
+  if (!out.embed || !out.composer || !out.scroll) throw new Missing('embed / composer / scroll body not found')
+  const embedComposerGap = out.composer.top - out.embed.bottom
+  const scrollEmbedGap = out.embed.bottom - out.scroll.bottom
+  const ok = Math.abs(embedComposerGap) <= 1 && Math.abs(scrollEmbedGap) <= 1
+    && out.hostComposerDisplay === 'none'
+  return {
+    ok,
+    measured: `embedBottom=${out.embed.bottom.toFixed(1)} composerTop=${out.composer.top.toFixed(1)} gap=${embedComposerGap.toFixed(1)}px`
+      + ` scrollBottom=${out.scroll.bottom.toFixed(1)} scrollGap=${scrollEmbedGap.toFixed(1)}px`
+      + ` hostComposer=${out.hostComposerDisplay} scrollH=${out.scrollClientHeightPx}/${out.scrollHeightPx}`,
+  }
+})
+
+/** K3 · an image-bearing session shows thumbnails in native mode. */
+check('K3', 'image session renders thumbnails in native mode', async ctx => {
+  await ctx.requireRows()
+  const out = await embedGeometry(ctx.page)
+  if (out.missing) throw new Missing(out.missing)
+  if (out.mode !== 'native') throw new Missing(`not in native mode (data-mode=${out.mode})`)
+  if (out.imgs === 0) {
+    throw new Missing(`fixture window carries no image attachments (imgs=0, nativeEmbed=${out.nativeEmbed}); pass --session with an image session`)
+  }
+  return {
+    ok: out.imgs > 0,
+    measured: `native mode imgs=${out.imgs} (embed imgs=${out.embedCount === 1 ? out.imgs : 'fallback renderNative'}) data-native-embed=${out.nativeEmbed}`,
+  }
+})
+
+/** K4 · switching mode really unmounts the embed and paints the target rows. */
+check('K4', 'mode switch unmounts embed and paints cards/log', async ctx => {
+  await ctx.requireRows()
+  const page = ctx.page
+  const steps = []
+  const read = async label => {
+    const out = await embedGeometry(page)
+    steps.push({ label, ...out })
+    return out
+  }
+  const native = await read('native')
+  if (native.embedCount !== 1) throw new Missing(`native embed is not mounted before the switch (embeds=${native.embedCount} mode=${native.mode} reason=${JSON.stringify(native.reason)})`)
+  await setMode(page, 1)
+  const cards = await read('cards')
+  await setMode(page, 2)
+  const log = await read('log')
+  await setMode(page, 0)
+  const back = await read('native')
+  const embeds = [native, cards, log, back].map(step => step.embedCount)
+  const ok = cards.mode === 'cards' && cards.embedCount === 0 && cards.cards > 0 && cards.overlays === 0
+    && log.mode === 'log' && log.embedCount === 0 && log.logRows > 0 && log.overlays === 0
+    && back.mode === 'native' && back.embedCount === 1 && back.nativeEmbed !== 'none'
+  return {
+    ok,
+    measured: `embeds=${JSON.stringify(embeds)} modes=${JSON.stringify([native.mode, cards.mode, log.mode, back.mode])}`
+      + ` cards=${cards.cards} logRows=${log.logRows} overlays=${JSON.stringify([native.overlays, cards.overlays, log.overlays])}={${cards.overlayDetail || '-'}}`
+      + ` backEmbed=${back.nativeEmbed}`,
+  }
+})
+
+/** K5 · a multi-line user message keeps its lines in all three modes. */
+check('K5', 'multi-line user text keeps >=4 lines in all modes', async ctx => {
+  await ctx.requireRows()
+  const page = ctx.page
+  const read = async () => {
+    const out = await embedGeometry(page)
+    const pick = out.mode === 'native' ? (out.embedCount === 1 ? out.bubble : out.nativeUser) : out.mode === 'cards' ? out.cardUser : out.logUser
+    return { mode: out.mode, node: pick }
+  }
+  const steps = []
+  await setMode(page, 0)
+  steps.push(await read())
+  await setMode(page, 1)
+  steps.push(await read())
+  await setMode(page, 2)
+  steps.push(await read())
+  await setMode(page, 0)
+  const missing = steps.filter(step => step.node === null)
+  if (missing.length > 0) throw new Missing(`no multi-line user row in ${missing.map(step => step.mode).join('/')} (fixture window may have no 4-line prompt)`)
+  const ok = steps.every(step => step.node.lines >= 4 && step.node.ws === 'pre-wrap')
+  return {
+    ok,
+    measured: steps.map(step => `${step.mode}:lines=${step.node.lines} ws=${step.node.ws}`).join(' '),
+  }
+})
+
 /* ---------------------------------------------------------------- main ---- */
 
 function summarize(fixture, fixtureState) {
@@ -2548,7 +2755,7 @@ async function main() {
       return item.id === 'C3' ? injectionFixture : item.cat === 'A' ? logFixture : primary
     }
     // D1 splits the view, so it must run after the keyboard/chip checks.
-    const ORDER = ['A', 'B', 'C', 'E', 'I', 'D']
+    const ORDER = ['A', 'B', 'C', 'E', 'I', 'K', 'D']
     const queue = ORDER.flatMap(cat => checks.filter(item => item.cat === cat))
       .concat(checks.filter(item => ORDER.indexOf(item.cat) < 0))
 

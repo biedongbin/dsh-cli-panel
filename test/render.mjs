@@ -1811,6 +1811,20 @@ expect('the root is a two-row grid', /\.dsh-cli-root \{[^}]*display: grid/.test(
 expect('the content region is grid row 2', SRC.includes('.dsh-cli-content { grid-row: 2;'))
 expect('the transcript is wrapped in the full-width column', /class="dsh-cli-flow"[^>]*><div class="dsh-cli-column"/.test(parityHtml.native) || parityHtml.native.includes('class="dsh-cli-column"'))
 expect('the column fills the pane instead of a centred cap', SRC.includes('.dsh-cli-column { width: 100%; max-width: none; margin: 0;') && SRC.includes('padding: 16px 12px 24px;') && !SRC.includes('--dcli-column') && !SRC.includes('margin: 0 auto'))
+
+// K1 layout: the embedded host transcript owns the pane width (the host's
+// capped, auto-centred column is cancelled), and the host's own 24px scroll
+// gutter is removed so the CLI's 14px padding is the only inset.
+expect('the embed cancels the host capped column and its gutter', SRC.includes('.dsh-cli-embed { flex: 1 1 auto; height: 100%;') && SRC.includes('--dsh-chat-content-width: 100%;') && SRC.includes(':has(> [class*="column"]) { padding-left: 0 !important;') && SRC.includes('max-width: none !important; width: 100% !important;'))
+// K2 height: the embed stops at the measured composer edge; the host scroll
+// body is a bounded scrollport, and both composer seats are hidden.
+expect('the embed viewport ends at the composer and the host composer is hidden', SRC.includes('bottom: var(--dcli-composer-bottom, 104px); height: auto;') && SRC.includes('[data-conversation-scroll] { flex: 1 1 auto; min-height: 0; height: 100%; overflow-y: auto; }') && SRC.includes('.dsh-cli-embed [data-composer-seat],') && SRC.includes("root.style.setProperty('--dcli-composer-bottom',"))
+// K3 fallback: when the host occurrence paints no <img> while our own model
+// carries image rows, native mode must fall back to renderNative (thumbnails).
+expect('native embed falls back to renderNative when host images do not render', SRC.includes("onFail('no-images')") && SRC.includes("expectImages: nativeRows.some(row => row && row.tone === 'image')") && SRC.includes('expectImages === true && content.querySelectorAll'))
+// K4 mode switch: the mode is on the root (embed has no column) and the embed
+// attribute resets to `none` the moment native mode is left.
+expect('mode switch resets the embed attribute and records the mode', SRC.includes("'data-native-embed': mode === 'native' ? (embedActive ? 'host' : 'fallback') : 'none',") && SRC.includes("'data-mode': mode,") && SRC.includes('embedActive && mode === \'native\''))
 expect('the table fills the column and scrolls inside its own box', SRC.includes('.dsh-cli-table-wrap { width: 100%; overflow-x: auto; }') && SRC.includes('.dsh-cli-table { width: 100%;'))
 expect('the user bubble is capped relative to the full width', SRC.includes('.dsh-cli-native-bubble { max-width: min(100%, 82%);'))
 // The optional Host markdown facade: one funnel, a guarded require, and the

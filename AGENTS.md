@@ -45,7 +45,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 
 ## 项目要点（派单时要给 agent 的最小上下文）
 
-- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.21**。
+- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.22**。
 - 装载方式：软链进 `~/.dsh/profiles/desktop/node_modules/dsh-cli-panel`；改完需完全退出应用再开。
 - 代码：`client.js`（面板/transcript/输入/浮层/状态行）、`index.js`（Host：5 条 exact 路由 + `/file` 白名单）、`search.js`（跨会话搜索，每会话最多 3 条 + `sourceKind`，8MB 解压上限）。
 - 架构骨架：顶层纯核心 `CORE` IIFE（无 React，可被 Node 直接 import）+ 四张注册表 `MODES`/`COMMAND_SPECS`/`OVERLAY_SPECS`/`KEY_SPECS` + `useAlive` 生命周期门 + 中性 cell 层（`rowsOfEntry`/`buildRows`，只出数据与稳定 `rowId`）+ 卡片／日志各自的 `build*Rows` 与 `render*`，展开状态三份（`expanded.{native,cards,log}`）。**native 模式改为嵌入宿主 Conversation**（`renderFactorySlot('conversation.content', {variant:'embedded'})`，pane 持有 `sessions.retain(..., {source:'cliEmbed'})` 引用），宿主席位不可用/抛错/变体变化时回落 `renderNative`（本轮保留，下一轮再删）；`?cliEmbed=0` 或 `localStorage['dsh-cli.embed']='0'` 强制回落。模式切换器在 composer 底栏右侧（模型芯片左边），窄窗收成 `▾` 菜单，`Ctrl+Shift+M` 循环切换。
@@ -62,7 +62,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 | `index.js` | Host 半边：命令探测、5 条路由、`/file` 白名单 |
 | `search.js` | Host 跨会话搜索（frame-aware zstd、每文件 8MB 上限） |
 | `locale/{en,zh}.json` | Plugin Manager 显示元数据（263 个翻译键，需与 `client.js` 同步） |
-| `test/` | `smoke` `host-smoke` `core`（340）`registry`（478）`render`（391 断言） |
+| `test/` | `smoke` `host-smoke` `core`（340）`registry`（478）`render`（395 断言） |
 | `scripts/audit.sh` | 起隔离实例（`scripts/audit.sh 52050`），不动用户 profile |
 
 ## Checks
@@ -71,7 +71,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 npm run check          # 语法 + 冒烟 + Host 冒烟 + 纯核心 + 注册表 + 渲染断言，全绿才算完
 scripts/audit.sh 52050 # 隔离实例真机验证，打印带 token 的 URL
 node scripts/verify-history.mjs --port 52050 --token <token>  # 真浏览器验 Ctrl+R 历史过滤（13 项断言，失败非零退出）
-node scripts/verify-render.mjs --port 52050 --token <token>   # 真浏览器验渲染验收 A/B/C/D/E 共 23 条 + F1–F4 共 4 条 + G1–G6 共 6 条 + H1–H3 共 3 条 + I1–I3 共 3 条 + J1–J2 共 2 条，合计 41 条（失败非零退出）
+node scripts/verify-render.mjs --port 52050 --token <token>   # 真浏览器验渲染验收 A/B/C/D/E 共 23 条 + F1–F4 共 4 条 + G1–G6 共 6 条 + H1–H3 共 3 条 + I1–I3 共 3 条 + J1–J2 共 2 条 + K1–K5 共 5 条，合计 46 条（失败非零退出）
 ```
 
 ## 文档地图
