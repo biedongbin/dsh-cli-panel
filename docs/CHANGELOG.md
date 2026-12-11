@@ -1,3 +1,16 @@
+## 1.0.29 · 文件卡片交给宿主原生右栏（2026-12-11）
+
+**行为变化（可回退）**：native 模式下点击"已编辑 N 个文件"等文件卡片，不再只弹"右侧栏下一版提供"提示，而是**把焦点交还宿主会话，并在宿主自己的右栏里打开该文件**——出现的是宿主原生的 tab、文件下拉、`+N −M`、分栏/单行、自动换行、`</>` 代码视图与 dockkit chrome，本插件没有绘制任何右栏 UI。
+
+- **接线位置（`client.js`）**：`EmbeddedConversation` 的捕获阶段点击（`interceptCardClick` / `embeddedFilePath`，约 :11850）→ 新增 `openCardInRightbar(path)`（约 :10590，面板作用域）。只用公开服务：`uiWorkspace.openSession(sid)` → `layout.openRightbar(true,false)` → `sidebarRight.openResourceIn(sid, address)`。
+- **地址规则**：`dsh-resource://file/session/<sid>/<相对会话 cwd 的路径>`，逐段 `encodeURIComponent`（不整串编码）。绝对路径在 cwd 之下才转相对；**不在 cwd 下**时保留面板并提示 `该文件不在会话目录下，无法在原生右栏打开`（绝对作用域实测会抛 `no registered tab type claims`，故不硬转）。
+- **为什么必须"让出"**：宿主 `RightbarRoot` 仅在 `layout.panelInfo.activePanelId === null` 时渲染右栏子树；插件无法清空焦点，公开路径是让宿主主区接管该会话（`openSession` 自然得到 null）。代价是本面板会卸载——因此右栏调用在 `openSession` 之后 500ms / 1500ms 各补一次（实测同 tick 调用会让右栏被宿主导航重置回宽度 0）。
+- **pendingNotice**：模块级 `RIGHTBAR_NOTICE.pending` 在卸载前记下 `{path, sessionId}`；面板下次挂载 700ms 后消费一次并 `setNotice('已在原生右栏打开 <basename>，点侧栏 CLI 可回到面板')`，消费即清空。
+- **真机读数（53139 隔离实例，`/tmp/dsh-handover2`，1600×950，cwd=本仓的会话）**：点 `client.js` → `.dsh-cli-root` 0（让出），`[data-rightbar-col]` `x880 y0 w720 h950`、可见后代 **37467**、按钮 **14**、svg **13**、文本含 `client.js / 代码 / javascript` 与真实源码首行（无"文件不存在"）；页面无 `no session surface is mounted`。点侧栏 CLI 回来：`.dsh-cli-root` **1**，提示 `已在原生右栏打开 client.js，点侧栏 CLI 可回到面板`。点 `/tmp/not-allowed.txt`（cwd 外）：面板不卸载，提示 `该文件不在会话目录下，无法在原生右栏打开`，无报错。截图 `/tmp/handover-real.png`、`/tmp/handover-back.png`。
+- **未验证**：连续两次点击时提示是否只一条（pendingNotice 每次消费一次，逻辑上不堆叠）；外链、`Ctrl+R`、`/`、模式切换的回归只跑了 `npm run check`，**未真机逐项点验**。
+- **闸门**：`npm run check` exit 0（core 394 / registry 493 / render 470 = **1,357**）；`node scripts/check-docs.mjs` ok（30 项）。`client.js` **14,004 行**。
+- 提交：`feat: hand the session over to the host right sidebar for file cards`（不 push、不发版）。
+
 ## 1.0.28 · `Ctrl+R` 扁平化历史浮层（2026-12-11）
 
 **结构**：原来的两段式（跨会话命中 + 本会话历史，各自带标题）合并成**一张扁平列表**，时间倒序、跨会话混排；行首只有固定 8 字符的 `[MM-DD HH:MM]` 时间前缀，**没有项目名、没有会话 hash**。顶部标题变成 `反向搜索历史 · Ctrl+R · 当前/总数`；底部是约 40% 高的全文预览（`pre-wrap`、自身可滚动），再下面一行键位提示（`Enter 回填输入框 · ↑↓ 选择 · Ctrl-Y 复制 · Esc 取消`）。

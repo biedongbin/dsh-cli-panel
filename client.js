@@ -5244,6 +5244,9 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
     /** Set by `apply`: the right-panel entry points and the Session in view. */
     const OPEN = { url: null, file: null, html: null }
     const CURRENT = { sessionId: null, cwd: null }
+    /** Set right before the CLI panel unmounts for the rightbar handover; the
+     *  next mount consumes it once, so the reader learns where the file went. */
+    const RIGHTBAR_NOTICE = { pending: null }
     /** Set by `apply`: the `/sidebar` switch controller (null before apply). */
     let SIDEBAR_CTRL = null
     /** The Session a CLI panel shows; the optional sidebar list highlights it. */
@@ -5259,7 +5262,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.28'
+    const VERSION = '1.0.29'
 
     // ---------------------------------------------------------------------- css
 
@@ -10581,6 +10584,84 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return () => { panelMounted -= 1 }
         }, [])
 
+        /**
+         * Hand a changed-file card to the host's own right sidebar.
+         *
+         * The host paints rightbar content only while no main panel owns focus,
+         * and a plugin cannot clear focus directly. Opening the pane's Session
+         * in the host main view is the public path that yields
+         * `activePanelId === null`; it also unmounts this panel, so the notice
+         * is deferred to the next mount. Addresses must be session-scoped and
+         * relative to the Session cwd: the absolute scope has no tab type that
+         * claims it (`sidebarRight: no registered tab type claims ...`).
+         */
+        const openCardInRightbar = path => {
+          try {
+            const raw = String(path === undefined || path === null ? '' : path).trim()
+            if (raw === '') return
+            const cwd = String(summary && summary.cwd ? summary.cwd : (CURRENT.cwd || '')).replace(/\/+$/, '')
+            const home = globalThis.process && globalThis.process.env ? globalThis.process.env.HOME : undefined
+            let clean = raw
+            if (clean.startsWith('~/') && home) clean = home + clean.slice(1)
+            let relative = ''
+            if (clean.startsWith('/')) {
+              if (cwd !== '' && clean.startsWith(`${cwd}/`)) relative = clean.slice(cwd.length + 1)
+              else { setNotice(t('preview.outsideCwd')); return }
+            } else {
+              relative = clean.replace(/^\.\//, '')
+            }
+            const segments = relative.split('/').filter(segment => segment !== '' && segment !== '.' && segment !== '..')
+            if (segments.length === 0 || typeof sessionId !== 'string' || sessionId === '') {
+              setNotice(t('preview.outsideCwd'))
+              return
+            }
+            const uiWorkspace = serviceOf(ctx, 'uiWorkspace')
+            const layout = serviceOf(ctx, 'layout')
+            const right = serviceOf(ctx, 'sidebarRight')
+            if (!uiWorkspace || typeof uiWorkspace.openSession !== 'function'
+              || !layout || typeof layout.openRightbar !== 'function'
+              || !right || typeof right.openResourceIn !== 'function') {
+              setNotice(t('preview.rightbarUnavailable'))
+              return
+            }
+            const address = `dsh-resource://file/session/${sessionId}/${segments.map(segment => encodeURIComponent(segment)).join('/')}`
+            RIGHTBAR_NOTICE.pending = { path: segments.join('/'), sessionId }
+            // The Session must be the host main view's Session before the
+            // rightbar has a surface to paint, and the column must be open
+            // before the resource can land in a visible tab. `openSession`
+            // re-renders the shell, so the rightbar calls are retried after it
+            // settles: doing them in the same tick let the shell's navigation
+            // reset the column back to collapsed (measured rightbar width 0).
+            const reveal = () => {
+              try {
+                const layoutNow = serviceOf(ctx, 'layout')
+                const rightNow = serviceOf(ctx, 'sidebarRight')
+                if (layoutNow && typeof layoutNow.openRightbar === 'function') layoutNow.openRightbar(true, false)
+                if (rightNow && typeof rightNow.openResourceIn === 'function') rightNow.openResourceIn(sessionId, address)
+              } catch { /* best effort: the host may have disposed the services */ }
+            }
+            uiWorkspace.openSession(sessionId)
+            setTimeout(reveal, 500)
+            setTimeout(reveal, 1500)
+          } catch (error) {
+            setNotice(t('preview.rightbarUnavailable'))
+          }
+        }
+
+        React.useEffect(() => {
+          // Deferred one beat: the shell may briefly remount this panel while
+          // it switches the main view, and an early consume would eat the
+          // notice before a visible panel ever paints it.
+          const timer = setTimeout(() => {
+            const pending = RIGHTBAR_NOTICE.pending
+            if (pending === null) return
+            RIGHTBAR_NOTICE.pending = null
+            const name = String(pending.path || '').split('/').pop()
+            setNotice(t('preview.rightbarNotice', { name }))
+          }, 700)
+          return () => clearTimeout(timer)
+        }, [])
+
         React.useEffect(() => {
           if (intent.kind === null) return
           const focusedNode = typeof document !== 'undefined' ? document.activeElement : null
@@ -11614,7 +11695,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                     // mode; the embed reports when the host paints none.
                     expectImages: nativeRows.some(row => row && row.tone === 'image'),
                     onFail: reason => setEmbedBroken(reason),
-                    onFileNotice: path => setNotice(t('preview.cardPending', { name: String(path).split('/').pop() })),
+                    onFileCard: path => openCardInRightbar(path),
                   })
                   : null,
                 displayRows: renderRows,
@@ -11797,7 +11878,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       }
 
       function EmbeddedConversation(props) {
-        const { kit, sessionId, reference, t, onFail, expectRows, expectImages } = props
+        const { kit, sessionId, reference, t, onFail, expectRows, expectImages, onFileCard } = props
         const hostRef = React.useRef(null)
         React.useEffect(() => {
           if (typeof onFail !== 'function') return undefined
@@ -11841,15 +11922,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // The host's openFile delegation needs a right-sidebar session surface
         // this pane does not mount, so a file-card click would only raise the
         // host's error dialog. Capture it before the host's own handler (which
-        // runs in the bubble phase at the root) and report the path instead.
-        // External links are excluded by embeddedFilePath, so they still open
-        // through the host's normal path.
+        // runs in the bubble phase at the root) and hand the path to the panel,
+        // which moves the Session to the host main view and opens the file in
+        // the host's own right sidebar. External links are excluded by
+        // embeddedFilePath, so they still reach the host's normal path.
         const interceptCardClick = event => {
           const path = embeddedFilePath(event.target)
           if (path === '') return
           event.preventDefault()
           event.stopPropagation()
-          if (typeof props.onFileNotice === 'function') props.onFileNotice(path)
+          if (typeof onFileCard === 'function') onFileCard(path)
         }
         const inner = h('div', { className: 'dsh-cli-embed', onClickCapture: interceptCardClick }, body)
         return h('div', { ref: hostRef, className: 'dsh-cli-embed-host' },
@@ -12029,7 +12111,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'preview.failed': 'cannot preview',
         'preview.directory': 'that path is a directory',
         'preview.close': 'close',
-        'preview.cardPending': 'preview: {name} (right panel comes in the next release)',
+        'preview.rightbarNotice': 'opened {name} in the native right sidebar — click CLI in the sidebar to return',
+        'preview.outsideCwd': 'that file is outside the session folder, so it cannot open in the native right sidebar',
+        'preview.rightbarUnavailable': 'the host right sidebar is not available in this build',
         'overlay.crossSession': 'other sessions',
         'overlay.thisSession': 'this session',
         'overlay.openedFrom': 'opened',
@@ -12411,7 +12495,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'preview.failed': '无法预览',
         'preview.directory': '该路径是目录，不是文件',
         'preview.close': '关闭',
-        'preview.cardPending': '预览：{name}（右侧栏下一版提供）',
+        'preview.rightbarNotice': '已在原生右栏打开 {name}，点侧栏 CLI 可回到面板',
+        'preview.outsideCwd': '该文件不在会话目录下，无法在原生右栏打开',
+        'preview.rightbarUnavailable': '当前构建没有可用的宿主右栏',
         'overlay.more': '条更早 · ↑↓ 浏览',
         'overlay.noMatch': '没有匹配',
         'overlay.noFiles': '这里没有子目录',

@@ -758,12 +758,18 @@ if (filterInput !== undefined) {
       && SRC.includes('const seenText = new Set()')
       && SRC.includes('/^\\/\\S*$/.test(flat)')
       && SRC.includes('rows: rowsOut, unified: rowsOut'))
-    expect('a changed-file card click is captured before the host openFile',
+    expect('a changed-file card click hands the file to the host right bar',
   SRC.includes('function embeddedFilePath(node)')
   && SRC.includes('const EMBED_FILE_ROW =')
   && SRC.includes('onClickCapture: interceptCardClick')
   && SRC.includes('event.stopPropagation()')
-  && SRC.includes("preview.cardPending"))
+  && SRC.includes('const openCardInRightbar = path =>')
+  && SRC.includes('uiWorkspace.openSession(sessionId)')
+  && SRC.includes('layout.openRightbar(true, false)')
+  && SRC.includes('openResourceIn(sessionId, address)')
+  && SRC.includes('dsh-resource://file/session/')
+  && SRC.includes("preview.rightbarNotice")
+  && SRC.includes('RIGHTBAR_NOTICE.pending'))
 expect('the history overlay counts rows and offers Ctrl-Y copy with a key hint',
       SRC.includes("`${view.t('overlay.history')} · ${at}/${list.length}`")
       && SRC.includes('overlay.historyKeys')
