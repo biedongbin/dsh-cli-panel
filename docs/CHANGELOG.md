@@ -1,3 +1,11 @@
+## 1.0.42 · 窗格间距与圆角（V3）+ L1 读数（2026-12-12）
+
+- **V3 达标**：`.dsh-cli-panes` `gap: 4px → 8px`（`:5599`）、`.dsh-cli-pane` `border-radius: 6px → 10px`（`:5648`）；画布底色本就是 `--dcli-surface-2 = #f6f7f9`（浅灰），pane 为白。真机 2 pane：`gap=8px`、相邻 pane 实测间隔 **8px**、圆角 **10px**、画布 `rgb(246,247,249)`、pane `rgb(255,255,255)`。
+- **L1 读数**：基准 = 宿主 center column（`.pI_x6G_centerCol`，280,0→1440,900）。`.dsh-cli-view` 与 center column 四边差 **0/0/0/0**；`.dsh-cli-root` 与 `.dsh-cli-pane` 只差 1px 边框；左右 280px 为宿主侧栏，不计入 CLI 留白。
+- **回归**：`--only D,K,M` → **11/11 pass**；D1 `gap=8.00px (want ≤12) panes=2 widths=566/566`，M3 `composerGapMax=-9`（与 1.0.41 相同），K1 `pad=14px/14px` 未受影响。
+- **断言**：未新增（视觉值由真机读数与既有 D1/M3 覆盖）；core 408 / registry 493 / render **490** = **1,391**。
+- 提交：`style: give the panes an 8px gutter and rounder cards`（不 push、不发 tag）。
+
 ## 1.0.41 · 聚焦窗格描边 + 收尾读数（V4 等）（2026-12-12）
 
 - **V4 聚焦窗格**：不新造焦点系统——在 `activatePanel`（唯一焦点写入口）加 `PANEL_FOCUS_LISTENERS`，每个 `CliPanel` 把自己的 `panelId → paneKey` 注册到 `PANE_OF_PANEL`，`CliMulti` 订阅后给对应 pane 渲染 `data-focused="true"`（`client.js:7034-7050`、`:13820-13824`）。CSS：`.dsh-cli-pane[data-focused="true"] { border-color:#2f6feb; box-shadow:0 0 0 3px rgba(47,111,235,.10) }`（`:5618`）。注：`--dsw-alias-brand-primary` 在本主题解析成近黑（rgb(15,17,21)），故描边用实测品牌蓝字面量 `#2f6feb`。

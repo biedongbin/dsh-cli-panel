@@ -21,7 +21,7 @@
 
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
-| L1 | 满屏：CLI 占满可用区，四周无额外留白，底部不留透明带 | 已实现 | 单 pane：`.dsh-cli-root` 与 `.dsh-cli-pane` 同框（pane 内无 padding），root `background-color` alpha=**1**；相对视口的左右/上边距来自宿主侧栏与 center column，不是 CLI 自身留白 | 未给视口四边差值数字（root 在 pane 内，pane 在宿主 center column 内） |
+| L1 | 满屏：CLI 占满可用区，四周无额外留白，底部不留透明带 | 已实现 | 基准 = 宿主 center column（`.pI_x6G_centerCol`，rect 280,0→1440,900）。单 pane 实测 `.dsh-cli-view` 与 center column 四边差 **left 0 / top 0 / right 0 / bottom 0**；`.dsh-cli-root` 与 `.dsh-cli-pane` 仅差 1px 边框（pane 无 padding）；root `background-color` alpha=1 | 左右 280px 属宿主侧栏，不计入 CLI 留白 |
 | L2 | 分屏网格 | 部分 | `CORE.GRID_MAX=3`、`canAddCell`、`fitGrid`（`client.js:1836-1876`）；旧形状迁移 + 夹取（`:6905-6940`）；网格渲染（`:5525-5535`、`:13806-13850`）；空格子 `＋` 占位（`:13816-13833`）；收缩 effect 只在 panes 减少时触发（`:13540-13552`）。真机：1×1→右边缘 2/3 列（3 列后拒绝并提示「最多 3 行 × 3 列…」）、下边缘 2/3 行、9 格两两相交**最大值 0**（36 对）、旧形状 `{stacked:true}`→`grid{2,1}`、merge 2→1 pane 且 grid 1×2→1×1、2×2+1 pane→3 个占位且 `＋` 可开 picker；`--only D,M` **6/6 pass**；断言 `L2: fitGrid shrinks columns before rows`、`L2: a 3x3 grid rejects the tenth cell`、`L2: empty cells render an add button` |
 | L3 | 每窗格会话数 1–5 | 已实现 | `CORE.PANE_TABS_MAX=5`（`client.js:1802`）；`paneMoveToPane` 上限判断（`:1893-1899`）；`claim`/`mergeInto` 显示提示（`:13590/:13612`）；断言 `L3: a sixth session is refused in one pane`；真机 5→第 6 次被拒、tabs=5、提示出现 |
 | L4 | 全局会话总数 ≤20 | 已实现 | `CORE.TABS_MAX=20`；`CORE.tabsAppend`（`:1867-1877`）；`addTab` 拒第 21 个（`:6625-6635`）；断言 `L4: the global cap refuses a new session from an empty pane too`；真机 20→新增被拒、`dsh-cli.tabs` 长度仍 20 |
@@ -47,7 +47,7 @@
 | --- | --- | --- |
 | V1 | 所有面板表面 `background-color` alpha = 1 | 已实现 | 单 pane 实测 5 个表面（root / content / composer / stats / pane）alpha 全 = 1，`transparent=0/5`；`.dsh-cli-view-host` 仍只有 CSS 静态证据（conversation.view 入口不可达） | 覆盖 5 个真实表面，未含 view-host |
 | V2 | **禁止**用 `background:` 简写承载渐变（会重置 `background-color` 为透明） | 含渐变的元素必须 `background-color` + `background-image` 分开写；静态断言存在 |
-| V3 | 窗格 = 圆角卡片浮在浅灰画布上，窗格间距 8–12px | 部分 | `.dsh-cli-panes` computed `gap=4px`、`padding=10px`，`.dsh-cli-pane` `border-radius=6px`（>0） | **gap=4px < 8px**，与需求区间不符 |
+| V3 | 窗格 = 圆角卡片浮在浅灰画布上，窗格间距 8–12px | 已实现 | `.dsh-cli-panes { gap:8px; padding:10px; background: var(--dcli-surface-2) }`（`client.js:5599`，`--dcli-surface-2:#f6f7f9`）；`.dsh-cli-pane { border-radius:10px }`（`:5648`）。真机 2 pane：computed `gap=8px`，相邻 pane 实测 `next.left - prev.right = 8`，pane 底色 `rgb(255,255,255)`、画布 `rgb(246,247,249)`，圆角 `10px`；审计 D1 `gap=8.00px (want ≤12)` pass、M3 `composerGapMax=-9` 不变 | — |
 | V4 | 聚焦窗格：蓝色描边 + 淡蓝外发光 | 已实现 | 复用 `activatePanel`/`PANEL_STACK`：`PANEL_FOCUS_LISTENERS` + `PANE_OF_PANEL`（`client.js:7030-7050`、`:13900` 附近），pane 渲染 `data-focused`（`:13820`）；CSS `.dsh-cli-pane[data-focused="true"] { border-color:#2f6feb; box-shadow:0 0 0 3px rgba(47,111,235,.10) }`（`:5618`）。真机 2 pane：focused=`b` 时 b 边框 `rgb(47,111,235)` + shadow，a 为 `rgb(223,227,232)`/none；点 a 后 focused=`a`，边框/发光转移 | — |
 | V5 | 权限/模型 chip 与宿主原生一致 | 13px / `rgb(97,102,107)` / 透明底 / 圆角 8 / 高 28 / 图标 14 / weight 500 |
 | V6 | `+` 按钮 28×28 圆形、底色 `var(--dsw-specific-selector)`、点击打开命令列表（与 `/` 同一份） | 尺寸/底色读数；打开的列表与 `/` 一致 |

@@ -5389,7 +5389,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.41'
+    const VERSION = '1.0.42'
 
     // ---------------------------------------------------------------------- css
 
@@ -5596,7 +5596,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
   background: var(--dsw-alias-bg-base, #ffffff); }
 /* The composer is opaque too, but its own gradient above (mixed from the same
    opaque token) is the paint: it must not be flattened back to plain white. */
-.dsh-cli-panes { display: flex; flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; min-height: 0; gap: 4px; padding: var(--dcli-pad-x); position: relative; overflow: auto; background: var(--dcli-surface-2); }
+.dsh-cli-panes { display: flex; flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; min-height: 0; gap: 8px; padding: var(--dcli-pad-x); position: relative; overflow: auto; background: var(--dcli-surface-2); }
 /* L2 (1.0.35): the panes are a 3x3 grid. Rows/columns come from the persisted
    layout; every pane is one cell in order. The splitters are a one-dimensional
    concept and stay hidden inside the grid (weights still persist). */
@@ -5646,7 +5646,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
   background: var(--dsw-alias-bg-base, #ffffff); color: var(--dsw-alias-label-primary);
   box-shadow: 0 4px 16px var(--dcli-shadow-2); font-size: 11.5px; line-height: 1.5; pointer-events: none; }
 .dsh-cli-pane { flex: 1 1 0; min-width: 0; min-height: 0; max-height: 100%; display: flex;
-  flex-direction: column; border: 1px solid var(--dcli-border-strong); border-radius: 6px;
+  flex-direction: column; border: 1px solid var(--dcli-border-strong); border-radius: 10px;
   overflow: visible; position: relative; background: var(--dcli-surface);
   /* Flat panes: a shadow made the two panes read as two floating cards with a
      void between them. */
