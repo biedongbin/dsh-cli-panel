@@ -1706,6 +1706,21 @@ const G = {
   title: '',
 }
 
+/** BUG-G1: synthetic paste needs a focused textarea, and Enter is dispatched by
+ *  the textarea's own handler — prove the focus before any keyboard submit. */
+async function focusComposer(page) {
+  const area = page.locator('.dsh-cli-input textarea').first()
+  if (await area.count() === 0) throw new Missing('.dsh-cli-input textarea')
+  await area.click()
+  await page.waitForTimeout(120)
+  const focused = await page.evaluate(() => {
+    const node = document.querySelector('.dsh-cli-input textarea')
+    return document.activeElement === node
+  })
+  if (!focused) throw new Error('precondition: textarea must be focused before Enter')
+  return area
+}
+
 const pasteImages = (page, names) => page.evaluate(async names => {
   const b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8IafBgA0wYRUdtBIA2HwBHmyUUMcAAAAASUVORK5CYII='
   const bytes = Uint8Array.from(atob(b64), char => char.charCodeAt(0))
@@ -1844,19 +1859,22 @@ check('G1', 'paste 2 images: sentinel only, 2 thumbnails', async ctx => {
   const page = ctx.page
   const area = page.locator('.dsh-cli-input textarea').first()
   if (await area.count() === 0) throw new Missing('.dsh-cli-input textarea')
-  await area.click()
+  await focusComposer(page)
   await area.fill('')
+  await focusComposer(page)
   await pasteImages(page, ['g1-a.png', 'g1-b.png'])
   await page.waitForTimeout(1200)
   const state = await inputState(page)
   const pasted = await draftOf(page, 'g1-a.png')
   if (pasted === null) throw new Missing('no structured dsh-cli.draft record after the paste')
   G.sid = pasted.sid
+  await focusComposer(page)
   await page.keyboard.type(` ${G.token}`)
   await page.waitForTimeout(900)
   // Read after typing: the record now carries the human text and the bytes.
   const draft = await draftOf(page, 'g1-a.png')
   if (draft === null) throw new Missing('no structured dsh-cli.draft record after typing')
+  await focusComposer(page)
   await page.keyboard.press('Enter')
   await page.waitForTimeout(1800)
   const afterSend = await inputState(page)
@@ -1921,7 +1939,7 @@ check('G3', 'adopt history row: 2 chips and send', async ctx => {
   await page.waitForTimeout(900)
   const restored = await inputState(page)
   // The overlay closed and focus went back to the page, not the composer.
-  await page.locator('.dsh-cli-input textarea').first().click()
+  await focusComposer(page)
   await page.keyboard.press('Enter')
   await page.waitForTimeout(1800)
   const sent = await inputState(page)
@@ -1942,8 +1960,9 @@ check('G3', 'adopt history row: 2 chips and send', async ctx => {
 check('G4', 'draft image survives a session switch', async ctx => {
   const page = ctx.page
   const area = page.locator('.dsh-cli-input textarea').first()
-  await area.click()
+  await focusComposer(page)
   await area.fill('')
+  await focusComposer(page)
   await pasteImages(page, ['g4-draft.png'])
   await page.waitForTimeout(800)
   await page.keyboard.type(` ${G.draftText}`)

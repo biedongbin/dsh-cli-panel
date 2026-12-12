@@ -1,3 +1,11 @@
+## 1.0.62 · 修测试探针焦点 + 补 !pwd 读数（无产品改动）（2026-12-12）
+
+- **探针修复（scripts/verify-render.mjs）**：新增 `focusComposer(page)`（点击 `.dsh-cli-input textarea` → 断言 `document.activeElement` 是它，否则抛 `precondition: textarea must be focused before Enter`）；G1 在 fill/粘贴/输入/Enter 前、G3 在回填后发送前、G4 在粘贴前都先聚焦。根因确认为探针问题：合成 `ClipboardEvent` + 未聚焦导致 textarea 的 Enter 规格从未派发，产品本身正常。
+- **`--only G,K`**：默认 fixture 连跑两次均 **9/11 passed**，结果一致（两次 FAIL 相同：`K1 missing: transcript has 0 rows (fixture session not open)`、`K5 FAIL native:lines=3 cards:6 log:3`——该 fixture 的提示词在宿主 native 面板里仅渲染 3 行）。G1/G3 因焦点前置断言而 **PASS**。显式 `--session session-91bb6c4e…` 时为 8/11（该会话的发送被拒，G1/G3 仍 `sent=false`）。
+- **`!pwd` 客户端读数（53591）**：`/shell on` → `!pwd` → 517ms 内出现 1 条 `[data-shell-status]`：`status=done`、文本 `! pwd  ⎿  /Users/biedongbin/workspace_private/dsh-claude-compat     (退出码 0 · 235ms)`、`lines=1`；network 记录 `/dsh-cli/shell/enable=200`、`/shell/state=200`、`/shell=200`、`/shell/stream`（SSE code 0）—— 安全改动**未打断**客户端 shell 路径。
+- **完整审计（不加 `--only`）**：**38/58 passed**；FAIL 清单：`A3–A10`/`C3`/`F2`/`J1`/`J2`/`K1` 为 fixture 不可得（transcript 0 rows / 无注入行 / 无 todo / native embed 未激活），`G4`/`G6`/`H1–H3`/`K5` 为运行到后期状态被前序用例切走（H 组 textarea click 超时、G6 row 空）。未改判据。
+- 提交：`test: focus the composer before the paste probes and re-run the audit`（不 push、不发 tag）。
+
 ## 1.0.61 · 移除阻塞发送的幂等闸；带图草稿问题未修复（2026-12-12）
 
 - **回退 `SUBMIT_GUARD`**：1.0.60 在 `submit()` 开头加的 400ms 同文本幂等闸会让后续真实提交被静默丢弃。移除后 `verify-input.mjs` 仍 **6/6**（`event.repeat` 防护保留，连按 3 次只移动 1 条消息）。
