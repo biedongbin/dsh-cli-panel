@@ -137,6 +137,23 @@ equal('sidebar drops ids without a session row', sections.groups[0].sessionIds, 
 equal('sidebar removes pinned sessions from their group', sections.groups[2].sessionIds, ['a'])
 equal('sidebar archived layer is newest first and drops blanks', sections.archived, ['h'])
 equal('sidebar counts agree with the three layers', sections.counts, { pinned: 2, groups: 3, sessions: 4, archived: 1 })
+// E6: a child-agent session (origin=subagent) is never a list entry, even if a
+// workspace, a pin or an archive still points at it.
+const SUBAGENT_SESSIONS = {
+  ids: [...SIDEBAR_SESSIONS.ids, 'sub'],
+  byId: { ...SIDEBAR_SESSIONS.byId, sub: { id: 'sub', displayTitle: '只读子会话', updatedAt: 99999, origin: 'subagent' } },
+}
+const subagentSections = CORE.sidebarSections({
+  sessions: SUBAGENT_SESSIONS,
+  workspaces: { items: [
+    { workspaceId: 'w1', path: '/repo', title: 'repo', sessionIds: ['a', 'sub'] },
+    { workspaceId: 'w2', path: '/x', title: 'x', sessionIds: ['sub'] },
+  ] },
+  archivedSessionIds: ['sub'],
+  pinnedSessionIds: ['sub'],
+  cwd: '/repo',
+})
+equal('P1: sidebarSections hides origin=subagent sessions', JSON.stringify(subagentSections).includes('"sub"'), false)
 
 const reordered = CORE.sidebarSections({
   sessions: SIDEBAR_SESSIONS,

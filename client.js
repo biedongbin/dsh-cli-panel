@@ -2226,6 +2226,9 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
         const row = byId[id]
         return typeof id === 'string' && row !== undefined && row !== null
           && row.blank !== true && !archivedSet.has(id)
+          // E6: the host hides child-agent sessions; keep the sidebar in step
+          // even though subagents are not expected to attach to a workspace.
+          && row.origin !== 'subagent'
       }
       const hostOrder = (left, right) => {
         const a = hostIndex.has(left) ? hostIndex.get(left) : Number.MAX_SAFE_INTEGER
@@ -5389,7 +5392,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.44'
+    const VERSION = '1.0.45'
 
     // ---------------------------------------------------------------------- css
 
@@ -8837,6 +8840,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const rowsOfPicker = (ids || [])
         .map(id => byId[id])
         .filter(Boolean)
+        // E6: child-agent sessions are not selectable targets (host rule: a
+        // session with origin 'subagent' is hidden from its own lists).
+        .filter(row => row.origin !== 'subagent')
         .filter(row => needle === ''
           || String(row.displayTitle || '').toLowerCase().includes(needle)
           || String(row.cwd || '').toLowerCase().includes(needle))
@@ -8867,6 +8873,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           key: row.id,
           type: 'button',
           className: `dsh-cli-session${flatIndex.get(row.id) === pickCursor ? ' dsh-cli-session-active' : ''}`,
+          'data-origin': row.origin === undefined ? '' : String(row.origin),
           ref: flatIndex.get(row.id) === pickCursor ? revealActiveRow : undefined,
           title: row.displayTitle + '\n' + (row.cwd || '') + '\n' + row.id,
           onClick: () => chooseSession(row.id),

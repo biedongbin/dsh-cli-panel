@@ -424,6 +424,11 @@ function build(mode, options = {}) {
       sessions: {
         list: {
           getSnapshot: () => {
+            if (Array.isArray(options.sessionRows)) {
+              const byId2 = {}
+              for (const row of options.sessionRows) byId2[row.id] = row
+              return { ids: options.sessionRows.map(row => row.id), byId: byId2 }
+            }
             const extra = Array.isArray(options.extraSessions) ? options.extraSessions : []
             const byId = { s1: { id: 's1', displayTitle: '演示会话', cwd: '/tmp/demo', updatedAt: Date.now() } }
             for (const id of extra) byId[id] = { id, displayTitle: `演示 ${id}`, cwd: '/tmp/demo', updatedAt: Date.now() }
@@ -828,6 +833,18 @@ expect('the history overlay counts rows and offers Ctrl-Y copy with a key hint',
 }
 
 // H3: /resume opens the session list in place, and Esc closes it again.
+const agentRows = [
+  { id: 'n1', displayTitle: '普通会话一', cwd: '/tmp/demo', updatedAt: 4 },
+  { id: 'n2', displayTitle: '普通会话二', cwd: '/tmp/demo', updatedAt: 3 },
+  { id: 'n3', displayTitle: '普通会话三', cwd: '/tmp/demo', updatedAt: 2 },
+  { id: 'a1', displayTitle: '只读子会话甲', cwd: '/tmp/demo', updatedAt: 10, origin: 'subagent' },
+  { id: 'a2', displayTitle: '只读子会话乙', cwd: '/tmp/demo', updatedAt: 9, origin: 'subagent' },
+]
+const pickOnly = runCommand(build('log', { sessionRows: agentRows }), '/resume')
+expect('P1: the pane picker drops origin=subagent rows',
+  (pickOnly.match(/class="dsh-cli-session[" ]/g) || []).length === 3
+  && !pickOnly.includes('只读子会话'))
+
 const resume = build('log')
 const resumeHtml = runCommand(resume, '/resume')
 const sessionRows = (resumeHtml.match(/class="dsh-cli-session[" ]/g) || []).length

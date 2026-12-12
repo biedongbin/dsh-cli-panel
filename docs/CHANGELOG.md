@@ -1,3 +1,12 @@
+## 1.0.45 · 会话选择器过滤 agent 子会话（E6）（2026-12-12）
+
+- **判据**：`row.origin === 'subagent'`。来源：宿主 `dsh-client-ui-workspace/src/client/tree.ts:235` 的 `sessionVisible()`；写入点 `dsh-subagent/src/child-agent.ts:146,150`；客户端字段 `SessionSummary.origin?: 'subagent'`。**未用 `parentId`**（普通 fork 也带父 id 但无 `origin`，会误杀）。
+- **改动**：`rowsOfPicker` 加 `.filter(row => row.origin !== 'subagent')`（`client.js:8841-8843`），顶栏计数用的是同一个 `rowsOfPicker.length` 所以同步；`CORE.sidebarSections.visible()` 补同一条件（`:2229-2231`）；picker 行加 `data-origin`（`:8917`）供不变量检查。`tab`/`pin`/`archive` 未动（基于已打开/成员集合）。
+- **断言**：`P1: sidebarSections hides origin=subagent sessions`（core：workspace/pin/archive 三处都指向子会话，序列化结果不含其 id）；`P1: the pane picker drops origin=subagent rows`（render：5 行 fixture = 3 普通 + 2 subagent → 渲染 3 行、文本不含子会话标题）。
+- **真机（53391）**：`+` 打开后 `rows=60`、顶栏 `60 个会话`、每行 `data-origin=""`、`subagentRows=0`；Esc 仍关闭且焦点回 TEXTAREA。**本 profile 无子会话样本**，未取得过滤前后真机条数对比。
+- **闸门**：core 408 → **409**、render 492 → **493**，合计 **1,395**；`npm run check` exit 0、`check-docs` ok。
+- 提交：`fix: keep subagent sessions out of the pane picker`（不 push、不发 tag）。
+
 ## 1.0.44 · Esc 关闭 + picker + chrome 不再吃点击（E5）（2026-12-12）
 
 - **Esc**：`SessionPicker` 新增 `forced` / `onCancel`；`Esc` 分支在 forced 模式下清空过滤词并调用 `onCancel`（`client.js:8919-8929`），`/resume` 的 `picking` 路径保持原行为。`CliMulti` 新增 `cancelPicker`（`:13970-13985`）：`setMenuFor(null)` 后 30ms 把焦点还给该 pane 的 `textarea`（空格子回落到第一个 pane）。
