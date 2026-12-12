@@ -777,6 +777,34 @@ expect('the history overlay has no preview pane',
   && !SRC.includes('historyNarrow')
   && SRC.includes('button.dsh-cli-match-active .dsh-cli-hist-text'))
 expect('image slots use a visible character', SRC.includes("var IMAGE_SENTINEL = '\\u25A3'"))
+
+// 1.0.32: the whole image surface (requirements I1-I8). Each row names the
+// requirement it pins, so a regression points at the spec line.
+expect('I2: the paste chip renders at 54x54 with a covered thumbnail',
+  SRC.includes('.dsh-cli-paste-chip {')
+  && SRC.includes('width: 54px; height: 54px; padding: 0;')
+  && SRC.includes('.dsh-cli-paste-img')
+  && SRC.includes('width: 54px; height: 54px;')
+  && SRC.includes('object-fit: cover;'))
+expect('I3: native/cards use thumbnails and log names the image count',
+  SRC.includes("row.images === undefined ? null : renderThumbs(row.images)")
+  && SRC.includes("renderThumbs(row.images)")
+  && SRC.includes("t('row.imageCount', { count: images.length })"))
+expect('I4: the history row badge says how many images',
+  SRC.includes("t('history.imageCount', { count })")
+  && SRC.includes("'history.imageCount': '{count} 张图片'"))
+expect('I6: agent/inbox/spliced renders the inserted messages\' images',
+  SRC.includes("case 'agent/inbox/spliced'")
+  && SRC.includes('const inserted = Array.isArray(data.inserted)')
+  && SRC.includes('imageAttachmentsOf(blocks)'))
+expect('I7: a broken image keeps a sized fallback',
+  SRC.includes('.dsh-cli-thumb-fallback')
+  && SRC.includes("brokenLabel: t('image.broken')"))
+expect('I8: the client never recompresses an image on the way out',
+  !SRC.includes('toBlob(')
+  && !SRC.includes('createImageBitmap')
+  && !SRC.includes('canvas.getContext')
+  && !SRC.includes('jpeg-js'))
 expect('log rows name their image count',
   SRC.includes("t('row.imageCount', { count: images.length })")
   && SRC.includes("'row.imageCount': '[图片 {count} 张]'"))

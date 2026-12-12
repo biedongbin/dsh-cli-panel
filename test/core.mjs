@@ -1165,6 +1165,19 @@ equal('rightbar address: outside path keeps a double slash', CORE.rightbarAddres
 equal('rightbar address: segments are encoded', CORE.rightbarAddress('S', '/repo', '/tmp/我的 文件.html'), 'dsh-resource://file/session/S//tmp/' + encodeURIComponent('我的 文件.html'))
 equal('rightbar address: dot-dot segments are filtered', CORE.rightbarAddress('S', '/repo', '/tmp/../etc/x'), 'dsh-resource://file/session/S//tmp/etc/x')
 equal('rightbar address: no session means no address', CORE.rightbarAddress('', '/repo', 'client.js'), null)
+
+// Requirement I1/I5 (image surface): one visible placeholder per image and the
+// queue's stored records keep their bytes.
+check('I1: one visible placeholder per pasted image',
+  CORE.stampImageSlots('', 2) === '\u25A3\u25A3'
+  && CORE.imageSlotCount(CORE.stampImageSlots('hi', 2)) === 2
+  && CORE.stripImageSlots(CORE.stampImageSlots('hi', 1)) === 'hi')
+check('I5: queued image records keep their bytes',
+  (() => {
+    const records = CORE.imageRecordsForStorage([smallImage])
+    return Array.isArray(records) && records.length === 1
+      && records[0].data === smallImage.data && records[0].mediaType === 'image/png'
+  })())
 check('the submit path calls the pure cleaner', SRC.includes('const cleanText = CORE.submitText(expandedText)'))
 check('the submit path no longer collapses whitespace', !SRC.includes("const cleanText = expandedText.replace(/\\[img#[^\\]]+\\]/g, ' ').replace(/\\s+/g, ' ').trim()"))
 

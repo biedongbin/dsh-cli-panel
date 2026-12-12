@@ -746,6 +746,29 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
           }
           return rows
         }
+        case 'agent/inbox/spliced': {
+          // Inbox splices are queue mutations: each inserted item is a full
+          // UserMessage (`content` blocks, same shape as `user/message`). A
+          // message that carries images must stay visible in every transcript
+          // mode, so it becomes one user cell; text-only splices stay out of
+          // the transcript (the queue dock already owns that state).
+          const inserted = Array.isArray(data.inserted) ? data.inserted : []
+          const rows = []
+          for (const message of inserted) {
+            const blocks = message && Array.isArray(message.content) ? message.content : null
+            const images = imageAttachmentsOf(blocks)
+            if (images.length === 0) continue
+            const raw = blocks !== null ? asText(blocks.filter(block => !block || block.type !== 'image')) : asText(message)
+            rows.push({
+              tone: 'user',
+              text: stripSystemReminders(raw).trim(),
+              at: typeof event.time === 'number' ? entry.event.time : undefined,
+              images,
+              spliced: true,
+            })
+          }
+          return rows
+        }
         case 'assistant/message': {
           const message = data.message ?? data
           const blocks = message && Array.isArray(message.content) ? message.content : null
@@ -5290,7 +5313,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.31'
+    const VERSION = '1.0.32'
 
     // ---------------------------------------------------------------------- css
 
@@ -5748,10 +5771,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-kbd { font-size: 10.5px; opacity: 0.6; margin-left: 6px; }
 .dsh-cli-pastes { display: flex; gap: 8px; flex-wrap: wrap; }
 .dsh-cli-paste-chip { position: relative; display: inline-flex; align-items: center; justify-content: center;
-  padding: 2px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; font-size: 11px;
+  box-sizing: border-box; width: 54px; height: 54px; padding: 0;
+  border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; font-size: 11px;
   background: var(--dsw-alias-bg-base); }
-.dsh-cli-paste-img { display: block; height: 48px; max-height: 48px; width: auto; max-width: 160px;
-  border-radius: 6px; object-fit: contain; }
+/* Requirement I2: one 54x54 chip per image. The thumbnail fills the box and
+   covers it, so a portrait and a landscape image keep the same chip size. */
+.dsh-cli-paste-img { display: block; box-sizing: border-box; width: 54px; height: 54px;
+  border-radius: 7px; object-fit: cover; }
 .dsh-cli-paste-missing { display: inline-block; max-width: 160px; padding: 6px 8px; border-radius: 6px;
   color: var(--dsw-alias-state-warn-primary, #b7791f); background: rgba(183, 121, 31, 0.08);
   font-size: 10.5px; line-height: 14px; }

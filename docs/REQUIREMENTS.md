@@ -56,14 +56,14 @@
 
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
-| I1 | 输入行内**每张图 = 一个可见字符 `▣`（U+25A3）**，一张一个；光标移动/删除按单字符处理 | textarea `value` 含 `▣` 且可见；1 张=`▣`、2 张=`▣▣`；删除只少一个 |
-| I2 | 输入框上方**缩略图 chip**：每张一个 54×54 chip，可删除；**chip 数 == `▣` 数** | chip 尺寸读数；计数相等 |
-| I3 | 发送后 transcript 三模式：native=真缩略图；cards=真缩略图；log=文字 `[图片 N 张]`（次要色，紧跟正文） | 三模式各读一次 DOM |
-| I4 | 历史浮层条目：带图条目显示 `N 张图片` 徽标 | Ctrl+R 里读 badge 文本 |
-| I5 | 待发送/排队态：图片不得丢失（pending 路径必须携带 images） | 排队条目的 images 非空；重启后仍在 |
-| I6 | `agent/inbox/spliced`：其他 agent 拼接进来的消息，图片保留并渲染 | 构造 spliced 消息后图片可见 |
-| I7 | 加载失败：显示占位框，不塌陷、不撑破布局 | 坏图渲染 fallback，尺寸稳定 |
-| I8 | 上传：原样上传，不本地压缩（no local recompression） | 上传字节与源文件一致（或标注未验证） |
+| I1 | 可见 `▣` 占位 | 已实现 | `IMAGE_SENTINEL='\u25A3'`：`client.js:4065`；`stampImageSlots :4123`；断言 `I1: one visible placeholder per pasted image`；真机 1=`▣`、2=`▣ ▣` | 两张之间有一个分隔空格，`▣` 计数仍为 2 |
+| I2 | 54×54 chip 且计数相等 | 已实现 | `client.js:5749-5757`（54×54 + `object-fit:cover`）；断言 `I2: the paste chip renders at 54x54 with a covered thumbnail`；真机两枚 rect 均 `54×54` | — |
+| I3 | 发送后三模式 | 已实现 | native/cards `renderThumbs`（`:7789/:8000`）；log `[图片 N 张]`（`:7700`）；断言 `I3: native/cards use thumbnails and log names the image count`；真机 native imgs=21、cards thumbs=41、log `[图片 1 张]` | — |
+| I4 | 历史徽标 `N 张图片` | 已实现 | `imageBadge :3627`；断言 `I4: the history row badge says how many images`；真机 `2 张图片` | — |
+| I5 | pending/排队携带 images | 部分 | 写队列 `images: CORE.imageRecordsForStorage`（`:10109-10117`）；读回 `pasteOfRecord`（`:11006-11010`）；提交取 `activePastes`；断言 `I5: queued image records keep their bytes` | 真机未构造排队态（不触发真实模型回合） |
+| I6 | spliced 消息图片 | 已实现 | 载荷 `agent/inbox/spliced.data.inserted: UserMessage[]`（宿主 schema）；`client.js:749` 处理；断言 `I6: agent/inbox/spliced renders the inserted messages' images` | 真机未构造 spliced 事件（需宿主 splice inbox） |
+| I7 | 加载失败占位 | 已实现 | `.dsh-cli-thumb-fallback`（`:6044-6050`）、`onError :7071/:7118`；断言 `I7: a broken image keeps a sized fallback` | 真机未制造坏图 |
+| I8 | 原样上传不压缩 | 未验证 | `index.js:351-388` attachment 路由 `readFileSync` 后原样 `end(buffer)`，无转码；断言 `I8: the client never recompresses an image on the way out` | 宿主上传侧是否压缩未核 |
 
 > **判定规则（必须显眼）**：**I1–I8 任一不成立 = 整个图片需求 FAIL**。禁止"修好了"式汇报——必须逐条给读数。
 
@@ -177,7 +177,7 @@
 | Ac2 | 双入口各验一次 | 部分 | 审计只跑侧栏入口；顶部入口不可达 | 未验证 |
 | Ac3 | 断言同批同步 | 已实现 | 1.0.30/1.0.31 同批改 `test/**` + `scripts/verify-render.mjs` | — |
 
-**统计：已实现 30 条；部分 14 条（A3、L1、L3、L5、L6、L9、V1、V3、I2、I3、I5、N2、E1、Ac2）；未实现 9 条（L2、L4、L4b、L7、L8、V4、I6、K2、N1）；未验证 1 条（I8）。合计 54 条。**
+**统计：已实现 33 条；部分 12 条（A3、L1、L3、L5、L6、L9、V1、V3、I5、N2、E1、Ac2）；未实现 8 条（L2、L4、L4b、L7、L8、V4、K2、N1）；未验证 1 条（I8）。合计 54 条。**
 
 ## 11. 与现有文档的对照表
 

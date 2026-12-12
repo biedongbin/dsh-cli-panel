@@ -1,3 +1,15 @@
+## 1.0.32 · 关闭图片表面缺口（I1–I8）（2026-12-12）
+
+- **I2 chip 尺寸**：输入框上方缩略图 chip 统一 **54×54**（`client.js:5749-5757`，`box-sizing:border-box`、`object-fit:cover`、圆角 8）；粘贴 2 张真机 rect **[[54,54],[54,54]]**、chip 数 2。
+- **I6 `agent/inbox/spliced`**：`rowsOfEntry` 新增该事件分支（`client.js:749`）。宿主 schema 为 `{target,start,removedCount?,inserted:UserMessage[]}`，逐条取 `inserted[].content` 的 image blocks（复用 `imageAttachmentsOf`），带图消息产出 user cell，三模式沿用缩略图 / `[图片 N 张]`；纯文本 splice 不进 transcript（队列 dock 已有该状态）。
+- **I1 真机**：1 张=`▣`，2 张=`▣ ▣`（分隔空格，`▣` 计数 2），Backspace 一次剩 1；**I3**：native imgs=21 / cards thumbs=41 / log `[图片 1 张]`；**I4**：Ctrl+R 徽标 `2 张图片`。
+- **I5**：写队列 `images: CORE.imageRecordsForStorage(...)`、读回 `pasteOfRecord`、提交取 `activePastes`，均有断言；真机排队态未构造。
+- **I8**：`index.js:351-388` attachment 路由 `readFileSync` 后**原样返回字节**（无 sharp/canvas/转码）；宿主上传侧是否压缩未核，标"未验证"。
+- **断言**：core 401 → **403**（I1/I5），render 474 → **480**（I2/I3/I4/I6/I7/I8），合计 **1,376**；断言名统一以需求编号开头。
+- `docs/REQUIREMENTS.md` §10 的 I 组状态已改为真实状态（I2/I3/I6 → 已实现，I5 部分，I8 未验证）。
+- 真机实例 53201（`/tmp/dsh-img32`）：截图 `/tmp/img32-paste.png`、`/tmp/img32-spliced.png`。
+- 提交：`fix: close the image surface gaps (I1-I8)`（不 push、不发 tag）。
+
 ## 1.0.31 · 会话外文件走 session 作用域地址（2026-12-11）
 
 - **根因**：宿主只为 **session 作用域** 的资源地址注册了 `text` tab type（`canOpen` 要求 `scope === 'session'`），`dsh-resource://file/absolute/...` 无人认领（会抛 `no registered tab type claims`）；而 session 作用域是把路径**相对会话 cwd** 解析的，绝对路径的前导空段被 `encodePath` 保留后才是"绝对拼写"——宿主原生 `openFile` 对 cwd 外路径正是这样做的（`dsh-resource://file/session/<sid>//tmp/x.html`）。
