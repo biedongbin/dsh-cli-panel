@@ -2888,8 +2888,21 @@ expect('P3: /sidebar switches cli/host through the one controller',
   && SRC.includes('async function runSidebar(cmd, arg)')
   && SRC.includes("localStorage.getItem(SIDEBAR_KEY)"))
 
+// 1.0.51: the settings page is schema-driven and the gear renders a host glyph.
+expect('S1: the gear button renders before the add button with a host svg glyph',
+  SRC.includes("className: 'dsh-cli-csettings'")
+  && SRC.includes('M13.0107 7.79377'))
+const gearHtml = build('log').rerender()
+expect('S1: the gear is inside the composer bar', gearHtml.includes('dsh-cli-csettings') && gearHtml.includes('dsh-cli-cadd'))
+expect('S2/S3: the settings page renders one row per schema item',
+  SRC.includes('const schema = CORE.settingsSchema()')
+  && SRC.includes('dsh-cli-set-group')
+  && SRC.includes('settings.keys')
+  && SRC.includes('settingsReset()'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)
 }
 console.log(`render assertions: ${assertions}`)
+

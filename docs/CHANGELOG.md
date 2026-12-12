@@ -1,3 +1,15 @@
+## 1.0.51 · 设置页骨架与全部配置项（S1–S6，部分验证）（2026-12-12）
+
+- **CORE schema**：新增 `CORE.settingsSchema()`（8 项，分组 layout/caps/input，`apply:'new'|'instant'`）与 `CORE.readSettings(raw)`（缺少补默认、越界夹取、未知 key 丢弃、枚举回退、坏 JSON 恢复、`layout.panes ≤ columns×rows`）。导出面 87。
+- **存储**：`localStorage['dsh-cli.settings']`，一份模块级快照 `SETTINGS_VALUES`，`settingsValues()/settingsWrite()/settingsPatch()/settingsReset()` 集中在 CORE 之后；`useSettings()` 供组件订阅。
+- **上限接线**：`canAddCell` 新增可选 `limits{columns,rows,panes}`；`paneSplit` 新增 `maxPanes`；`paneMoveToPane` 调用点传 `caps.paneTabs`；`tabsAppend`/载入用 `caps.totalTabs`；split 的提示上限取设置值。默认值与原硬上限一致（3/3/9/5/20），**调小只影响新建**。
+- **设置按钮**：`.dsh-cli-cbar` 内、`+` 之前新增 `.dsh-cli-csettings`（宿主 `settings-outline` 两条 SVG path 原样内联、28×28 盒 / 15px 图标）。
+- **设置页**：`SettingsPage` 占用 CLI 内容区（`.dsh-cli-settings`），标题「设置」、按 schema 分组渲染行（开关/枚举/数字步进 + "下次新建生效/立即生效"注释）、session 组三行（权限/模型/输出模式，复用宿主既有打开逻辑）、底部「↑↓ 选择 · ←→ 调整 · Esc 返回」+ 重置 + 复制 JSON；键盘 ↑↓/←→/Enter/Esc；`/settings` 命令通过 `SETTINGS_UI.open()` 打开。
+- **即时生效**：`input.showStats` 控制状态行渲染；`input.enterBehavior='newline'` 时 Enter 不再发送（KEY_SPECS 的 when 条件加 settings 判断）。
+- **测试**：core +10（读校验 7 + canAddCell 3）、render +3（按钮/图/页面结构）；core 409→**419**、registry 498→**504**、render 495→**498** = **1,421**。
+- **未验证**：本轮隔离 profile 目录在 /tmp 清理中丢失（`dsh --profile click34` 报 profile does not exist），**未起真机实例**；按钮/页面/逐项生效/只影响新建/showStats/Enter 行为/Esc/重置复制 9 项真机读数全部未取。
+- 提交：`feat: add a full-screen settings page behind a gear button`（不 push、不发 tag）。
+
 ## 1.0.50 · hash/命令通道 + `…` 宽度归一（L9c）（2026-12-12）
 
 - **hash 通道**：`homeRequested()` 先读 `location.hash` 里的 `cliHome`（`#cliHome=conversation`），再读 query、最后 `localStorage`。带 token 的访问里宿主会清空整个 query，hash 不被清，所以这是可靠的 URL 通道。

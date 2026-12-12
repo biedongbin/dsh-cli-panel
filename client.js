@@ -1855,13 +1855,64 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
       return { rows: best.rows, cols: best.cols }
     }
 
-    /** Whether the current grid can take one more cell on `side`. */
-    function canAddCell(rows, cols, side) {
-      const r = Math.max(1, Math.min(GRID_MAX, Number(rows) || 1))
-      const c = Math.max(1, Math.min(GRID_MAX, Number(cols) || 1))
+    /** S3: one data-driven schema for the settings page, the storage validator
+        and every cap below. `apply:'new'` items only shape newly created
+        layouts/tabs; `instant` items take effect on the next render. */
+    function settingsSchema() {
+      return [
+        { key: 'layout.columns', group: 'layout', kind: 'number', labelKey: 'settings.columns', defaultValue: GRID_MAX, min: 1, max: GRID_MAX, step: 1, apply: 'new', descriptionKey: 'settings.columnsHint' },
+        { key: 'layout.rows', group: 'layout', kind: 'number', labelKey: 'settings.rows', defaultValue: GRID_MAX, min: 1, max: GRID_MAX, step: 1, apply: 'new', descriptionKey: 'settings.rowsHint' },
+        { key: 'layout.panes', group: 'layout', kind: 'number', labelKey: 'settings.panes', defaultValue: PANE_MAX, min: 1, max: PANE_MAX, step: 1, apply: 'new', descriptionKey: 'settings.panesHint' },
+        { key: 'caps.paneTabs', group: 'caps', kind: 'number', labelKey: 'settings.paneTabs', defaultValue: PANE_TABS_MAX, min: 1, max: PANE_TABS_MAX, step: 1, apply: 'new', descriptionKey: 'settings.paneTabsHint' },
+        { key: 'caps.totalTabs', group: 'caps', kind: 'number', labelKey: 'settings.totalTabs', defaultValue: TABS_MAX, min: 1, max: TABS_MAX, step: 1, apply: 'new', descriptionKey: 'settings.totalTabsHint' },
+        { key: 'input.showStats', group: 'input', kind: 'bool', labelKey: 'settings.showStats', defaultValue: true, apply: 'instant', descriptionKey: 'settings.showStatsHint' },
+        { key: 'input.showThumbs', group: 'input', kind: 'bool', labelKey: 'settings.showThumbs', defaultValue: true, apply: 'instant', descriptionKey: 'settings.showThumbsHint' },
+        { key: 'input.enterBehavior', group: 'input', kind: 'enum', labelKey: 'settings.enterBehavior', defaultValue: 'send', apply: 'instant', descriptionKey: 'settings.enterBehaviorHint',
+          options: [{ value: 'send', labelKey: 'settings.enterSend' }, { value: 'newline', labelKey: 'settings.enterNewline' }] },
+      ]
+    }
+
+    /** S5: coerce/validate a stored settings object. Unknown keys are dropped,
+        missing keys get defaults, numbers clamp into [min,max] and enums fall
+        back to the default when the stored value is not offered. */
+    function readSettings(raw) {
+      let parsed = raw
+      if (typeof raw === 'string') {
+        try { parsed = JSON.parse(raw) } catch { parsed = null }
+      }
+      const source = parsed && typeof parsed === 'object' ? parsed : {}
+      const values = {}
+      for (const item of settingsSchema()) {
+        const value = source[item.key]
+        if (item.kind === 'bool') {
+          values[item.key] = value === true || value === false ? value : item.defaultValue
+        } else if (item.kind === 'number') {
+          const n = Number(value)
+          values[item.key] = Number.isFinite(n)
+            ? Math.min(item.max, Math.max(item.min, Math.round(n)))
+            : item.defaultValue
+        } else if (item.kind === 'enum') {
+          values[item.key] = item.options.some(option => option.value === value) ? value : item.defaultValue
+        } else {
+          values[item.key] = item.defaultValue
+        }
+      }
+      values['layout.panes'] = Math.min(values['layout.panes'], values['layout.columns'] * values['layout.rows'])
+      return values
+    }
+
+    /** Whether the current grid can take one more cell on `side`. Optional
+        `limits` (columns/rows/panes) come from the settings snapshot; the
+        defaults are the historical caps. */
+    function canAddCell(rows, cols, side, limits) {
+      const maxRows = limits && Number.isFinite(Number(limits.rows)) ? Math.max(1, Math.floor(Number(limits.rows))) : GRID_MAX
+      const maxCols = limits && Number.isFinite(Number(limits.columns)) ? Math.max(1, Math.floor(Number(limits.columns))) : GRID_MAX
+      const maxPanes = limits && Number.isFinite(Number(limits.panes)) ? Math.max(1, Math.floor(Number(limits.panes))) : PANE_MAX
+      const r = Math.max(1, Math.min(maxRows, Number(rows) || 1))
+      const c = Math.max(1, Math.min(maxCols, Number(cols) || 1))
       const nextRows = side === 'top' || side === 'bottom' ? r + 1 : r
       const nextCols = side === 'top' || side === 'bottom' ? c : c + 1
-      return nextRows <= GRID_MAX && nextCols <= GRID_MAX && nextRows * nextCols <= PANE_MAX
+      return nextRows <= maxRows && nextCols <= maxCols && nextRows * nextCols <= maxPanes
     }
     /** Sessions per pane (L3). */
     const PANE_TABS_MAX = 5
@@ -1962,7 +2013,8 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
         `{ list, changed, capped }`; the cap is decided BEFORE anything is
         inserted, so the caller can show one notice instead of trimming a pane
         that already exists. */
-    function paneSplit(list, targetKey, id, side) {
+    function paneSplit(list, targetKey, id, side, maxPanes) {
+      const paneLimit = Number.isFinite(Number(maxPanes)) ? Math.max(1, Math.floor(Number(maxPanes))) : PANE_MAX
       const panesIn = Array.isArray(list) ? list : []
       const targetIndex = panesIn.findIndex(pane => pane && pane.key === targetKey)
       if (targetIndex < 0) return { list: panesIn, changed: false, capped: false }
@@ -1983,7 +2035,7 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
         return { ...pane, tabs, active: paneActiveOf(pane, tabs) }
       }))
       if (rest.length === 1 && rest[0].tabs.length === 0) return { list: panesIn, changed: false, capped: false }
-      if (rest.length + 1 > PANE_MAX) return { list: panesIn, changed: false, capped: true }
+      if (rest.length + 1 > paneLimit) return { list: panesIn, changed: false, capped: true }
       const anchor = rest.findIndex(pane => pane.key === targetKey)
       const at = anchor < 0 ? rest.length : anchor + (edge === 'left' || edge === 'top' ? 0 : 1)
       const fresh = { key: nextPaneKey(), tabs: [id], active: id, mode: source === undefined ? undefined : source.mode }
@@ -2373,6 +2425,8 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     fitGrid,
     PANE_TABS_MAX,
     TABS_MAX,
+    settingsSchema,
+    readSettings,
     tabsAppend,
     PANE_EDGE_RATIO,
     paneDuplicates,
@@ -2390,6 +2444,28 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
   }
   return api
 })()
+
+// S3/S5: settings snapshot shared by the static key table, the commands and the view.
+const SETTINGS_KEY = 'dsh-cli.settings'
+const SETTINGS_LISTENERS = new Set()
+const SETTINGS_UI = { listeners: new Set(), open() { for (const listener of this.listeners) { try { listener() } catch { /* one panel must not break the rest */ } } } }
+let SETTINGS_VALUES = CORE.readSettings((() => {
+  try { return localStorage.getItem(SETTINGS_KEY) } catch { return null }
+})())
+function settingsValues() {
+  return SETTINGS_VALUES
+}
+function settingsWrite(next) {
+  SETTINGS_VALUES = CORE.readSettings(JSON.stringify(next))
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(SETTINGS_VALUES)) } catch { /* storage is optional */ }
+  for (const listener of SETTINGS_LISTENERS) { try { listener(SETTINGS_VALUES) } catch { /* isolate */ } }
+}
+function settingsPatch(key, value) {
+  settingsWrite({ ...SETTINGS_VALUES, [key]: value })
+}
+function settingsReset() {
+  settingsWrite({})
+}
 
 // ------------------------------------------------------- pure scroll / text
 // These three are shared by the pure core above and the Host half below, so
@@ -2747,6 +2823,16 @@ function formatHelp(commands, groups, t, skills) {
      * `cli` installs this plugin's list, `host` restores the host browser;
      * the controller persists the choice and owns the runtime fallback.
      */
+    async function runSettings(cmd) {
+      const { t, setLocal } = cmd
+      try {
+        SETTINGS_UI.open()
+        setLocal(previous => previous.concat({ tone: 'dim', text: t('settings.opened') }))
+      } catch (error) {
+        setLocal(previous => previous.concat({ tone: 'error', text: t('settings.unavailable') }))
+      }
+    }
+
     async function runHome(cmd, arg) {
       const { t, setLocal } = cmd
       const action = String(arg && arg.rest !== undefined ? arg.rest : '').trim().split(/\s+/)[0].toLowerCase()
@@ -3310,6 +3396,7 @@ var COMMAND_SPECS = [
   { name: 'shell', hintKey: 'cmd.shell', group: 'diag', order: 4, run: runShell },
   { name: 'sidebar', hintKey: 'cmd.sidebar', group: 'diag', order: 5, run: runSidebar },
   { name: 'home', hintKey: 'cmd.home', group: 'diag', order: 6, run: runHome },
+  { name: 'settings', hintKey: 'cmd.settings', group: 'display', order: 12, run: runSettings },
 ]
 
 // ---------------------------------------------------------------- overlays
@@ -5082,7 +5169,7 @@ var KEY_SPECS = [
   {
     id: 'enter',
     surface: ['textarea'],
-    when: (ctx, event) => event.key === 'Enter' && !event.shiftKey
+    when: (ctx, event) => event.key === 'Enter' && !event.shiftKey && settingsValues()['input.enterBehavior'] === 'send'
       && !(event.nativeEvent && event.nativeEvent.isComposing),
     run: (ctx, event) => {
       const node = event.currentTarget
@@ -5408,7 +5495,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.50'
+    const VERSION = '1.0.51'
 
     // ---------------------------------------------------------------------- css
 
@@ -5638,6 +5725,26 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
    is removed so the icon-only box matches the sibling 28px ghost button. */
 .dsh-cli-chrome-more { width: 28px !important; min-width: 28px !important; padding: 0 !important; }
 .dsh-cli-chrome-more svg { width: 16px; height: 16px; }
+/* S1/S2: the gear beside `+` and the full-area settings page. */
+.dsh-cli-csettings { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
+  border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.dsh-cli-csettings:hover { background: var(--dsw-alias-bg-layer-1, #f5f6f8); color: var(--dsw-alias-label-primary); }
+.dsh-cli-csettings svg { width: 15px; height: 15px; }
+.dsh-cli-settings { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.dsh-cli-set-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--dcli-border); }
+.dsh-cli-set-close { border: 1px solid var(--dcli-border); background: transparent; border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 11px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
+.dsh-cli-set-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 14px 10px; }
+.dsh-cli-set-group h4 { margin: 10px 0 4px; font-size: 11px; letter-spacing: .04em; color: var(--dcli-muted); text-transform: uppercase; }
+.dsh-cli-set-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 8px; }
+.dsh-cli-set-row.is-active { background: var(--dsw-alias-bg-layer-1, #f5f6f8); }
+.dsh-cli-set-name { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.dsh-cli-set-desc { font-size: 11px; color: var(--dcli-muted); }
+.dsh-cli-set-value { min-width: 84px; text-align: center; font-size: 12px; }
+.dsh-cli-set-step { width: 22px; height: 22px; padding: 0; border: 1px solid var(--dcli-border); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.dsh-cli-set-hostbtn { border: 1px solid var(--dcli-border); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 2px 6px; }
+.dsh-cli-set-foot { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--dcli-border); font-size: 11px; color: var(--dcli-muted); }
+.dsh-cli-set-action { border: 1px solid var(--dcli-border); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 11px; padding: 2px 8px; cursor: pointer; }
+.dsh-cli-set-json { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 10px; }
 .dsh-cli-panes-grid { display: grid; align-content: stretch; grid-template-columns: repeat(var(--dsh-grid-cols, 1), minmax(0, 1fr)); grid-template-rows: repeat(var(--dsh-grid-rows, 1), minmax(0, 1fr)); overflow: hidden; }
 .dsh-cli-panes-grid > .dsh-cli-pane { min-width: 0; min-height: 0; max-width: none; max-height: none; }
 .dsh-cli-panes-grid > .dsh-cli-pane-splitter { display: none !important; }
@@ -6750,11 +6857,20 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     /* L4/L4b: 20 sessions across the CLI, and a 21st is refused with a notice.
        `TABS.refusal` carries "why" to the mounted panes so the refusal is
        never silent. There is no shift()/eviction path. */
+    function useSettings() {
+      const [snapshot, setSnapshot] = React.useState(SETTINGS_VALUES)
+      React.useEffect(() => {
+        const listener = value => setSnapshot(value)
+        SETTINGS_LISTENERS.add(listener)
+        return () => { SETTINGS_LISTENERS.delete(listener) }
+      }, [])
+      return snapshot
+    }
     const TAB_LIST_MAX = CORE.TABS_MAX
     const TABS_NOTICE = { refusal: '' }
     try {
       const saved = JSON.parse(localStorage.getItem(TABS_KEY) || '[]')
-      if (Array.isArray(saved)) TABS.list.push(...saved.filter(id => typeof id === 'string').slice(-TAB_LIST_MAX))
+      if (Array.isArray(saved)) TABS.list.push(...saved.filter(id => typeof id === 'string').slice(-settingsValues()['caps.totalTabs']))
     } catch {
       // Storage is optional.
     }
@@ -6763,7 +6879,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       for (const listener of TABS.listeners) listener()
     }
     function addTab(id) {
-      const result = CORE.tabsAppend(TABS.list, id, TAB_LIST_MAX)
+      const result = CORE.tabsAppend(TABS.list, id, settingsValues()['caps.totalTabs'])
       if (result.capped === true) {
         TABS_NOTICE.refusal = 'global'
         for (const listener of TABS.listeners) listener()
@@ -8414,7 +8530,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      * same picker as Opt+P.
      */
     function ComposerBar(props) {
-      const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onOpenCommands, onPickFiles, fileRef } = props
+      const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onOpenCommands, onPickFiles, fileRef, onOpenSettings } = props
       const described = modelLabel || describeModel(face)
       // A panel without a bound Session (the main view before a session is
       // picked) has no modelSelection projection. Keep the chip visible and
@@ -8423,6 +8539,19 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const model = described === '' || described === '—' ? t('composer.model') : described
       const permissionLabel = permissionLabelOf(t, permissionValue)
       return h('div', { className: 'dsh-cli-cbar' }, [
+        h('button', {
+          key: 'settings',
+          type: 'button',
+          className: 'dsh-cli-csettings',
+          title: t('settings.button'),
+          'aria-label': t('settings.button'),
+          onClick: () => { if (typeof onOpenSettings === 'function') onOpenSettings() },
+        }, h('svg', {
+          xmlns: 'http://www.w3.org/2000/svg', viewBox: '0 0 16 16', fill: 'none', strokeWidth: '1', 'aria-hidden': true,
+        }, [
+          h('path', { key: 'gear', d: 'M13.0107 7.79377C12.9505 7.89401 12.9205 7.94413 12.9205 7.99951C12.9205 8.0549 12.9505 8.10502 13.0106 8.20528L13.9849 9.83006C14.045 9.93029 14.0751 9.9804 14.0751 10.0358C14.0751 10.0911 14.045 10.1413 13.9849 10.2415L13.0037 11.8777C12.9468 11.9726 12.9184 12.0201 12.8725 12.0461C12.8267 12.072 12.7713 12.072 12.6607 12.072H10.6704C10.5598 12.072 10.5045 12.072 10.4586 12.098C10.4128 12.1239 10.3843 12.1714 10.3274 12.2662L9.33825 13.9142C9.28133 14.009 9.25287 14.0564 9.20703 14.0823C9.16118 14.1083 9.10588 14.1083 8.99529 14.1083H7.00486C6.89426 14.1083 6.83896 14.1083 6.79312 14.0823C6.74727 14.0564 6.71881 14.009 6.6619 13.9142L5.67273 12.2662C5.61581 12.1714 5.58735 12.1239 5.54151 12.098C5.49566 12.072 5.44036 12.072 5.32977 12.072H3.33945C3.2288 12.072 3.17347 12.072 3.12761 12.0461C3.08176 12.0201 3.0533 11.9726 2.9964 11.8777L2.0152 10.2415C1.9551 10.1413 1.92505 10.0911 1.92505 10.0358C1.92505 9.9804 1.9551 9.93029 2.0152 9.83006L2.98951 8.20528C3.04963 8.10502 3.07969 8.0549 3.07969 7.99951C3.07968 7.94413 3.04961 7.89401 2.98946 7.79377L2.01529 6.17011C1.95514 6.06987 1.92507 6.01975 1.92507 5.96437C1.92506 5.90899 1.95512 5.85886 2.01524 5.7586L2.9964 4.1224C3.0533 4.0275 3.08176 3.98005 3.12761 3.95408C3.17347 3.92811 3.2288 3.92811 3.33945 3.92811H5.32977C5.44036 3.92811 5.49566 3.92811 5.54151 3.90216C5.58735 3.87621 5.61581 3.82879 5.67273 3.73397L6.6619 2.08599C6.71881 1.99116 6.74727 1.94375 6.79312 1.9178C6.83896 1.89185 6.89426 1.89185 7.00486 1.89185H8.99529C9.10588 1.89185 9.16118 1.89185 9.20703 1.9178C9.25287 1.94375 9.28133 1.99116 9.33825 2.08599L10.3274 3.73397C10.3843 3.82879 10.4128 3.87621 10.4586 3.90216C10.5045 3.92811 10.5598 3.92811 10.6704 3.92811H12.6607C12.7713 3.92811 12.8267 3.92811 12.8725 3.95408C12.9184 3.98005 12.9468 4.0275 13.0037 4.1224L13.9849 5.7586C14.045 5.85886 14.0751 5.90899 14.0751 5.96437C14.0751 6.01975 14.045 6.06987 13.9849 6.17011L13.0107 7.79377Z', stroke: 'currentColor' }),
+          h('path', { key: 'lens', d: 'M8 9.75012C8.9665 9.75012 9.75 8.96662 9.75 8.00012C9.75 7.03362 8.9665 6.25012 8 6.25012C7.0335 6.25012 6.25 7.03362 6.25 8.00012C6.25 8.96662 7.0335 9.75012 8 9.75012Z', stroke: 'currentColor' }),
+        ])),
         h('button', {
           key: 'add',
           type: 'button',
@@ -8994,6 +9123,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     /** Overlay id + palette/picker cursors; unknown ids close themselves. */
     function useOverlayHost() {
       const [overlay, setOverlay] = React.useState(null)
+
       const [query, setQuery] = React.useState('')
       const [cursor, setCursor] = React.useState(0)
       const [pickQuery, setPickQuery] = React.useState('')
@@ -10282,6 +10412,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           modelNote, setModelNote, effortDraft, setEffortDraft,
           lightbox, setLightbox, permissionValue, setPermissionValue,
         } = overlayHost
+        const settings = useSettings()
+        const [settingsOpen, setSettingsOpen] = React.useState(false)
+        React.useEffect(() => {
+          const listener = () => setSettingsOpen(true)
+          SETTINGS_UI.listeners.add(listener)
+          return () => { SETTINGS_UI.listeners.delete(listener) }
+        }, [])
         // Read the catalog from the service directly instead of relying on the
         // slot's standard props: the panel must survive a runtime that does not
         // hand `useSessions` to a root panel.
@@ -11841,6 +11978,30 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           })
         }
 
+        if (settingsOpen === true) {
+          const closeSettings = () => {
+            setSettingsOpen(false)
+            setTimeout(() => {
+              try {
+                const input = document.querySelector('.dsh-cli-input textarea')
+                if (input && typeof input.focus === 'function') input.focus()
+              } catch { /* focus is best-effort */ }
+            }, 30)
+          }
+          return h(SettingsPage, {
+            t,
+            values: settings,
+            host: {
+              permission: permissionNow,
+              model: modelTitle || modelLabel,
+              mode,
+              onPermission: () => { setSettingsOpen(false); setOverlay('permission') },
+              onModel: () => { setSettingsOpen(false); setCursor(modelCursor()); setOverlay('model') },
+              onMode: selectMode,
+            },
+            onClose: closeSettings,
+          })
+        }
         return h(
           'div',
           {
@@ -11975,11 +12136,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               onOpenModel: () => { setCursor(modelCursor()); setOverlay('model') },
               onOpenPermission: () => { setOverlay(overlay === 'permission' ? null : 'permission') },
               onOpenCommands: () => { setQuery(''); setOverlay(overlay === 'commands' ? null : 'commands') },
+              onOpenSettings: () => setSettingsOpen(true),
               onPickFiles: files => handleDroppedFiles(files),
               fileRef: fileInputRef,
             }),
           ]),
-          h(StatusLine, { key: 'statline', t, mode, onSelectMode: selectMode }),
+          settings['input.showStats'] === true ? h(StatusLine, { key: 'statline', t, mode, onSelectMode: selectMode }) : null,
         )
       }
 
@@ -12137,6 +12299,90 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             reference === null ? inner : h(kit.SessionProvider, { session: reference }, inner)))
       }
 
+      /** S2: the full-area settings page. One row per schema item; keys work
+          without a pointer (`↑↓` move, `←→`/Enter change, Esc closes). */
+      function SettingsPage(props) {
+        const { t, values, host, onClose } = props
+        const schema = CORE.settingsSchema()
+        const groups = []
+        for (const item of schema) if (!groups.includes(item.group)) groups.push(item.group)
+        const [cursor, setCursor] = React.useState(0)
+        const [copied, setCopied] = React.useState('')
+        const change = (item, delta) => {
+          if (item.kind === 'bool') { settingsPatch(item.key, values[item.key] !== true); return }
+          if (item.kind === 'enum') {
+            const at = item.options.findIndex(option => option.value === values[item.key])
+            const next = item.options[(at + delta + item.options.length) % item.options.length]
+            settingsPatch(item.key, next.value)
+            return
+          }
+          settingsPatch(item.key, (Number(values[item.key]) || item.defaultValue) + delta * (item.step || 1))
+        }
+        const onKeyDown = event => {
+          if (event.key === 'Escape') { event.preventDefault(); onClose(); return }
+          if (event.key === 'ArrowDown') { event.preventDefault(); setCursor(c => Math.min(schema.length - 1, c + 1)); return }
+          if (event.key === 'ArrowUp') { event.preventDefault(); setCursor(c => Math.max(0, c - 1)); return }
+          const item = schema[cursor]
+          if (!item) return
+          if (event.key === 'ArrowRight') { event.preventDefault(); change(item, 1); return }
+          if (event.key === 'ArrowLeft') { event.preventDefault(); change(item, -1); return }
+          if (event.key === 'Enter') { event.preventDefault(); change(item, 1) }
+        }
+        const copyJson = () => {
+          const text = JSON.stringify(values, null, 2)
+          try {
+            navigator.clipboard.writeText(text).then(() => setCopied(t('settings.copied'))).catch(() => setCopied(text))
+          } catch { setCopied(text) }
+        }
+        const hostRows = [
+          { key: 'session.permission', name: t('settings.permission'), value: host.permission === undefined ? '—' : String(host.permission), action: host.onPermission },
+          { key: 'session.model', name: t('settings.model'), value: host.model === undefined ? '—' : String(host.model), action: host.onModel },
+          { key: 'session.mode', name: t('settings.mode'), value: host.mode === undefined ? '—' : String(host.mode), action: () => host.onMode(nextMode(host.mode)) },
+        ]
+        return h('div', { className: 'dsh-cli-root dsh-cli-settings', tabIndex: -1, onKeyDownCapture: onKeyDown }, [
+          h('header', { key: 'head', className: 'dsh-cli-set-head' }, [
+            h('b', { key: 't' }, t('settings.title')),
+            h('button', { key: 'x', type: 'button', className: 'dsh-cli-set-close', onClick: onClose, title: t('settings.close') }, 'Esc'),
+          ]),
+          h('div', { key: 'body', className: 'dsh-cli-set-body' }, groups.map(group => h('section', { key: group, className: 'dsh-cli-set-group' }, [
+            h('h4', { key: 'h' }, t(`settings.group.${group}`)),
+            ...schema.filter(item => item.group === group).map(item => {
+              const index = schema.indexOf(item)
+              const rowClass = `dsh-cli-set-row${index === cursor ? ' is-active' : ''}`
+              if (item.kind === 'bool' || item.kind === 'enum') {
+                const label = item.kind === 'bool'
+                  ? (values[item.key] === true ? t('settings.on') : t('settings.off'))
+                  : (item.options.find(option => option.value === values[item.key]) || item.options[0]).labelKey
+                const text = item.kind === 'bool' ? label : t(label)
+                return h('div', { key: item.key, className: rowClass, onMouseDown: () => setCursor(index), onClick: () => change(item, 1) }, [
+                  h('span', { key: 'n', className: 'dsh-cli-set-name' }, [h('b', { key: 'l' }, t(item.labelKey)), h('span', { key: 'd', className: 'dsh-cli-set-desc' }, item.apply === 'new' ? t('settings.applyNew') : t('settings.applyInstant'))]),
+                  h('span', { key: 'v', className: 'dsh-cli-set-value' }, text),
+                ])
+              }
+              return h('div', { key: item.key, className: rowClass, onMouseDown: () => setCursor(index) }, [
+                h('span', { key: 'n', className: 'dsh-cli-set-name' }, [h('b', { key: 'l' }, t(item.labelKey)), h('span', { key: 'd', className: 'dsh-cli-set-desc' }, item.apply === 'new' ? t('settings.applyNew') : t('settings.applyInstant'))]),
+                h('button', { key: 'm', type: 'button', className: 'dsh-cli-set-step', onClick: () => change(item, -1) }, '−'),
+                h('span', { key: 'v', className: 'dsh-cli-set-value' }, String(values[item.key])),
+                h('button', { key: 'p', type: 'button', className: 'dsh-cli-set-step', onClick: () => change(item, 1) }, '+'),
+              ])
+            }),
+          ]))),
+          h('div', { key: 'session', className: 'dsh-cli-set-group dsh-cli-set-host' }, [
+            h('h4', { key: 'h' }, t('settings.group.session')),
+            ...hostRows.map((row, index) => h('div', { key: row.key, className: `dsh-cli-set-row${index === cursor ? ' is-active' : ''}` }, [
+              h('span', { key: 'n', className: 'dsh-cli-set-name' }, h('b', {}, row.name)),
+              h('button', { key: 'v', type: 'button', className: 'dsh-cli-set-value dsh-cli-set-hostbtn', onClick: row.action }, row.value),
+            ])),
+          ]),
+          h('footer', { key: 'foot', className: 'dsh-cli-set-foot' }, [
+            h('span', { key: 'hint' }, t('settings.keys')),
+            h('button', { key: 'reset', type: 'button', className: 'dsh-cli-set-action', onClick: () => settingsReset() }, t('settings.reset')),
+            h('button', { key: 'copy', type: 'button', className: 'dsh-cli-set-action', onClick: copyJson }, copied === '' ? t('settings.copy') : t('settings.copied')),
+            copied !== '' && copied.length > 40 ? h('input', { key: 'json', readOnly: true, value: copied, className: 'dsh-cli-set-json' }) : null,
+          ]),
+        ])
+      }
+
       return CliPanel
     }
 
@@ -12186,6 +12432,45 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.splitCapped': 'at most 3 rows x 3 columns (9 panes) — this drop was refused',
         'chrome.more': 'More actions',
         'cmd.home': 'switch home (conversation|panel)',
+        'cmd.settings': 'open settings',
+        'settings.title': 'Settings',
+        'settings.button': 'Settings',
+        'settings.close': 'Close settings',
+        'settings.opened': 'settings opened',
+        'settings.unavailable': 'settings unavailable',
+        'settings.on': 'on',
+        'settings.off': 'off',
+        'settings.keys': '↑↓ select · ←→ adjust · Esc back',
+        'settings.reset': 'Reset to defaults',
+        'settings.copy': 'Copy JSON',
+        'settings.copied': 'Copied',
+        'settings.applyNew': 'applies to new layouts',
+        'settings.applyInstant': 'applies immediately',
+        'settings.group.layout': 'Layout',
+        'settings.group.caps': 'Limits',
+        'settings.group.input': 'Input',
+        'settings.group.session': 'Session',
+        'settings.columns': 'columns',
+        'settings.rows': 'rows',
+        'settings.panes': 'panes',
+        'settings.paneTabs': 'sessions per pane',
+        'settings.totalTabs': 'sessions total',
+        'settings.showStats': 'status row',
+        'settings.showThumbs': 'thumbnails',
+        'settings.enterBehavior': 'Enter key',
+        'settings.enterSend': 'send',
+        'settings.enterNewline': 'newline',
+        'settings.permission': 'Permission',
+        'settings.model': 'Model',
+        'settings.mode': 'Output mode',
+        'settings.columnsHint': 'grid column cap for new layouts',
+        'settings.rowsHint': 'grid row cap for new layouts',
+        'settings.panesHint': 'pane cap for new layouts',
+        'settings.paneTabsHint': 'session cap per pane',
+        'settings.totalTabsHint': 'session cap across the CLI',
+        'settings.showStatsHint': 'show the status row',
+        'settings.showThumbsHint': 'show attachment thumbnails',
+        'settings.enterBehaviorHint': 'Enter sends or inserts a newline',
         'cmd.homeStatus': 'home: {mode} (panel is the default; reload after changing)',
         'cmd.homeSet': 'home set to {mode} — reload to apply',
         'cmd.homeUsage': 'usage: /home conversation|panel',
@@ -12582,6 +12867,45 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.splitCapped': '最多 3 行 × 3 列（9 个窗格），本次拖放已拒绝',
         'chrome.more': '更多操作',
         'cmd.home': '切换 home（conversation|panel）',
+        'cmd.settings': '打开设置',
+        'settings.title': '设置',
+        'settings.button': '设置',
+        'settings.close': '关闭设置',
+        'settings.opened': '设置已打开',
+        'settings.unavailable': '设置不可用',
+        'settings.on': '开',
+        'settings.off': '关',
+        'settings.keys': '↑↓ 选择 · ←→ 调整 · Esc 返回',
+        'settings.reset': '重置为默认',
+        'settings.copy': '复制 JSON',
+        'settings.copied': '已复制',
+        'settings.applyNew': '下次新建生效',
+        'settings.applyInstant': '立即生效',
+        'settings.group.layout': '布局',
+        'settings.group.caps': '上限',
+        'settings.group.input': '输入',
+        'settings.group.session': '会话',
+        'settings.columns': '列数',
+        'settings.rows': '行数',
+        'settings.panes': '窗格数',
+        'settings.paneTabs': '单格会话数',
+        'settings.totalTabs': '会话总数',
+        'settings.showStats': '状态行',
+        'settings.showThumbs': '缩略图',
+        'settings.enterBehavior': 'Enter 行为',
+        'settings.enterSend': '发送',
+        'settings.enterNewline': '换行',
+        'settings.permission': '权限',
+        'settings.model': '模型',
+        'settings.mode': '输出模式',
+        'settings.columnsHint': '新建布局的列数上限',
+        'settings.rowsHint': '新建布局的行数上限',
+        'settings.panesHint': '新建布局的窗格上限',
+        'settings.paneTabsHint': '每个窗格的会话上限',
+        'settings.totalTabsHint': '整个 CLI 的会话上限',
+        'settings.showStatsHint': '显示状态行',
+        'settings.showThumbsHint': '显示附件缩略图',
+        'settings.enterBehaviorHint': 'Enter 发送或插入换行',
         'cmd.homeStatus': 'home：{mode}（默认 panel；切换后需刷新生效）',
         'cmd.homeSet': 'home 已设为 {mode}，刷新后生效',
         'cmd.homeUsage': '用法：/home conversation|panel',
@@ -13804,7 +14128,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const listener = () => {
             if (TABS_NOTICE.refusal !== 'global') return
             TABS_NOTICE.refusal = ''
-            setCapNotice(t('panel.tabsCapped', { max: CORE.TABS_MAX }))
+            setCapNotice(t('panel.tabsCapped', { max: settingsValues()['caps.totalTabs'] }))
           }
           TABS.listeners.add(listener)
           return () => { TABS.listeners.delete(listener) }
@@ -13813,9 +14137,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         /** Put `id` in `key` and activate it; the session leaves any other pane
             first, so it can never sit in two panes at once. */
         const claim = (key, id) => {
-          const result = CORE.paneMoveToPane(panes, key, id)
+          const result = CORE.paneMoveToPane(panes, key, id, settingsValues()['caps.paneTabs'])
           if (result.capped === true) {
-            setCapNotice(t('panel.paneTabsCapped', { max: CORE.PANE_TABS_MAX }))
+            setCapNotice(t('panel.paneTabsCapped', { max: settingsValues()['caps.paneTabs'] }))
             return
           }
           if (result.changed !== true) return
@@ -13834,9 +14158,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             pane when it is empty. */
         const mergeInto = (targetKey, id) => {
           if (!TABS.list.includes(id)) return
-          const result = CORE.paneMoveToPane(panes, targetKey, id)
+          const result = CORE.paneMoveToPane(panes, targetKey, id, settingsValues()['caps.paneTabs'])
           if (result.capped === true) {
-            setCapNotice(t('panel.paneTabsCapped', { max: CORE.PANE_TABS_MAX }))
+            setCapNotice(t('panel.paneTabsCapped', { max: settingsValues()['caps.paneTabs'] }))
             return
           }
           if (result.changed !== true) return
@@ -13851,13 +14175,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const splitAt = (targetKey, id, side) => {
           if (!TABS.list.includes(id)) return
           const edge = side === 'left' || side === 'top' || side === 'bottom' ? side : 'right'
-          if (CORE.canAddCell(grid.rows, grid.cols, edge) !== true) {
-            setCapNotice(t('panel.splitCapped', { max: CORE.PANE_MAX }))
+          if (CORE.canAddCell(grid.rows, grid.cols, edge, {
+            columns: settingsValues()['layout.columns'],
+            rows: settingsValues()['layout.rows'],
+            panes: settingsValues()['layout.panes'],
+          }) !== true) {
+            setCapNotice(t('panel.splitCapped', { max: settingsValues()['layout.panes'] }))
             return
           }
-          const result = CORE.paneSplit(panes, targetKey, id, edge)
+          const result = CORE.paneSplit(panes, targetKey, id, edge, settingsValues()['layout.panes'])
           if (result.capped === true) {
-            setCapNotice(t('panel.splitCapped', { max: CORE.PANE_MAX }))
+            setCapNotice(t('panel.splitCapped', { max: settingsValues()['layout.panes'] }))
             return
           }
           if (result.changed !== true) return

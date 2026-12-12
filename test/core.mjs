@@ -96,8 +96,9 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'PANE_MAX', 'GRID_MAX', 'canAddCell', 'fitGrid', 'PANE_TABS_MAX', 'TABS_MAX', 'tabsAppend', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
   'paneSplit', 'paneDropAction', 'submitText', 'parseBang', 'shellCell',
   'sidebarRowTitle', 'sidebarModeOf', 'sidebarTimeLabel', 'sidebarSections',
+  'settingsSchema', 'readSettings',
 ].sort())
-check('countLines stays a normal function beside the 85 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 85)
+check('countLines stays a normal function beside the 87 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 87)
 
 // ---------------------------------------------------- optional sidebar list
 // The three-layer projection is pure: pinned / Workspace groups / archived.
@@ -1271,4 +1272,18 @@ equal('shellCell paints a Host error message verbatim', CORE.shellCell({ cmd: 'x
 equal('shellCell appends the truncation note', CORE.shellCell({ cmd: 'x', stdout: 'a', status: 'done', code: 0, ms: 1, truncated: true }, translate).footer, 'exit 0 · 1ms (truncated)')
 equal('shellCell treats a running row as running', CORE.shellCell({ cmd: 'sleep 5', status: 'running' }, translate).footer, 'running')
 
+// ------------------------------------------------------------ settings (S3/S5)
+const settingsDefault = CORE.readSettings({})
+equal('settings fills every missing key with its default', Object.values(settingsDefault).length, CORE.settingsSchema().length)
+equal('settings clamps an over-max number to the schema max', CORE.readSettings({'caps.paneTabs': 99})['caps.paneTabs'], CORE.PANE_TABS_MAX)
+equal('settings clamps an under-min number to the schema min', CORE.readSettings({'layout.columns': 0})['layout.columns'], 1)
+equal('settings falls back for an unknown enum value', CORE.readSettings({'input.enterBehavior': 'bogus'})['input.enterBehavior'], 'send')
+equal('settings ignores unknown keys', Object.prototype.hasOwnProperty.call(CORE.readSettings({ hacked: true }), 'hacked'), false)
+equal('settings recovers from a corrupt payload', CORE.readSettings('{not json')['caps.totalTabs'], CORE.TABS_MAX)
+equal('settings keeps panes inside columns x rows', CORE.readSettings({'layout.columns': 1, 'layout.rows': 1, 'layout.panes': 9})['layout.panes'], 1)
+check('canAddCell refuses a right split past the configured column cap', CORE.canAddCell(1, 1, 'right', { columns: 1, rows: 3, panes: 9 }) === false)
+check('canAddCell refuses a bottom split past the configured pane cap', CORE.canAddCell(1, 1, 'bottom', { columns: 3, rows: 3, panes: 1 }) === false)
+check('canAddCell allows a split inside the configured limits', CORE.canAddCell(1, 1, 'right', { columns: 2, rows: 2, panes: 4 }) === true)
+
 console.log(`core assertions: ${passed} passed`)
+

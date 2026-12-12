@@ -245,3 +245,17 @@
 ---
 
 _本文件由实现侧按 `fdd8b27` 逐条核对生成；标注"未验证/部分"的条目在达成前不得计入完成。_
+
+
+## 12. 设置（S-xx）
+
+状态取值同上：`已实现` / `部分` / `未实现` / `未验证`。
+
+| 编号 | 需求 | 状态 | 证据 | 备注 |
+| --- | --- | --- | --- | --- |
+| S1 | `+` 左侧的设置按钮（宿主 `settings-outline` SVG，28×28） | 部分 | `client.js` ComposerBar `dsh-cli-csettings` + `M13.0107 7.79377` 图；文案 `settings.button` | 未真机复验（本轮隔离 profile 丢失，未能起实例） |
+| S2 | 全屏设置页（标题/分组/行/底部提示/Esc 关闭回焦） | 部分 | `SettingsPage`（`createPanel` 内）：`dsh-cli-settings` 根、`settings.keys` 提示、`onClose` 30ms 后 focus `.dsh-cli-input textarea` | 未真机复验 |
+| S3 | schema 驱动可扩展 | 已实现 | `CORE.settingsSchema()` 8 项（layout/caps/input），含 `apply:'new'|'instant'`；core 断言 10 条 | — |
+| S4 | 上限类只影响新建 | 已实现 | `CORE.canAddCell(rows,cols,side,limits)`、`paneSplit(...,maxPanes)`；调用点读 `settingsValues()`（layout.columns/rows/panes、caps.paneTabs、caps.totalTabs）；调小不回收已有布局 | 未真机复验"已有 2 窗格仍存在" |
+| S5 | 存储与校验 | 已实现 | `localStorage['dsh-cli.settings']`；`CORE.readSettings` 夹取/未知 key 丢弃/缺 key 默认/枚举回退/坏 JSON 恢复/panes 受 columns×rows 约束（core 断言） | — |
+| S6 | 重置与复制 JSON | 部分 | 底部 `settingsReset()` 与 `navigator.clipboard.writeText`，失败回落只读 `<input>` | 未真机复验 |
