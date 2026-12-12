@@ -36,6 +36,83 @@ const SHELL_ENABLE_PATH = '/api/dsh-cli/shell/enable'
 const SHELL_STREAM_PATH = '/api/dsh-cli/shell/stream'
 const SHELL_KILL_PATH = '/api/dsh-cli/shell/kill'
 const FILE_LIMIT = 256 * 1024
+/** Attachments stream whole files; keep the same idea as FILE_LIMIT with a
+ *  larger, image-sized ceiling (413 above it, never a truncated image). */
+const ATTACH_LIMIT = 8 * 1024 * 1024
+
+// --------------------------------------------------------------- admission
+/**
+ * Exact routes are dispatched by the Host web server without its own
+ * authentication gate, so every route here runs the same fence first. The
+ * real check is reused from the Host's `connection` service: its `admit()`
+ * applies the Host/Origin/sec-fetch-site fence and requires the browser's
+ * signed session cookie. When that service is unavailable we fail closed.
+ */
+let admitRequest = () => 503
+
+function installAdmission(ctx) {
+  // The connection service may inject after this plugin activates, so resolve
+  // it per request instead of capturing `undefined` once.
+  admitRequest = request => {
+    try {
+      const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined
+      if (!connection || typeof connection.admit !== 'function') return 503
+      const admission = connection.admit(request)
+      if (admission && typeof admission === 'object' && 'rejection' in admission) {
+        return admission.rejection === 401 ? 401 : 403
+      }
+      return 0
+    } catch {
+      return 503
+    }
+  }
+}
+
+/** @returns true when the response was already written (request refused). */
+function guard(request, response) {
+  const rejection = admitRequest(request)
+  if (rejection === 0) return false
+  const body = JSON.stringify({ ok: false, error: rejection === 401 ? 'authentication required' : 'forbidden' })
+  response.writeHead(rejection, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'content-length': String(Buffer.byteLength(body)),
+  })
+  response.end(body)
+  return true
+}
+
+function sendUnsupportedMedia(response, allow) {
+  response.writeHead(415, { 'content-type': 'application/json; charset=utf-8', allow })
+  response.end(JSON.stringify({ ok: false, error: 'content-type must be application/json' }))
+}
+
+/** POST routes must declare JSON; anything else is a cross-form attempt. */
+function guardJson(request, response) {
+  if (request.method !== 'POST') return false
+  const type = String((request.headers && request.headers['content-type']) || '')
+  if (/^application\/json\b/i.test(type)) return false
+  sendUnsupportedMedia(response, 'application/json')
+  return true
+}
+
+/**
+ * Sensitive paths never cross the file route, even inside the allow-listed
+ * roots: credentials, keys and the harness home itself are out of scope.
+ */
+function isSensitivePath(real) {
+  const home = process.env.HOME || ''
+  const privateDirs = ['.dsh', '.ssh', '.gnupg', '.aws', '.config']
+  for (const dir of privateDirs) {
+    if (home && isWithin(join(home, dir), real)) return true
+  }
+  const name = real.split('/').pop() || ''
+  if (name === '.env' || name.startsWith('.env.')) return true
+  if (name === '.credentials.yaml' || name === '.netrc') return true
+  if (/\.(pem|key|p12|pfx)$/i.test(name)) return true
+  if (/^id_(rsa|dsa|ecdsa|ed25519)/.test(name)) return true
+  return false
+}
 const SHELL_CMD_LIMIT = 4000
 const SHELL_BODY_LIMIT = 64 * 1024
 const SHELL_OUTPUT_LIMIT = 1024 * 1024
@@ -332,6 +409,12 @@ async function readJsonBody(request, limit = SHELL_BODY_LIMIT) {
 // ----------------------------------------------------------------- handlers
 
 function searchHandler(request, response) {
+  if (guard(request, response) === true) return
+  if (request.method !== 'GET') {
+    response.writeHead(405, { allow: 'GET' })
+    response.end()
+    return
+  }
   const url = new URL(request.url || '/', 'http://127.0.0.1')
   const query = url.searchParams.get('q') || ''
   let hits = []
@@ -349,6 +432,7 @@ function searchHandler(request, response) {
 }
 
 function attachmentHandler(request, response) {
+  if (guard(request, response) === true) return
   if (request.method !== 'GET') {
     response.writeHead(405, { allow: 'GET' })
     response.end()
@@ -368,6 +452,12 @@ function attachmentHandler(request, response) {
   ]
   for (const candidate of candidates) {
     try {
+      const info = statSync(candidate)
+      if (info.size > ATTACH_LIMIT) {
+        response.writeHead(413, { 'content-type': 'text/plain' })
+        response.end('attachment too large')
+        return
+      }
       const buffer = readFileSync(candidate)
       const head = buffer.subarray(0, 12)
       let type = 'application/octet-stream'
@@ -387,6 +477,7 @@ function attachmentHandler(request, response) {
 }
 
 function commandsHandler(ctx, request, response) {
+  if (guard(request, response) === true) return
   const send = payload => {
     const body = JSON.stringify(payload)
     response.writeHead(200, {
@@ -412,6 +503,7 @@ function commandsHandler(ctx, request, response) {
 }
 
 async function fileHandler(request, response) {
+  if (guard(request, response) === true) return
   const send = (code, payload) => {
     const body = JSON.stringify(payload)
     response.writeHead(code, {
@@ -435,6 +527,9 @@ async function fileHandler(request, response) {
   if (!allowedRoots().some(root => isWithin(root, real))) {
     return send(403, { ok: false, error: `outside allowed roots: ${name}` })
   }
+  if (isSensitivePath(real)) {
+    return send(403, { ok: false, error: `sensitive path refused: ${name}` })
+  }
   let info
   try {
     info = statSync(real)
@@ -454,6 +549,12 @@ async function fileHandler(request, response) {
 }
 
 async function catalogHandler(ctx, request, response) {
+  if (guard(request, response) === true) return
+  if (request.method !== 'GET') {
+    response.writeHead(405, { allow: 'GET' })
+    response.end()
+    return
+  }
   const skills = await readSkills(ctx)
   const body = JSON.stringify({ version: 1, skills })
   response.writeHead(200, {
@@ -468,12 +569,15 @@ async function catalogHandler(ctx, request, response) {
 
 /** GET /api/dsh-cli/shell/state -> { ok: true, enabled } */
 function shellStateHandler(request, response) {
+  if (guard(request, response) === true) return
   if (request.method !== 'GET') return sendMethodOnly(response, 'GET')
   sendJson(response, 200, { ok: true, enabled: readShellEnabled() })
 }
 
 /** POST /api/dsh-cli/shell/enable { on } -> { ok: true, enabled } */
 async function shellEnableHandler(request, response) {
+  if (guard(request, response) === true) return
+  if (guardJson(request, response) === true) return
   if (request.method !== 'POST') return sendMethodOnly(response, 'POST')
   const body = await readJsonBody(request)
   if (body === null || typeof body.on !== 'boolean') {
@@ -489,6 +593,8 @@ async function shellEnableHandler(request, response) {
 
 /** POST /api/dsh-cli/shell { cmd, cwd } -> { ok: true, id } */
 async function shellHandler(request, response) {
+  if (guard(request, response) === true) return
+  if (guardJson(request, response) === true) return
   if (request.method !== 'POST') return sendMethodOnly(response, 'POST')
   if (!readShellEnabled()) return sendJson(response, 403, { ok: false, error: 'shell-disabled' })
   const body = await readJsonBody(request)
@@ -513,6 +619,7 @@ async function shellHandler(request, response) {
 
 /** GET /api/dsh-cli/shell/stream?id= -> text/event-stream (chunk/exit/error) */
 function shellStreamHandler(request, response) {
+  if (guard(request, response) === true) return
   if (request.method !== 'GET') return sendMethodOnly(response, 'GET')
   const url = new URL(request.url || '/', 'http://127.0.0.1')
   const id = url.searchParams.get('id') || ''
@@ -556,6 +663,8 @@ function shellStreamHandler(request, response) {
 
 /** POST /api/dsh-cli/shell/kill { id } -> { ok: true }; SIGINT then SIGKILL. */
 async function shellKillHandler(request, response) {
+  if (guard(request, response) === true) return
+  if (guardJson(request, response) === true) return
   if (request.method !== 'POST') return sendMethodOnly(response, 'POST')
   const body = await readJsonBody(request)
   if (body === null || typeof body.id !== 'string' || body.id === '') {
@@ -620,6 +729,8 @@ export function apply(ctx) {
   } catch (error) {
     console.error('[dsh-cli] host command registration failed', error)
   }
+
+  installAdmission(ctx)
 
   const ROUTES = [
     { path: SEARCH_PATH, label: 'dsh-cli: search route', handler: searchHandler },

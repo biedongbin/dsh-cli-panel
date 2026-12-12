@@ -276,3 +276,14 @@ _本文件由实现侧按 `fdd8b27` 逐条核对生成；标注"未验证/部分
 | P0-1 | Enter 在默认设置下必须发送；连按不得重复入队；`newline` 只换行 | 已实现 | 单次 Enter：host user 行 `0→2`（一条消息渲染成 userRow+userStack）、`textarea=""`；连按 3 次：`delta=1`；`newline`：`unchanged=true`、`hasNewline=true` | 隔离环境未跑模型，按"消息移出 composer + host 行数"计发送 |
 | P0-1b | 拒发（`face.prompt/command` 返回 `ok:false` 或抛错）不得清草稿 | 已实现 | `submit()` 三条失败路径 `setDraft(rawDraft)`（+ `setPastes(activePastes)`）；断言 `P0: a rejected send keeps the draft` | 真机拒发分支难造，未取独立读数（代码+断言） |
 | P0-2 | `Ctrl+R` 不得出现 `origin==='subagent'` 会话的提示词 | 已实现 | 浮层真实行选择器 **`.dsh-cli-hist button`**；`total=4`、`agent=0`；正常条目示例：`[12-12 20:22]hello-one`、`[12-12 20:20]你在修了吗？…`、`[12-12 19:23]帮我彻底卸载9touer…`；过滤在 `historyEntries()` 合并前按 `sessions.list.byId[hit.sessionId].origin` | 过滤前条数未取（同一构建内无法回放旧分支），以"当前条数 + agent 命中数 0"表述 |
+
+
+## 14. 安全（X-xx）
+
+| 编号 | 需求 | 状态 | 证据 | 备注 |
+| --- | --- | --- | --- | --- |
+| X1 | 每条 Host 路由都复用宿主鉴权；无凭据拒绝 | 已实现 | `index.js` `installAdmission()` + `guard()`（每条 handler 第一行）；复用 Host `connection.admit()`（Host/Origin/sec-fetch-site 栅栏 + 签名会话 cookie）；服务缺失时 **fail-closed 503**。真机无 cookie：10/10 路由 **401**；带 Host 会话 cookie：`/shell/state`、`/catalog`、`/file` 均 **200** | 精确路由由宿主直接派发、不走 `admit()`，所以由插件补齐 |
+| X2 | `/file` 敏感路径黑名单 | 已实现 | `isSensitivePath()`：`$HOME/.dsh`、`.ssh`、`.gnupg`、`.aws`、`.config`、`.env*`、`.credentials.yaml`、`.netrc`、`*.pem|key|p12|pfx`、`id_rsa*` 一律 403。真机：`~/.dsh/.credentials.yaml` **403**、`/tmp/sec81/.env` **403**、普通文件 **200**；`~/.ssh/id_rsa` 本机不存在 → **404**（先于黑名单命中） | 未削弱原三根 realpath 白名单 |
+| X3 | 方法校验 | 已实现 | `/search`、`/catalog` 补 `GET` 校验（405+Allow）；POST 路由要求 `content-type: application/json`，否则 **415**（host-smoke 断言） | — |
+| X4 | `/attachment` 大小上限 | 已实现 | `ATTACH_LIMIT = 8MB`，`statSync` 超限 **413** | 与 `/file` 的 `FILE_LIMIT` 同口径 |
+| X5 | Origin / Sec-Fetch-Site 栅栏 | 已实现 | 由 Host `admit()` 实施（跨站 `sec-fetch-site` 与异源 `Origin` 均 403）。真机：`Origin: https://evil.example` → **403**、`sec-fetch-site: cross-site` → **403** | 插件只复用，不重复实现 |

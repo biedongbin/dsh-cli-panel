@@ -41,7 +41,9 @@ fs.writeFileSync(object, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]))
 const previousDshHome = process.env.DSH_HOME
 process.env.DSH_HOME = base
 
+const connectionService = { admit: () => ({ peer: { id: 'smoke' } }) }
 const ctx = {
+  get: name => name === 'connection' ? connectionService : undefined,
   commands: { register: def => { captured = def; return () => {} }, list: () => [{ name: 'dsh-cli-probe' }, { name: 'other' }] },
   skills: { list: async () => [{ name: 'office', description: 'office files' }] },
   webServer: { register: def => { routes.set(def.path, def); return () => {} } },
@@ -68,7 +70,8 @@ function call(pathname, query, method = 'GET') {
         resolve(result)
       },
     }
-    Promise.resolve(def.handler({ url, method, headers: {} }, response)).catch(error => {
+    const headers = method === 'POST' ? { 'content-type': 'application/json' } : {}
+    Promise.resolve(def.handler({ url, method, headers }, response)).catch(error => {
       result.code = 500
       result.body = Buffer.from(String(error && error.stack || error))
       resolve(result)
@@ -152,7 +155,7 @@ function makeRequest({ method = 'GET', pathname, query, body }) {
   const request = {
     url: `${pathname}${query ? `?${query}` : ''}`,
     method,
-    headers: {},
+    headers: method === 'POST' ? { 'content-type': 'application/json' } : {},
     socket: { destroyed: false },
     on(event, listener) {
       if (!listeners.has(event)) listeners.set(event, [])
@@ -398,3 +401,17 @@ console.log('shell drop signal:', dropExit.data.signal)
 fs.rmSync(base, { recursive: true, force: true })
 if (previousDshHome === undefined) delete process.env.DSH_HOME
 else process.env.DSH_HOME = previousDshHome
+
+// X1: every exact route refuses a request the Host connection rejects.
+connectionService.admit = () => ({ rejection: 403 })
+const refused = await call('/api/dsh-cli/shell/state', '', 'GET')
+assert(refused.code === 403, 'a rejected admission is refused with 403')
+connectionService.admit = () => ({ peer: { id: 'smoke' } })
+// X3: POST routes require JSON content-type.
+const wrongType = routes.get('/api/dsh-cli/shell')
+const wrongResult = await new Promise(resolve => {
+  const result = { code: 0 }
+  const response = { writeHead(code) { result.code = code }, end() { resolve(result) } }
+  Promise.resolve(wrongType.handler({ url: '/api/dsh-cli/shell', method: 'POST', headers: { 'content-type': 'text/plain' } }, response))
+})
+assert(wrongResult.code === 415, 'a POST without JSON is 415')

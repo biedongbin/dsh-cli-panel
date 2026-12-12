@@ -1,3 +1,12 @@
+## 1.0.59 · P0 安全：10 条 Host 路由补鉴权与敏感路径拒绝（X1–X5）（2026-12-12）
+
+- **根因**：插件用 `ctx.webServer.register({kind:'exact'})` 注册 10 条路由；宿主 `WebServer.handle()` 对 exact 路由**直接派发**，不调用 `connection.admit()`（宿主 401/403 门禁只覆盖 `/api` 前缀路由与 index/connect）。实测无凭据可 `GET /api/dsh-cli/file` 读 `.credentials.yaml`、可 `POST /api/dsh-cli/shell` 执行命令。
+- **修法**：`index.js` 新增 `installAdmission(ctx)`（**每次请求**解析 `ctx.get('connection')`，避免服务晚注入时永久 fail-closed）与 `guard(request,response)`；10 个 handler 第一行调用 `guard()`，复用 Host `connection.admit()` 的 Host/Origin/sec-fetch-site 栅栏和签名会话 cookie，拒绝时返回 **401/403**、服务不可用 fail-closed **503**。POST 路由加 `guardJson()`（非 `application/json` → 415）；`/search`、`/catalog` 补 GET 方法校验；`/file` 加 `isSensitivePath()` 黑名单；`/attachment` 加 8MB 上限。
+- **真机（audit81 / 53581）**：无 cookie 10/10 路由 **401**；带 Host 会话 cookie → `/shell/state`、`/catalog`、`/file` **200**；`~/.dsh/.credentials.yaml` **403**、`/tmp/sec81/.env` **403**、普通文件 **200**；`Origin: https://evil.example` **403**、`sec-fetch-site: cross-site` **403**；无凭据 `POST /shell`（`touch /tmp/sec81-pwned`）**401** 且副作用文件**不存在**；带 cookie 开启 shell 并执行 `printf token-path-ok` **200**（返回 job id）。客户端回归：CLI 打开、`/` 面板、`Ctrl+R` 正常。
+- **测试**：`test/host-smoke.mjs` 的 ctx 增加 `connection` 桩与 POST JSON 头；新增"被拒绝的 admission → 403"与"POST 非 JSON → 415"两条断言。
+- **文档**：REQUIREMENTS 新增 §14 X1–X5；README/README.zh-CN Compatibility 段加"所有 Host 路由要求宿主会话、凭据类路径 403"。
+- 提交：`fix: require a token and reject sensitive paths on every host route`（不 push、不发 tag）。
+
 ## 1.0.58 · Ctrl+R 每一行都有固定宽度时间戳（H2）（2026-12-12）
 
 - **local 历史存储形状**：`dsh-cli.history.<sessionId>` 里旧版是**纯字符串**，1.0.17 起是 `{text, images}`，**两者都没有 `at`**；`historyEntries()` 里 `kind:'local'` 的 `at` 来自 `timeOfLocal()` 在 transcript rows 里按文本查 `row.at`，本会话新消息常查不到 → `undefined` → `historyStamp()` 返回 `''` → 行首塌陷。

@@ -45,13 +45,13 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 
 ## 项目要点（派单时要给 agent 的最小上下文）
 
-- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.58**。
+- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.59**。
 - 装载方式：软链进 `~/.dsh/profiles/desktop/node_modules/dsh-cli-panel`；改完需完全退出应用再开。
 - 代码：`client.js`（面板/transcript/输入/浮层/状态行）、`index.js`（Host：10 条 exact 路由，含 5 条 `/api/dsh-cli/shell*` + `/file` 白名单）、`search.js`（跨会话搜索，每会话最多 3 条 + `sourceKind`，8MB 解压上限）。
 - 本地 shell（1.0.25）：`!命令` 由 Host 执行（`bash -lc`、detached、输出上限 1MB、超时 300s、客户端断开即 SIGKILL），开关在插件自己的 `~/.dsh/profiles/desktop/dsh-cli.shell.json`，fail-closed；命令行与输出只进 transcript，不进对话上下文、不写输入历史；`/shell status|on|off` 切换。
 - 侧栏会话列表（1.0.26，可选，默认 host）：`localStorage['dsh-cli.sidebar'] === 'cli'` 或 `/sidebar cli` 时，本插件用 `priority:-1` 注册进宿主的 single 槽 `sidebar.workspaces`，顶替宿主原生会话列表；置顶／按项目分组／归档三层由纯函数 `CORE.sidebarSections` 生成，组内顺序读 `workspace.sessionIds`，拖拽走 `workspaces.insertSessionBefore(workspaceId, sessionId, beforeSessionId)`（位置参数）；单击行走 `ctx.uiWorkspace.openSession(id)`。注册抛错／渲染抛错（ErrorBoundary）／3 秒未渲染都打印 `[dsh-cli-panel] sidebar: fallback to host`、卸载条目并把开关写回 host。宿主没有跨项目移动和删除会话接口：跨组拖拽只提示，删除用归档代替。
 - 架构骨架：顶层纯核心 `CORE` IIFE（无 React，可被 Node 直接 import）+ 四张注册表 `MODES`/`COMMAND_SPECS`/`OVERLAY_SPECS`/`KEY_SPECS` + `useAlive` 生命周期门 + 中性 cell 层（`rowsOfEntry`/`buildRows`，只出数据与稳定 `rowId`）+ 卡片／日志各自的 `build*Rows` 与 `render*`，展开状态三份（`expanded.{native,cards,log}`）。**native 模式改为嵌入宿主 Conversation**（`renderFactorySlot('conversation.content', {variant:'embedded'})`，pane 持有 `sessions.retain(..., {source:'cliEmbed'})` 引用），宿主席位不可用/抛错/变体变化时回落 `renderNative`（本轮保留，下一轮再删）；`?cliEmbed=0` 或 `localStorage['dsh-cli.embed']='0'` 强制回落。模式切换器在状态行最右端（版本号右边），窄窗收成 `▾` 菜单，`Ctrl+Shift+M` 循环切换。
-- 安全边界：`/api/dsh-cli/file` 只允许 `$HOME`/host cwd/`/tmp` 三处 realpath 下的普通文件，越权 403、超大 413、目录 400，错误只回显 basename。
+- 安全边界（1.0.59）：**10 条 exact 路由每条开头都跑 `guard()`，复用宿主 `connection.admit()`**（Host/Origin/sec-fetch-site 栅栏 + 签名会话 cookie；服务缺失 fail-closed 503）；POST 非 JSON → 415；`/api/dsh-cli/file` 只允许 `$HOME`/host cwd/`/tmp` 三处 realpath 下的普通文件，并拒绝 `~/.dsh`、`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.config`、`.env*`、`*.pem|key|p12`、`id_rsa*`、`.credentials.yaml`、`.netrc`（403）；越权 403、超大 413、目录 400，错误只回显 basename；`/attachment` 超 8MB → 413。
 - 已知限制（不是 bug，别去"修"）：`/compact`、`Shift+Tab` 权限轮换、`/usage` 金额、文件级 rewind、后台任务面板、窗格拖拽重排、侧栏跨项目移动会话、删除会话——宿主没有对应通道，详见 [README.md](README.md) 的 Compatibility and limits 表。
 
 ## Key Files
