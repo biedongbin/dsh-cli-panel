@@ -2559,6 +2559,26 @@ expect('L2: empty cells render an add button',
   (emptyCellHtml.match(/class="dsh-cli-grid-empty"/g) || []).length === 3
   && emptyCellHtml.includes('dsh-cli-pane-pick'))
 
+// 1.0.37 (L5/L6/L7): tabs protrude from the pane top and the strip scrolls.
+expect('L5: tabs sit flush on the pane top with only their top corners rounded',
+  SRC.includes('.dsh-cli-pane-head { display: flex; align-items: flex-end;')
+  && SRC.includes('border-radius: 9px 9px 0 0;')
+  && SRC.includes('border-bottom: none;')
+  && SRC.includes('transform: translateY(2px);')
+  && SRC.includes('.dsh-cli-pane-tab.active {')
+  && SRC.includes('transform: none; z-index: 2;') === false
+  && SRC.includes('z-index: 2; transform: none;'))
+expect('L6: tabs render the title only',
+  SRC.includes('.dsh-cli-pane-tab {')
+  && SRC.includes('max-width: 200px;')
+  && SRC.includes('.dsh-cli-pane-tab-label { overflow: hidden; text-overflow: ellipsis; }')
+  && SRC.includes('h(\'span\', { key: \'l\', className: \'dsh-cli-pane-tab-label\''))
+expect('L7: tab strip scrolls when it overflows',
+  SRC.includes('overflow-x: auto; overflow-y: hidden; scrollbar-width: none;')
+  && SRC.includes('mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent)')
+  && SRC.includes("scrollIntoView({ block: 'nearest', inline: 'nearest' })")
+  && SRC.includes('node.scrollLeft += event.deltaY'))
+
 // M4: the pure core decides cap/move/dedupe, so the same rules are falsifiable
 // without a DOM at all.
 const nineForCore = [

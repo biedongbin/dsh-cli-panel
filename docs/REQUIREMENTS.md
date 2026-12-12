@@ -26,9 +26,9 @@
 | L3 | 每窗格会话数 1–5 | 已实现 | `CORE.PANE_TABS_MAX=5`（`client.js:1802`）；`paneMoveToPane` 上限判断（`:1893-1899`）；`claim`/`mergeInto` 显示提示（`:13590/:13612`）；断言 `L3: a sixth session is refused in one pane`；真机 5→第 6 次被拒、tabs=5、提示出现 | — |
 | L4 | 全局会话总数 ≤20 | 已实现 | `CORE.TABS_MAX=20`；`CORE.tabsAppend`（`:1867-1877`）；`addTab` 拒第 21 个（`:6625-6635`）；断言 `L4: the global cap refuses a new session from an empty pane too`；真机 20→新增被拒、`dsh-cli.tabs` 长度仍 20 | — |
 | L4b | 全局上限 20 且禁止静默淘汰 | 已实现 | `addTab` 无 `shift()`（原淘汰路径已删除）；`touchTabs` 全量写入；`TABS_NOTICE.refusal` → `panel.tabsCapped` 提示（`:13565-13574`）；断言 `L4b: the 21st session is refused and none of the 20 is evicted`；真机前 20 个 id 原样保留 | — |
-| L5 | **TAB 条（核心视觉规范）**：TAB 从窗格顶边凸出 | 上边贴顶无留白；`border-radius` 仅上两角（如 `9px 9px 0 0`）；`border-bottom:none`；未选中 `translateY(2px)` 下沉且更淡；选中纯白、`z-index` 压住内容边线 |
-| L6 | TAB 内容**只有会话标题**（title only），超长省略号 | 不放状态点/轮步/速率/项目名；`text-overflow: ellipsis` |
-| L7 | TAB 溢出：横向滚动 + 右端渐隐、选中自动滚入、不换行不变形；滚轮横滑；`Ctrl+Tab`/`Ctrl+Shift+Tab` 本窗格内切换 | 第 5 个 tab 仍可见/可滚到；选中项始终在可视区；`Ctrl+Tab` 有响应 |
+| L5 | TAB 突出视觉 | 部分 | CSS `client.js:5573-5580`：`border-radius: 9px 9px 0 0`、`border-bottom:none`、未选中 `translateY(2px)`、选中纯白 + `z-index:2`；真机读数：上两角 9px/9px、下两角 0、`border-bottom-width 0`、未选中 `matrix(1,0,0,1,0,2)`、选中 `none` | **未达标**：TAB 上沿与窗格顶边实测偏差 **2px**（activeTop 12 vs paneTop 10），最后一次负 margin 调整未复测 |
+| L6 | TAB 内容只有标题 | 已实现 | `.dsh-cli-pane-tab-label { overflow:hidden; text-overflow:ellipsis }` + tab `max-width:200px`；渲染 `titleOf(id).slice(0,16)` | 关闭 `×` 仅 hover 显示 |
+| L7 | TAB 溢出 | 部分 | `overflow-x:auto` + `mask-image` 渐隐 + `scrollIntoView({block:'nearest',inline:'nearest'})` + wheel 横滑；断言 `L7: tab strip scrolls when it overflows`；真机 2 列窗格 5 个 tab `scrollWidth=clientWidth=520`（**未溢出**，短标题只占 75px/个） | 未取得溢出读数；第 5 个 tab 点击后 `scrollLeft=0`（无需滚动） |
 | L8 | **2 个原生按钮（`…` / `▯`）全局只有一份，固定在整个 CLI 视图右上角**，作用于当前聚焦窗格的当前会话 | DOM 里各恰好 1 个；点击对象 = 聚焦窗格当前会话；不随窗格数量复制 |
 | L9 | **原生右栏的打开方式（受宿主约束）** | 见下方说明 |
 | L10 | 输入区：单行 textarea + 控件行（`+` / 权限 chip / 模型 chip）+ 状态行（版本号 + 模式切换） | DOM 结构与实测尺寸；单行不换行 |

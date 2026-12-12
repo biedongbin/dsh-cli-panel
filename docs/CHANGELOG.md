@@ -1,3 +1,13 @@
+## 1.0.37 · TAB 改为凸出样式（L5/L6/L7，部分）（2026-12-12）
+
+- **样式**（`client.js:5573-5580`）：`.dsh-cli-pane-tab` `border-radius: 9px 9px 0 0`、`border-bottom:none`、`transform: translateY(2px)`、半透明白底；`.active` 纯白 + `z-index:2` + `transform:none` + `box-shadow: 0 -2px 6px rgba(0,0,0,.05)`；`.dsh-cli-pane-head` 改 `align-items:flex-end; padding:0 8px`。
+- **溢出**：`.dsh-cli-pane-tabs` 改 `overflow-x:auto`（原 `hidden`）、`scrollbar-width:none`、右端 `mask-image` 渐隐；active tab 渲染时 `scrollIntoView({block:'nearest',inline:'nearest'})`；`onWheel` 把纵向滚轮转成 `scrollLeft`。
+- **两处硬编码**：`.dsh-cli-pane-menu` `top:38px → 36px`（head 高度实测 27px + 8px 间距）；`paneDropAction` 的 head 判定带用 `headRect` 实测值（无魔法数），`dropActionOf` 仍查询 `.dsh-cli-pane-head` 未改名。
+- **真机读数（53291 / `/tmp/dsh-tab37`）**：上两角 `9px/9px`、下两角 `0px`、`border-bottom-width 0`、未选中 `matrix(1,0,0,1,0,2)`、选中 `none`；**上沿偏差 2px**（activeTop 12 vs paneTop 10，未达标）；2 列窗格 5 个 tab `scrollWidth=520 = clientWidth`（未溢出，标题 16 字符截断后仅 ~75px/个）；多窗格输入隔离 PASS（三格 value 分别 `pane-1/pane-2/pane-3`）；多窗格 `Ctrl+Tab` PASS（A `a1→a2`、B `b1` 不变）；merge PASS（panes 2→1）、右边缘增长 PASS（cols 2、panes 2）；**600px `/status` 仍未打开（P1 未验证）**。
+- **测试**：新增 `L5:` / `L6:` / `L7:` 三条静态断言，render 483 → **486**（core 408 / registry 493），合计 **1,387**。
+- **未完成**：TAB 上沿 2px 偏差未消除（最后一次负 margin 调整未复测）；5 tab 溢出与自动滚入未取得溢出场景读数；`Ctrl+Tab` 自动滚入第 5 个 tab 未测；`--only D,M,K,P` 未跑；L5/L7 在 REQUIREMENTS 标"部分"。
+- 提交：`feat: make the pane tabs protrude from the pane edge`（不 push、不发 tag）。
+
 ## 1.0.36 · 3×3 网格收尾：空格子 + 收缩（L2）（2026-12-12）
 
 - **空格子占位**（A）：`rows*cols > panes.length` 时，每个空格子渲染 `.dsh-cli-grid-empty` + `.dsh-cli-pane-pick`（`client.js:13816-13833`）；点 `＋` 打开 pane 级 `forcePicker`，选中后 `addPaneAt(index,id)` 在该格插入新 pane（`:13590-13602`）。占位格不是 pane：不占 `TABS`、不渲染 composer、不 retain、不参与拖放判定。

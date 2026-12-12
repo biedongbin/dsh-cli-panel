@@ -5389,7 +5389,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.36'
+    const VERSION = '1.0.37'
 
     // ---------------------------------------------------------------------- css
 
@@ -5558,16 +5558,25 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-tab-label { background: none; border: 0; font: inherit; font-size: 11px; color: var(--dsw-alias-label-secondary);
   padding: 1px 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dsh-cli-tab.active .dsh-cli-tab-label { color: var(--dsw-alias-label-primary); }
-.dsh-cli-pane-head { display: flex; align-items: center; gap: 2px; padding: 6px 8px 0; background: var(--dcli-surface-raised); border-radius: 6px 6px 0 0; border-bottom: 1px solid var(--dsw-alias-border-l1); position: relative; }
-.dsh-cli-pane-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; flex: 0 1 auto; }
-.dsh-cli-pane-tab { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; padding: 5px 10px; border: 1px solid transparent; border-bottom: none; border-radius: var(--dcli-radius) var(--dcli-radius) 0 0; font-size: 12px; color: var(--dcli-muted); cursor: pointer; white-space: nowrap; }
-.dsh-cli-pane-tab.active { background: var(--dcli-surface); border-color: var(--dcli-border); color: var(--dcli-ink); font-weight: 500; position: relative; top: 1px; }
+.dsh-cli-pane-head { display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; background: var(--dcli-surface-raised); border-radius: 6px 6px 0 0; border-bottom: 1px solid var(--dsw-alias-border-l1); position: relative; }
+/* L5/L7: a protruding tab strip. The strip is the only horizontally scrollable
+   region; a fade mask marks the cut edge, and the active tab is scrolled into
+   view by the render below. */
+.dsh-cli-pane-tabs { display: flex; align-items: flex-end; gap: 2px; min-width: 0; flex: 1 1 auto; margin-top: -2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  -ms-overflow-style: none; mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
+.dsh-cli-pane-tabs::-webkit-scrollbar { display: none; height: 0; }
+/* L5: tabs protrude from the pane top: flush with the top edge, only the two
+   top corners rounded, open bottom sharing the content edge. Unselected tabs
+   sit 2px lower and read dimmer; the active one is pure white and overlaps the
+   content hairline (z-index). */
+.dsh-cli-pane-tab { display: inline-flex; align-items: center; gap: 6px; max-width: 200px; flex: 0 0 auto; padding: 5px 10px 4px; border: 1px solid transparent; border-bottom: none; border-radius: 9px 9px 0 0; font-size: 12px; color: var(--dcli-muted); cursor: pointer; white-space: nowrap; transform: translateY(2px); background: color-mix(in srgb, var(--dcli-surface) 55%, transparent); }
+.dsh-cli-pane-tab.active { background: #fff; border-color: var(--dcli-border); border-bottom-color: transparent; color: var(--dcli-ink); font-weight: 500; position: relative; z-index: 2; transform: none; box-shadow: 0 -2px 6px rgba(0, 0, 0, 0.05); }
 .dsh-cli-pane-tab-label { overflow: hidden; text-overflow: ellipsis; }
 .dsh-cli-pane-tab-x { border: 0; background: none; color: inherit; cursor: pointer; opacity: 0; font: inherit; padding: 0 1px; }
 .dsh-cli-pane-tab:hover .dsh-cli-pane-tab-x { opacity: 0.7; }
 .dsh-cli-bar .dsh-cli-bar-mode { margin-left: 0; }
 .dsh-cli-pane-add { margin-left: auto; border: 0; background: none; color: var(--dsw-alias-label-secondary); cursor: pointer; font: inherit; padding: 2px 6px; }
-.dsh-cli-pane-menu { position: absolute; top: 38px; right: 8px; z-index: 20; width: 260px; background: var(--dcli-surface); border: 1px solid var(--dcli-border); border-radius: 9px; padding: 6px; display: flex; flex-direction: column; max-height: 260px; overflow: auto; box-shadow: 0 8px 24px var(--dcli-shadow-2); }
+.dsh-cli-pane-menu { position: absolute; top: 36px; right: 8px; z-index: 20; width: 260px; background: var(--dcli-surface); border: 1px solid var(--dcli-border); border-radius: 9px; padding: 6px; display: flex; flex-direction: column; max-height: 260px; overflow: auto; box-shadow: 0 8px 24px var(--dcli-shadow-2); }
 .dsh-cli-pane-menu-filter { width: 100%; box-sizing: border-box; border: 1px solid var(--dcli-border); border-radius: 7px; padding: 5px 8px; font: inherit; font-size: 12px; margin-bottom: 6px; outline: none; }
 .dsh-cli-pane-menu-group-title { font-size: 11px; color: var(--dcli-muted); padding: 4px 8px 2px; }
 .dsh-cli-pane-menu-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; font: inherit; color: var(--dcli-ink); text-align: left; padding: 6px 10px; cursor: pointer; border-radius: 6px; }
@@ -13832,11 +13841,28 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           },
         }, [
           h('div', { key: 'head', className: 'dsh-cli-pane-head' }, [
-            h('div', { key: 'tabs', className: 'dsh-cli-pane-tabs' },
+            h('div', {
+              key: 'tabs',
+              className: 'dsh-cli-pane-tabs',
+              // L7: a plain wheel over the strip slides it horizontally.
+              onWheel: event => {
+                const node = event.currentTarget
+                if (!node || event.deltaY === 0) return
+                node.scrollLeft += event.deltaY
+              },
+            },
               pane.tabs.map(id => h('span', {
                 key: id,
                 className: `dsh-cli-pane-tab${id === pane.active ? ' active' : ''}`,
                 title: id,
+                ref: id === pane.active
+                  ? node => {
+                    if (!node || typeof node.scrollIntoView !== 'function') return
+                    const run = () => node.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+                    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run)
+                    else run()
+                  }
+                  : undefined,
                 draggable: true,
                 onDragStart: event => { event.dataTransfer.setData('text/dsh-session', id) },
                 onClick: () => update(pane.key, p => (p.active === id ? {} : { active: id })),
