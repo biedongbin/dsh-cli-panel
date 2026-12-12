@@ -2258,6 +2258,7 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     imageSlotBefore,
     imageSlotAfter,
     imageSlotsRemoved,
+    rightbarAddress,
     legacyImageText,
     imagePreviewSrc,
     imageNameOf,
@@ -4077,6 +4078,38 @@ function imageSlotCount(text) {
   return count
 }
 
+/**
+ * Resolve one path to a host right-sidebar resource address.
+ *
+ * The host claims only session-scoped addresses (`canOpen` requires
+ * `scope === 'session'`; the absolute scope has no tab type), so a path outside
+ * the Session cwd keeps its absolute spelling INSIDE the session scope. The
+ * extra empty segment after `<sid>/` is what stops the host from resolving the
+ * remainder against the cwd (`cwd/tmp/x.html`): the address for `/tmp/x.html`
+ * is `dsh-resource://file/session/<sid>//tmp/x.html`.
+ *
+ * @param sessionId - the Session whose scope the tab is opened in.
+ * @param cwd - the Session working directory (a trailing slash is ignored).
+ * @param path - a relative path, or an absolute path in any directory.
+ * @returns the address, or `null` when no Session or no usable path remains.
+ */
+function rightbarAddress(sessionId, cwd, path) {
+  const sid = String(sessionId === undefined || sessionId === null ? '' : sessionId)
+  if (sid === '') return null
+  const raw = String(path === undefined || path === null ? '' : path).trim()
+  if (raw === '') return null
+  const base = String(cwd === undefined || cwd === null ? '' : cwd).replace(/\/+$/, '')
+  const absolute = raw.startsWith('/')
+  const insideCwd = absolute && base !== '' && (raw === base || raw.startsWith(`${base}/`))
+  const relative = absolute
+    ? (insideCwd ? (raw === base ? '' : raw.slice(base.length + 1)) : raw)
+    : raw.replace(/^\.\//, '')
+  const segments = relative.split('/').filter(segment => segment !== '' && segment !== '.' && segment !== '..')
+  if (segments.length === 0) return `dsh-resource://file/session/${sid}/${absolute && !insideCwd ? '/' : ''}`
+  const outside = absolute && !insideCwd
+  return `dsh-resource://file/session/${sid}/${outside ? '/' : ''}${segments.map(segment => encodeURIComponent(segment)).join('/')}`
+}
+
 /** The human text: sentinels are zero-width, so they leave no trace. */
 function stripImageSlots(text) {
   return imageSlotText(text).split(IMAGE_SENTINEL).join('')
@@ -5257,7 +5290,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.30'
+    const VERSION = '1.0.31'
 
     // ---------------------------------------------------------------------- css
 
@@ -10605,16 +10638,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const home = globalThis.process && globalThis.process.env ? globalThis.process.env.HOME : undefined
             let clean = raw
             if (clean.startsWith('~/') && home) clean = home + clean.slice(1)
-            let relative = ''
-            if (clean.startsWith('/')) {
-              if (cwd !== '' && clean.startsWith(`${cwd}/`)) relative = clean.slice(cwd.length + 1)
-              else { setNotice(t('preview.outsideCwd')); return }
-            } else {
-              relative = clean.replace(/^\.\//, '')
-            }
-            const segments = relative.split('/').filter(segment => segment !== '' && segment !== '.' && segment !== '..')
-            if (segments.length === 0 || typeof sessionId !== 'string' || sessionId === '') {
-              setNotice(t('preview.outsideCwd'))
+            // Any real path is openable: a path outside the cwd keeps its
+            // absolute spelling inside the session scope (see the builder).
+            const address = CORE.rightbarAddress(sessionId, cwd, clean)
+            if (address === null) {
+              setNotice(t('preview.outsideCwd', { name: String(clean).split('/').pop() }))
               return
             }
             const uiWorkspace = serviceOf(ctx, 'uiWorkspace')
@@ -10626,8 +10654,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               setNotice(t('preview.rightbarUnavailable'))
               return
             }
-            const address = `dsh-resource://file/session/${sessionId}/${segments.map(segment => encodeURIComponent(segment)).join('/')}`
-            RIGHTBAR_NOTICE.pending = { path: segments.join('/'), sessionId }
+            RIGHTBAR_NOTICE.pending = { path: clean, sessionId }
             // The Session must be the host main view's Session before the
             // rightbar has a surface to paint, and the column must be open
             // before the resource can land in a visible tab. `openSession`
@@ -12070,7 +12097,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'preview.directory': 'that path is a directory',
         'preview.close': 'close',
         'preview.rightbarNotice': 'opened {name} in the native right sidebar — click CLI in the sidebar to return',
-        'preview.outsideCwd': 'that file is outside the session folder, so it cannot open in the native right sidebar',
+        'preview.outsideCwd': 'invalid path, cannot open in the native right sidebar: {name}',
         'preview.rightbarUnavailable': 'the host right sidebar is not available in this build',
         'overlay.crossSession': 'other sessions',
         'overlay.thisSession': 'this session',
@@ -12455,7 +12482,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'preview.directory': '该路径是目录，不是文件',
         'preview.close': '关闭',
         'preview.rightbarNotice': '已在原生右栏打开 {name}，点侧栏 CLI 可回到面板',
-        'preview.outsideCwd': '该文件不在会话目录下，无法在原生右栏打开',
+        'preview.outsideCwd': '路径无效，无法在右栏打开：{name}',
         'preview.rightbarUnavailable': '当前构建没有可用的宿主右栏',
         'overlay.more': '条更早 · ↑↓ 浏览',
         'overlay.noMatch': '没有匹配',
@@ -13825,16 +13852,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const cwdNow = (ctxCwd && ctxCwd.cwd()) || CURRENT.cwd
           if (!clean.startsWith('/') && cwdNow) clean = `${String(cwdNow).replace(/\/+$/, '')}/${clean}`
           if (!clean.startsWith('/')) return
-          // The document tab reads through the Session scope (its page reader is
-          // session-addressed); the absolute scope routes but renders empty.
-          // An absolute path must use the absolute scope: the session scope
-          // resolves its path against the session cwd, which silently produced
-          // "Users/me/..." and an empty preview.
+          // The document tab reads through the Session scope only: the absolute
+          // scope has no tab type that claims it. An absolute path keeps its
+          // spelling inside the session scope (the builder adds the empty
+          // segment that stops it resolving against the cwd).
           const ctxSid = PANEL_CTX.get(activePanelId)
           const sid = (ctxSid && ctxSid.session()) || CURRENT.sessionId
-          const address = clean.startsWith('/')
-            ? `dsh-resource://file/absolute${clean}`
-            : sid ? `dsh-resource://file/session/${sid}/${clean}` : `dsh-resource://file/absolute/${clean}`
+          const address = CORE.rightbarAddress(sid, cwdNow || '', clean)
+          if (address === null) return
           const right = rightNow()
           // The sink is the panel instance that was active when the link was
           // clicked; the route table is the only module-level part. If that panel

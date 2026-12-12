@@ -1,3 +1,15 @@
+## 1.0.31 · 会话外文件走 session 作用域地址（2026-12-11）
+
+- **根因**：宿主只为 **session 作用域** 的资源地址注册了 `text` tab type（`canOpen` 要求 `scope === 'session'`），`dsh-resource://file/absolute/...` 无人认领（会抛 `no registered tab type claims`）；而 session 作用域是把路径**相对会话 cwd** 解析的，绝对路径的前导空段被 `encodePath` 保留后才是"绝对拼写"——宿主原生 `openFile` 对 cwd 外路径正是这样做的（`dsh-resource://file/session/<sid>//tmp/x.html`）。
+- **`CORE.rightbarAddress(sessionId, cwd, path)`**：新增纯函数（`client.js:4070` 附近，无需 React），把路径解析成 session 作用域地址——cwd 内的绝对/相对路径转相对；**cwd 外的绝对路径保留绝对拼写并补一个前导 `/`**（双斜杠）；段级 `encodeURIComponent`；`.`/`..` 段被过滤；无 sessionId 或路径为空返回 `null`。
+- **两处调用**：`openCardInRightbar`（`client.js:10608` 附近）与 `OPEN.file`（`:13835` 附近）都改走该函数；`OPEN.file` 不再拼 `dsh-resource://file/absolute...`。cwd 外文件现在会真的在宿主右栏打开，不再提示"不在会话目录下"。
+- **文案**：`preview.outsideCwd` 只用于"路径无效"，改为 `路径无效，无法在右栏打开：{name}`（en `invalid path, cannot open in the native right sidebar: {name}`），保留 basename。
+- **单测**：`test/core.mjs` 新增 7 条 `rightbarAddress` 用例（cwd 内相对 / cwd 内绝对 / 等于 cwd / **cwd 外绝对断言双斜杠** / 空格与中文段级编码 / `..` 过滤 / 空 sessionId → null），core 394 → **401**，导出面 78 → 79，合计 **1,368**。
+- **真机读数（53181，`/tmp/dsh-fix31`，1600×950）**：用页面内临时卡片（`/tmp/fix31-probe.html`，cwd 是本仓）触发点击 → CLI 让出（`.dsh-cli-root` 0）；`[data-rightbar-col]` `x880 y0 w720 h950`、**可见后代 59**、按钮 **11**、文本含 `/private/tmp/`、`fix31-probe.html`、`HTML`；**无** `no registered tab type claims`、**无** `no session surface is mounted`。截图 `/tmp/fix31-outside.png`。
+- **审计脚本同步**：`scripts/verify-render.mjs` 的 E3 改为"没有 preview 节点 + active 行为 `pre-wrap` 全文本"，G1 的槽位统计 sentinel 改为 `▣`（`\u25A3`）；E3 结束时关闭浮层、K4 开头清残留浮层，避免它把后续模式检查判红。`--only E3,G,K,L,M,N,O,P` **23/23 pass**。
+- **闸门**：`npm run check` exit 0（core **401** / registry 493 / render 474 = **1,368**）；`node scripts/check-docs.mjs` ok（30 项）。`client.js` **14,116** 行。
+- 提交：`fix: address files outside the session cwd inside the session scope`（不 push、不发 tag）。
+
 ## 1.0.30 · 单一历史列表、可见图片占位、模型菜单方向键、view-host 不透明（2026-12-11）
 
 - **`Ctrl+R` 真正只剩一张列表**：删除底部"全文预览"面板（`.dsh-cli-hist-preview` 节点与两条 CSS 规则）、删除 `historyNarrow` state / 透传 / 消费点及 640px ResizeObserver 测量 effect；**高亮行本身改为全文视图**——active 行走原始文本（不压成单行），新增 CSS `button.dsh-cli-match-active .dsh-cli-hist-text { white-space: pre-wrap; overflow: visible; text-overflow: clip; }`，列表仍是唯一滚动区，底部键位提示保留。真机：`.dsh-cli-hist-preview` **0** 个、行数 **14**、连按 `↓` **25** 次 `outside=0`、`Enter` 回填原文且未发送（host user 行 **18→18**）。

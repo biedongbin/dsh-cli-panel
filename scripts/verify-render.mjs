@@ -1468,7 +1468,7 @@ check('E2', 'Ctrl+O details 0->n->0 (cards/log; native recorded)', async ctx => 
 })
 
 /** E3 · Ctrl+R: arrows move the highlight and the preview, the draft stays. */
-check('E3', 'Ctrl+R arrows + preview', async ctx => {
+check('E3', 'Ctrl+R arrows + inline full text', async ctx => {
   await ctx.requireRows()
   const input = ctx.page.locator('.dsh-cli-input textarea').first()
   if (await input.count() === 0) throw new Missing('.dsh-cli-input textarea')
@@ -1478,12 +1478,14 @@ check('E3', 'Ctrl+R arrows + preview', async ctx => {
   await ctx.page.waitForTimeout(900)
   const state = () => ctx.page.evaluate(() => {
     const active = document.querySelector('.dsh-cli-match-active')
-    const preview = document.querySelector('.dsh-cli-hist-preview')
+    const text = active ? active.querySelector('.dsh-cli-hist-text') : null
     const input = document.querySelector('.dsh-cli-input textarea')
     return {
       overlay: document.querySelectorAll('.dsh-cli-hist').length,
       active: active ? String(active.textContent || '') : '',
-      preview: preview ? String(preview.textContent || '') : '',
+      // 1.0.30: the preview pane is gone; the highlighted row wraps its own text.
+      previews: document.querySelectorAll('.dsh-cli-hist-preview').length,
+      wrap: text ? getComputedStyle(text).whiteSpace : '',
       value: input ? String(input.value || '') : null,
     }
   })
@@ -1497,12 +1499,19 @@ check('E3', 'Ctrl+R arrows + preview', async ctx => {
   await ctx.page.waitForTimeout(300)
   const up = await state()
   const moved = down.active !== first.active && up.active !== down.active
-  const followed = down.preview !== first.preview && up.preview !== down.preview
+  // The pane is gone: every step must keep zero preview nodes, and the active
+  // row must be the wrapping full-text view.
+  const flat = first.previews === 0 && down.previews === 0 && up.previews === 0
+  const wrapped = first.wrap === 'pre-wrap' && down.wrap === 'pre-wrap' && up.wrap === 'pre-wrap'
   const untouched = first.value === '' && down.value === '' && up.value === ''
-  const ok = moved && followed && untouched
+  const ok = moved && flat && wrapped && untouched
+  // E3 is the last check that owns this overlay; close it so the mode checks
+  // that follow do not measure a dialog covering the panel.
+  await ctx.page.keyboard.press('Escape').catch(() => {})
+  await ctx.page.waitForTimeout(300)
   return {
     ok,
-    measured: `activeChanged=${moved} previewChanged=${followed} inputKept=${untouched} values=${JSON.stringify([first.value, down.value, up.value])} active=${JSON.stringify([first.active.slice(0, 24), down.active.slice(0, 24), up.active.slice(0, 24)])}`,
+    measured: `activeChanged=${moved} noPreview=${flat} wrap=${JSON.stringify(first.wrap)} inputKept=${untouched} values=${JSON.stringify([first.value, down.value, up.value])} active=${JSON.stringify([first.active.slice(0, 24), down.active.slice(0, 24), up.active.slice(0, 24)])}`,
   }
 })
 
@@ -1692,7 +1701,7 @@ const inputState = page => page.evaluate(() => {
   return {
     value: area ? String(area.value || '') : '',
     tokens: area ? (String(area.value || '').match(/\[img#/g) || []).length : -1,
-    slotted: area ? String(area.value || '').split('\u2063').length - 1 : -1,
+    slotted: area ? String(area.value || '').split('\u25A3').length - 1 : -1,
     chips: chips.length,
     images: images.length,
     heights: images.map(image => image.getBoundingClientRect().height),
@@ -2575,6 +2584,12 @@ check('K3', 'image session renders thumbnails in native mode', async ctx => {
 
 /** K4 · switching mode really unmounts the embed and paints the target rows. */
 check('K4', 'mode switch unmounts embed and paints cards/log', async ctx => {
+  // Earlier overlay checks (E3/G2) may leave a dialog open; it would count as
+  // an overlay in every mode and hide the transcript being measured.
+  await ctx.page.keyboard.press('Escape').catch(() => {})
+  await ctx.page.waitForTimeout(200)
+  await ctx.page.keyboard.press('Escape').catch(() => {})
+  await ctx.page.waitForTimeout(300)
   await ctx.requireRows()
   const page = ctx.page
   const steps = []

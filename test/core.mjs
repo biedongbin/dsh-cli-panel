@@ -89,7 +89,7 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'inlineNodes', 'linkify', 'markdownBlocks', 'countLines', 'loadHostUi', 'createHostMarkdown', 'hostMarkdownProps',
   'scrollSnapshot', 'resolveInitialScroll',
   'imageSlotCount', 'stripImageSlots', 'stampImageSlots', 'removeImageSlot',
-  'imageSlotBefore', 'imageSlotAfter', 'imageSlotsRemoved', 'legacyImageText',
+  'imageSlotBefore', 'imageSlotAfter', 'imageSlotsRemoved', 'rightbarAddress', 'legacyImageText',
   'imagePreviewSrc', 'imageNameOf', 'imageDataOf', 'imagePartOf',
   'imageRecordOf', 'imageRecordsForStorage', 'draftRecordOf', 'parseDraftRecord',
   'normalizePromptEntry', 'embedFallbackReason', 'createEmbedReferenceRegistry',
@@ -97,7 +97,7 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'paneSplit', 'paneDropAction', 'submitText', 'parseBang', 'shellCell',
   'sidebarRowTitle', 'sidebarModeOf', 'sidebarTimeLabel', 'sidebarSections',
 ].sort())
-check('countLines stays a normal function beside the 78 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 78)
+check('countLines stays a normal function beside the 79 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 79)
 
 // ---------------------------------------------------- optional sidebar list
 // The three-layer projection is pure: pinned / Workspace groups / archived.
@@ -900,7 +900,8 @@ equal('linkify finds the URL and the path', linkedAnchors.length, 2)
 linkedAnchors.forEach(click)
 equal('linkify routes through the same handlers', routeCalls, [['url', 'https://example.com/y'], ['file', '/tmp/a']])
 equal('linkify leaves a non-link string as one child', CORE.linkify(h, 'plain', routes), ['plain'])
-check('the file sink builds the dsh-resource absolute address', SRC.includes('`dsh-resource://file/absolute${clean}`'))
+check('the file sink builds a session-scope address through the shared builder',
+  SRC.includes('const address = CORE.rightbarAddress(sid, cwdNow') && !SRC.includes('`dsh-resource://file/absolute${clean}`'))
 
 // ---------------------------------------------------- paste stash ownership
 // Every panel owns one stash. Pruning pane B's draft must not remove pane A's
@@ -1153,6 +1154,17 @@ equal('submit folds three-plus blank lines to one blank line', CORE.submitText('
 equal('submit trims the ends only', CORE.submitText('  a\n b  '), 'a\n b')
 equal('submit drops image tokens', CORE.submitText('a[img#x]b'), 'a b')
 equal('submit drops the image sentinel', CORE.submitText('a\u25A3b'), 'ab')
+
+// 1.0.31: host rightbar addresses. Session scope only (the absolute scope has
+// no tab type), and a path outside the cwd keeps its absolute spelling behind
+// the empty segment that stops cwd-relative resolution.
+equal('rightbar address: relative path inside the cwd', CORE.rightbarAddress('S', '/repo', 'client.js'), 'dsh-resource://file/session/S/client.js')
+equal('rightbar address: absolute path inside the cwd', CORE.rightbarAddress('S', '/repo', '/repo/client.js'), 'dsh-resource://file/session/S/client.js')
+equal('rightbar address: the cwd itself', CORE.rightbarAddress('S', '/repo', '/repo'), 'dsh-resource://file/session/S/')
+equal('rightbar address: outside path keeps a double slash', CORE.rightbarAddress('S', '/repo', '/tmp/a.html'), 'dsh-resource://file/session/S//tmp/a.html')
+equal('rightbar address: segments are encoded', CORE.rightbarAddress('S', '/repo', '/tmp/我的 文件.html'), 'dsh-resource://file/session/S//tmp/' + encodeURIComponent('我的 文件.html'))
+equal('rightbar address: dot-dot segments are filtered', CORE.rightbarAddress('S', '/repo', '/tmp/../etc/x'), 'dsh-resource://file/session/S//tmp/etc/x')
+equal('rightbar address: no session means no address', CORE.rightbarAddress('', '/repo', 'client.js'), null)
 check('the submit path calls the pure cleaner', SRC.includes('const cleanText = CORE.submitText(expandedText)'))
 check('the submit path no longer collapses whitespace', !SRC.includes("const cleanText = expandedText.replace(/\\[img#[^\\]]+\\]/g, ' ').replace(/\\s+/g, ' ').trim()"))
 
