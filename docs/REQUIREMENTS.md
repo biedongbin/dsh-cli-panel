@@ -110,6 +110,7 @@
 | E2 | 路径无效提示：`路径无效，无法在右栏打开：<basename>` | 文本命中，含 basename |
 | E3 | 侧栏列表可切回宿主原生（`/sidebar host`） | 切换后宿主列表回来 |
 | E4 | 明确不做（宿主无通道）：删除会话、跨项目移动会话、`/compact`、`Shift+Tab` 权限轮换、后台任务面板 | 文档化，不当作缺陷 |
+| E5 | **所有选择器/浮层必须能被 `Esc` 关闭且焦点回到输入框；视图级 chrome 不得吞掉窗格内点击** | `+` picker `Esc` → 关闭且焦点回该 pane textarea；`.dsh-cli-chrome` 容器 `pointer-events:none`、按钮 `auto`；pane head 右侧留 64px |
 
 ## 9. 验收纪律（Ac-xx）
 
@@ -177,11 +178,12 @@
 | E2 | 路径无效提示 | 已实现 | `preview.outsideCwd`：`:12100/12485` |
 | E3 | 可切回宿主侧栏 | 已实现 | `/sidebar host`：`:13306` 起 |
 | E4 | 明确不做清单 | 已实现 | README limits 表 |
+| E5 | Esc 关闭选择器 + chrome 不吃点击 | 已实现 | `client.js:8919-8929` Esc 分支（forced → `onCancel`）；`cancelPicker` `:13970-13985` 关闭并 focus 回 pane textarea；`.dsh-cli-chrome { pointer-events:none }` + `> * { pointer-events:auto }`（`:5607-5608`）、`.dsh-cli-pane-head { padding:0 64px 0 8px }`（`:5561`）。真机：`+` 打开 → Esc → `.dsh-cli-pick=0`、`activeElement=TEXTAREA`（在 pane 内）、再点可重开；`elementFromPoint` 在 `+` 中心命中 `.dsh-cli-pane-add`，chrome 两钮均命中自身；`/` 与 `Ctrl+R` Esc 均关闭 | — |
 | Ac1 | 可测判据 | 已实现 | 本文件 §1–§9 每条都有判据 |
 | Ac2 | 双入口各验一次 | 本环境不可达 | 审计只跑侧栏入口；顶部入口不可达 |
 | Ac3 | 断言同批同步 | 已实现 | 1.0.30/1.0.31 同批改 `test/**` + `scripts/verify-render.mjs` |
 
-**统计：已实现 49 条；部分 2 条（L2、V1）；未实现 0 条（）；未验证 2 条（I5、I8）；本环境不可达 2 条（A3、Ac2）。合计 55 条。**
+**统计：已实现 50 条；部分 2 条（L2、V1）；未实现 0 条（）；未验证 2 条（I5、I8）；本环境不可达 2 条（A3、Ac2）。合计 56 条。**
 
 ## 11. 与现有文档的对照表
 

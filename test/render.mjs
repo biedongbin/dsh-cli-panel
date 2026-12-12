@@ -2559,6 +2559,18 @@ expect('L2: empty cells render an add button',
   (emptyCellHtml.match(/class="dsh-cli-grid-empty"/g) || []).length === 3
   && emptyCellHtml.includes('dsh-cli-pane-pick'))
 
+// 1.0.44: Esc must close a forced picker, and the chrome must not eat clicks.
+expect('P1: Esc closes the pane picker and restores focus',
+  SRC.includes('const cancelPicker = () =>')
+  && SRC.includes("forced === true && typeof onCancel === 'function'")
+  && SRC.includes('onPickCancel: cancelPicker')
+  && SRC.includes("document.querySelector('.dsh-cli-pane textarea')")
+  && SRC.includes('target.focus()'))
+expect('P1: the view chrome never swallows pane clicks',
+  SRC.includes('gap: 6px; pointer-events: none; }')
+  && SRC.includes('.dsh-cli-chrome > * { pointer-events: auto; }')
+  && SRC.includes('padding: 0 64px 0 8px;'))
+
 // 1.0.41 (V4): the focused pane is the one activatePanel reports.
 expect('V4: the focused pane carries the brand outline',
   SRC.includes("'data-focused': PANE_OF_PANEL.get(focusedPanelId) === pane.key ? 'true' : 'false'")

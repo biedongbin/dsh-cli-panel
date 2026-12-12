@@ -1,3 +1,12 @@
+## 1.0.44 · Esc 关闭 + picker + chrome 不再吃点击（E5）（2026-12-12）
+
+- **Esc**：`SessionPicker` 新增 `forced` / `onCancel`；`Esc` 分支在 forced 模式下清空过滤词并调用 `onCancel`（`client.js:8919-8929`），`/resume` 的 `picking` 路径保持原行为。`CliMulti` 新增 `cancelPicker`（`:13970-13985`）：`setMenuFor(null)` 后 30ms 把焦点还给该 pane 的 `textarea`（空格子回落到第一个 pane）。
+- **chrome 吃点击**：`.dsh-cli-chrome` 容器 `pointer-events: none`、子项 `pointer-events: auto`（`:5607-5608`）；`.dsh-cli-pane-head` 右侧留 `64px`（`:5561`），`+` 不再落在 chrome 覆盖区。
+- **真机（53381）**：`+` 打开 → 状态 `pick=1 rows=60`；Esc → `pick=0 picker=0`、`activeElement = TEXTAREA`（在 pane 内）；再点 `+` → `pick=1 rows=60`。`elementFromPoint` 在 `+` 中心命中 `dsh-cli-pane-add` 本身；chrome 两按钮均命中自身；`/` 面板 2→0、`Ctrl+R` 1→0。截图 `/tmp/esc44-before.png`、`/tmp/esc44-after.png`。
+- **断言**：新增 `P1: Esc closes the pane picker and restores focus`、`P1: the view chrome never swallows pane clicks`；core 408 / registry 493 / render **492** = **1,390**。
+- **未做**：agent 会话过滤（等诊断）；pane 级菜单（`.dsh-cli-pane-menu`）本轮未在 padding 改动后重新真机核对高度（padding 只改水平方向，head 高度未变）。
+- 提交：`fix: let Esc close the pane picker and stop the chrome from swallowing clicks`（不 push、不发 tag）。
+
 ## 1.0.43 · V4 审计分组 + 需求定性收尾（2026-12-12）
 
 - **V4 审计分组**：`scripts/verify-render.mjs` 新增 `check('V4', 'the focused pane carries the brand outline')`——2 pane 时恰好 1 个 `data-focused="true"`、`border-top-color = rgb(47, 111, 235)`、`box-shadow` 含 `rgba(47, 111, 235, 0.1) 0px 0px 0px 3px`；点击另一 pane 后焦点键转移且两侧 computed 值互换。`--only V4` → **1/1 pass**，`--only D,K,M,V4` → **12/12 pass**。

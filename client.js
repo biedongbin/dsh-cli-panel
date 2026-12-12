@@ -5389,7 +5389,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.43'
+    const VERSION = '1.0.44'
 
     // ---------------------------------------------------------------------- css
 
@@ -5558,7 +5558,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-tab-label { background: none; border: 0; font: inherit; font-size: 11px; color: var(--dsw-alias-label-secondary);
   padding: 1px 6px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dsh-cli-tab.active .dsh-cli-tab-label { color: var(--dsw-alias-label-primary); }
-.dsh-cli-pane-head { display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; margin-top: -2px; background: var(--dcli-surface-raised); border-radius: 6px 6px 0 0; border-bottom: 1px solid var(--dsw-alias-border-l1); position: relative; }
+.dsh-cli-pane-head { display: flex; align-items: flex-end; gap: 2px; padding: 0 64px 0 8px; margin-top: -2px; background: var(--dcli-surface-raised); border-radius: 6px 6px 0 0; border-bottom: 1px solid var(--dsw-alias-border-l1); position: relative; }
 /* L5/L7: a protruding tab strip. The strip is the only horizontally scrollable
    region; a fade mask marks the cut edge, and the active tab is scrolled into
    view by the render below. */
@@ -5604,7 +5604,8 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 /* L8/N1/N2: one view-level chrome at the top-right corner. It is outside the
    per-pane map, so the host factories get exactly one instance at any pane
    count. The right side of the first row is free (tabs are left-aligned). */
-.dsh-cli-chrome { position: absolute; top: 2px; right: 12px; z-index: 20; display: flex; align-items: center; gap: 6px; }
+.dsh-cli-chrome { position: absolute; top: 2px; right: 12px; z-index: 20; display: flex; align-items: center; gap: 6px; pointer-events: none; }
+.dsh-cli-chrome > * { pointer-events: auto; }
 .dsh-cli-chrome-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px;
   border: 1px solid var(--dcli-border); border-radius: 6px; background: var(--dcli-surface); color: var(--dsw-alias-label-secondary);
   font: inherit; font-size: 12px; cursor: pointer; }
@@ -8830,7 +8831,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const {
         t, bar, tabs, panelId, ids, byId, pickQuery, setPickQuery, pickCursor,
         setPickCursor, picking, setPicking, chooseSession, openNewSession, setPastes, setDraft,
-        pasteStash, isAlive, draftSessionId,
+        pasteStash, isAlive, draftSessionId, onCancel, forced,
       } = props
       const needle = pickQuery.trim().toLowerCase()
       const rowsOfPicker = (ids || [])
@@ -8920,10 +8921,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                       chooseSession(target.id)
                     } else if (event.key === 'Escape') {
                       event.preventDefault()
-                      // `Esc` closes the `/resume` picker; in the `+` menu it only
-                      // clears the filter, which is the pre-existing behaviour.
+                      // `Esc` closes `/resume`; a forced picker (the `+` menu) has
+                      // no session to fall back to, so it reports the cancel to
+                      // its owner and the owner restores the composer focus.
                       if (picking) setPicking(false)
-                      else setPickQuery('')
+                      else if (forced === true && typeof onCancel === 'function') {
+                        setPickQuery('')
+                        onCancel()
+                      } else setPickQuery('')
                     }
                   },
                 }),
@@ -11730,7 +11735,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
 
         if (sessionId === null || picking) {
+          const pickCancel = forcedPicker && typeof props.onPickCancel === 'function' ? props.onPickCancel : null
           return h(SessionPicker, {
+            forced: forcedPicker,
+            onCancel: pickCancel,
             t,
             bar,
             tabs,
@@ -13673,6 +13681,21 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             return Boolean(col && col.getBoundingClientRect().width > 0)
           } catch { return false }
         }
+        /** Esc from a forced picker: close the picker and hand the focus back to
+         *  the composer of the pane (or the first pane for an empty cell). */
+        const cancelPicker = () => {
+          const key = typeof menuFor === 'string' ? menuFor : null
+          setMenuFor(null)
+          setTimeout(() => {
+            try {
+              const pane = key && key.indexOf('#') < 0
+                ? document.querySelector(`.dsh-cli-pane[data-pane-key="${key}"] textarea`)
+                : null
+              const target = pane || document.querySelector('.dsh-cli-pane textarea')
+              if (target && typeof target.focus === 'function') target.focus()
+            } catch { /* focus is best-effort */ }
+          }, 30)
+        }
         const [rightbarOpen, setRightbarOpen] = React.useState(() => CHROME_RIGHTBAR.open === true)
         const [focusedPanelId, setFocusedPanelId] = React.useState(activePanelId)
         const [capNotice, setCapNotice] = React.useState('')
@@ -13940,6 +13963,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               forcePicker: true,
               hideTabs: true,
               paneKey: `${pane.key}#pick`,
+              onPickCancel: cancelPicker,
               onPick: id => { addTab(pane.key, id); setMenuFor(null) },
             }))
             : pane.tabs.length === 0 && TABS.list.length > 0 && touched
@@ -13973,6 +13997,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 forcePicker: true,
                 hideTabs: true,
                 paneKey: `${cellKey}#pick`,
+                onPickCancel: cancelPicker,
                 onPick: id => addPaneAt(index, id),
               }))))
             continue

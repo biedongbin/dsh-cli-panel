@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.43" src="https://img.shields.io/badge/release-v1.0.43-blue?style=flat-square">
+  <img alt="release v1.0.44" src="https://img.shields.io/badge/release-v1.0.44-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="1,391 test assertions" src="https://img.shields.io/badge/tests-1391%20assertions-brightgreen?style=flat-square">
+  <img alt="1,393 test assertions" src="https://img.shields.io/badge/tests-1393%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@ It is a real, iterated plugin: 1.0.0 is the first public release and corresponds
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel demo: prompt, markdown table and code copy, Ctrl+R history search, / palette, ? key sheet, cards/log/native modes" width="900">
 </p>
 
-A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.43`.
+A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.44`.
 
 | Cards mode | Log mode |
 | --- | --- |
@@ -149,7 +149,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **Reloading the page is not enough.** The client plugin is read once at app start, so a changed `client.js` only appears after a full quit-and-relaunch. If a code change seems to have no effect, this is why.
 
-**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.43` in this release.
+**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.44` in this release.
 
 ## Usage
 
@@ -280,8 +280,8 @@ search.js   host-side cross-session search (8 MB cap per file)
 
 | Metric | Value | Source |
 | --- | --- | --- |
-| Release | 1.0.43 | this release |
-| Test assertions | **1,391** — core 408, registry 493, render 490 | `npm run check`; render count per `test/render.mjs` |
+| Release | 1.0.44 | this release |
+| Test assertions | **1,393** — core 408, registry 493, render 492 | `npm run check`; render count per `test/render.mjs` |
 | Claude Code parity, slash commands | **65.7 %** (23 of 35 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Claude Code parity, shortcuts | **84.6 %** (11 of 13 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Transcript modes | 3 — native, cards, log | `MODES` |
@@ -290,7 +290,7 @@ search.js   host-side cross-session search (8 MB cap per file)
 | Built-in slash commands | 26 | `COMMAND_SPECS` |
 | Overlays | 11 | `OVERLAY_SPECS` |
 | Keyboard bindings | 21 | `KEY_SPECS` |
-| `client.js` | 14,351 lines | `wc -l` |
+| `client.js` | 14,376 lines | `wc -l` |
 | Translation keys | 268 | `test/smoke.mjs` |
 
 Counts live in the table above, are updated by hand with each release, and are verified in CI; run `npm run check` for what this checkout actually produces.
@@ -303,7 +303,7 @@ Reproduce the numbers:
 npm run check
 ```
 
-It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 1,391 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
+It parses both halves, loads the client module under a stub loader, runs both `apply` halves against fakes, then imports the pure core and the four registries for 1,393 assertions. CI also runs `node scripts/check-docs.mjs`, which reconciles the assertion counts and the `client.js` line count in this README with the suites.
 
 ## Community
 
