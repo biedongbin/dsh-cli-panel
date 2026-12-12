@@ -249,14 +249,18 @@ _本文件由实现侧按 `fdd8b27` 逐条核对生成；标注"未验证/部分
 
 ## 12. 设置（S-xx）
 
-状态取值同上：`已实现` / `部分` / `未实现` / `未验证`。
+状态取值同上：`已实现` / `部分` / `未实现` / `未验证` / `本环境不可达`。
+
+真机读数来自 `scripts/verify-settings.mjs`（audit55，端口 53501，`settings spec: 10/14 passed`）；下表按条目真实结果记录。
 
 | 编号 | 需求 | 状态 | 证据 | 备注 |
 | --- | --- | --- | --- | --- |
-| S1 | `+` 左侧的设置按钮（宿主 `settings-outline` SVG，28×28） | 部分 | `client.js` ComposerBar `dsh-cli-csettings` + `M13.0107 7.79377` 图；文案 `settings.button` | 隔离实例重建成功（DSH_HOME=/tmp/dsh-set52b、profile audit52、端口 53471），但自动化无法从桌面落地页打开 CLI 视图（点 `aria-label="CLI"` 后 `.dsh-cli-root=0`），**9 项真机读数仍未取** |
-| S2 | 全屏设置页（标题/分组/行/底部提示/Esc 关闭回焦） | 部分 | `SettingsPage`（`createPanel` 内）：`dsh-cli-settings` 根、`settings.keys` 提示、`onClose` 30ms 后 focus `.dsh-cli-input textarea`；**多窗格只让聚焦窗格进入**（listener 比较 `activePanelId` 与 `panelIdRef`，单 pane 兜底） | 未真机复验 |
-| S3 | schema 驱动可扩展 | 已实现 | `CORE.settingsSchema()` 8 项（layout/caps/input），含 `apply:'new'|'instant'`；core 断言 10 条 | — |
-| S4 | 上限类只影响新建 | 已实现 | `CORE.canAddCell(rows,cols,side,limits)`、`paneSplit(...,maxPanes)`；调用点读 `settingsValues()`（layout.columns/rows/panes、caps.paneTabs、caps.totalTabs）；调小不回收已有布局 | 未真机复验"已有 2 窗格仍存在" |
-| S5 | 存储与校验 | 已实现 | `localStorage['dsh-cli.settings']`；`CORE.readSettings` 夹取/未知 key 丢弃/缺 key 默认/枚举回退/坏 JSON 恢复/panes 受 columns×rows 约束（core 断言） | — |
-| S6 | 重置与复制 JSON | 部分 | 底部 `settingsReset()` 与 `navigator.clipboard.writeText`，失败回落只读 `<input>` | 未真机复验 |
-| S7 | `input.showThumbs` 生效（隐藏图片 chip 条，不影响发送） | 已实现 | 根类 `.dsh-cli-no-thumbs`（`settings['input.showThumbs'] === false`）+ `.dsh-cli-no-thumbs .dsh-cli-pastes { display:none }` | 未真机复验 chip 计数 |
+| S1 | `+` 左侧设置按钮（宿主 `settings-outline` SVG，28×28，与 `+` 同基线） | 已实现 | 真机：`gear {w:28,h:28,y:851}`、`add {w:28,h:28,y:851}`、`svg:true`、`text:""`、gear 在 add 之前 | — |
+| S2 | 全屏设置页（占满内容区、标题/分组/行、Esc 关闭回焦） | 部分 | 真机：标题「设置」、分组 **4**、可调项 **11**、四边差 `left 0 / right 0 / bottom 0`，但 **`top 47px`**（未占满父容器顶部）；Esc 关闭后 `.dsh-cli-input textarea` 未找到（`locator.click` 超时，S7 FAIL） | 需修：设置页顶部 47px 未填满；Esc 关闭/回焦链未通过 |
+| S3 | schema 驱动可扩展（8 项，`apply` new/instant） | 已实现 | `CORE.settingsSchema()`/`CORE.readSettings()`；core 10 条断言 | — |
+| S4 | 上限类只影响新建 | 部分 | 真机：`columns=2` 时新列被拒（`cols=2`，提示「最多 3 行 × 3 列…」）；`paneTabs=2` 时第 3 个移入被拒（提示「每个窗格最多 5 个会话…」）；**`totalTabs=3` 未生效**（存储仍 4）；`panes=1` 时已有 2 窗格仍在、新建被拒 | `caps.totalTabs` 的载入夹取未生效 |
+| S5 | 存储与校验 | 已实现 | `localStorage['dsh-cli.settings']` + `readSettings` 夹取/默认/未知 key/坏 JSON；core 10 条断言 | — |
+| S6 | 重置与复制 JSON | 部分 | 真机：重置前 `{"layout.columns":1,"input.showStats":false}` → 重置后 `{"layout.columns":3,"layout.rows":3,"layout.pane…`（写盘生效）；复制后只读框未取到（`copied:null`，剪贴板权限/回落未命中） | 复制 JSON 的可见回退未验证 |
+| S7 | 即时项：showStats / enterBehavior / showThumbs | 部分 | showStats：false→`.dsh-cli-statline=0`、true→`1`；Enter=newline：textarea 含换行（`hasNewline:true`）；showThumbs：chip 可见数 `2 → 0 → 6`（恢复真值应为 2，实测 6：跨 reload 的草稿粘贴累积，**测量口径需修正**） | showThumbs 恢复态读数待重测 |
+| S8 | 多窗格只让聚焦窗格进设置页 | 已实现 | 真机：2 窗格点第二个 pane 的设置 → `.dsh-cli-settings` 节点数 **1**、panes 2 | — |
+

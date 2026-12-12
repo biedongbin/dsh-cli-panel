@@ -1,3 +1,11 @@
+## 1.0.53 · 设置页验收脚本与真机读数（S1–S8）（2026-12-12）
+
+- **新脚本** `scripts/verify-settings.mjs`（`--port/--token/--sessions/--shot`）：内置 `bootCli()` 把"桌面落地页 → 关遮罩 → 打开 CLI"固化成 4 步真实鼠标配方（`继续` 按钮不在 mask 节点内，需全局匹配；locator.click 会被遮罩拦掉），再做 S1–S10 十项检查；元素缺失输出 `Missing: <selector>`、不抛异常，失败非零退出。
+- **真机（audit55 / 53501）**：`settings spec: 10/14 passed`。读数：gear/add 均 28×28 同 y=851、svg 且 text 空；设置页标题「设置」、4 组 11 行、四边差 0/0/0 但 **top 47px**；columns=2 拒新列（cols=2 + 「最多 3 行 × 3 列…」）；paneTabs=2 拒第 3 个（提示「每个窗格最多 5 个会话…」）；panes=1 时已有 2 窗格仍在且新建被拒；showStats 0/1；Enter=newline 含换行；重置写盘生效；2 窗格设置页节点数 1。
+- **FAIL 记录**：`caps.totalTabs=3` 未生效（存储仍 4）；Esc 关闭后找不到 composer textarea；设置页顶部 47px 未填满；showThumbs 恢复态 chip 数 6（跨 reload 草稿粘贴累积，测量口径问题）。
+- 文档：REQUIREMENTS §12 按真实结果重写为 S1–S8（S1/S3/S5/S8 已实现；S2/S4/S6/S7 部分），README/AGENTS Checks 各加一行脚本说明。
+- 提交：`test: script the settings acceptance checks and record the readings`（不 push、不发 tag）。
+
 ## 1.0.52 · 设置页收尾与验证尝试（2026-12-12）
 
 - **收尾两个缺口**：① `input.showThumbs` 接线——根节点按设置加 `.dsh-cli-no-thumbs`，CSS 只隐藏图片 chip 条 `.dsh-cli-pastes`（占位与发送不受影响）；② 多窗格只让聚焦窗格进设置页——`SETTINGS_UI` listener 比较 `activePanelId` 与 `panelIdRef.current`，单 pane 时兜底。

@@ -45,7 +45,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 
 ## 项目要点（派单时要给 agent 的最小上下文）
 
-- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.52**。
+- 仓库：本仓库（GitHub `biedongbin/dsh-cli-panel`），当前 **v1.0.53**。
 - 装载方式：软链进 `~/.dsh/profiles/desktop/node_modules/dsh-cli-panel`；改完需完全退出应用再开。
 - 代码：`client.js`（面板/transcript/输入/浮层/状态行）、`index.js`（Host：10 条 exact 路由，含 5 条 `/api/dsh-cli/shell*` + `/file` 白名单）、`search.js`（跨会话搜索，每会话最多 3 条 + `sourceKind`，8MB 解压上限）。
 - 本地 shell（1.0.25）：`!命令` 由 Host 执行（`bash -lc`、detached、输出上限 1MB、超时 300s、客户端断开即 SIGKILL），开关在插件自己的 `~/.dsh/profiles/desktop/dsh-cli.shell.json`，fail-closed；命令行与输出只进 transcript，不进对话上下文、不写输入历史；`/shell status|on|off` 切换。
@@ -73,6 +73,7 @@ DeepSeek Harness 客户端插件包：在 DSH 会话之上铺一层 Claude Code 
 npm run check          # 语法 + 冒烟 + Host 冒烟 + 纯核心 + 注册表 + 渲染断言，全绿才算完
 scripts/audit.sh 52050 # 隔离实例真机验证，打印带 token 的 URL
 node scripts/verify-history.mjs --port 52050 --token <token>  # 真浏览器验 Ctrl+R 历史过滤（13 项断言，失败非零退出）
+node scripts/verify-settings.mjs --port 53501 --token <token> --sessions <DSH_HOME>/sessions  # 设置页 S1–S10（含遮罩+真实鼠标开通 CLI 的 bootCli）
 node scripts/verify-render.mjs --port 52050 --token <token>   # 真浏览器验渲染验收 A/B/C/D/E 共 23 条 + F1–F4 共 4 条 + G1–G6 共 6 条 + H1–H3 共 3 条 + I1–I3 共 3 条 + J1–J2 共 2 条 + K1–K5 共 5 条 + L1 共 1 条 + M1–M3 共 3 条 + N1–N3 共 3 条 + O1–O3 共 3 条（侧栏 host/cli/host）+ P1 共 1 条（/status 在 600px 窗口内滚动），合计 57 条（失败非零退出）
 ```
 
