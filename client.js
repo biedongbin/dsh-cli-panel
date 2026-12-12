@@ -5392,7 +5392,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.45'
+    const VERSION = '1.0.47'
 
     // ---------------------------------------------------------------------- css
 
@@ -5883,7 +5883,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
    CSS anchors and their event path. Their row is reserved by the CLI's own
    status line below (N6). */
 .dsh-cli-embed [data-composer-seat] [data-slot="conversation.input.dock"] { display: none !important; }
-.dsh-cli-embed [data-composer-seat] [data-slot="conversation.composer.bar"] > div:has(textarea) { display: none !important; }
+/* K6: the host composer card (contenteditable + permission/model chips + send)
+   used to stay visible above the CLI composer because the old rule only matched
+   a textarea. Hide the card itself — the dock is a SIBLING of the card inside
+   the same bar root, so it stays mounted and keeps its real statistics pills. */
+.dsh-cli-embed [data-composer-seat] [data-slot="conversation.composer.bar"] > div > div:has([contenteditable]) { display: none !important; }
+.dsh-cli-embed [data-composer-seat] [data-slot="conversation.composer.bar"] > div > div:has(textarea) { display: none !important; }
 .dsh-cli-kbd { font-size: 10.5px; opacity: 0.6; margin-left: 6px; }
 .dsh-cli-pastes { display: flex; gap: 8px; flex-wrap: wrap; }
 .dsh-cli-paste-chip { position: relative; display: inline-flex; align-items: center; justify-content: center;

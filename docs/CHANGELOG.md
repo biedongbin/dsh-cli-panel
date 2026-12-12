@@ -1,3 +1,15 @@
+## 1.0.47 · 隐藏宿主 composer 卡片（全路径）（2026-12-12）
+
+- **根因**：1.0.34 只隐藏 `[data-slot="conversation.composer.bar"] > div:has(textarea)`，但宿主输入是 **contenteditable 卡片**（`div.uV2eYG_card > … > div[contenteditable]`），选择器一直没命中 → 宿主原生 composer 与 CLI composer 同时显示（用户 v1.0.45 截图：两个输入框）。
+- **真机 DOM**（53411）：`[data-composer-seat] > [data-slot="conversation.composer"] > .wSkVaW_composerStack > [data-slot="conversation.composer.bar"] > .uV2eYG_root > (.uV2eYG_card（含 contenteditable/权限/模型/发送）, .uV2eYG_dock > [data-slot="conversation.composer.dock"]（统计胶囊）)`。
+- **修法**（`client.js:5886-5892`）：只隐藏卡片 `[data-composer-seat] [data-slot="conversation.composer.bar"] > div > div:has([contenteditable])`（含 `:has(textarea)` 兼容变体），**dock 是卡片的兄弟节点**，保持挂载；宿主节点不做 position/transform 改动。
+- **三路径真机（53411）**：embed `seatTextareas=0`、`seatEditables=0`、`ours=1`；fallback（`dsh-cli.embed=0`）`embed=0`、`ours=1`、`seatTextareas=0`；2 窗格 `embed=2`、`ours=2`、`seatTextareas=0`。宿主 composer 卡片三路径均不可见。
+- **dock**：14:xx 读数里 `[data-slot="conversation.composer.dock"]` 为 `display:contents`（容器 rect 恒 0），其触发按钮文本 `9 轮 271 步·55 tok/s`，点击后弹层文本以「会话统计9 轮 271 步模型用时99分56秒…」开头——dock 仍可点出弹层（1.0.34 成果未倒退）。
+- **回归**：`+` 中心命中自身、聚焦窗格数=1、`Esc` 关 picker 且焦点回 TEXTAREA；截图 `/tmp/dual47-fixed.png`、`/tmp/dual47-fallback.png`、`/tmp/dual47-multipane.png`。
+- **断言**：同步 `the embed viewport ends at the composer and only the input card is hidden` 到新选择器；core 409 / registry 493 / render 493 = **1,395**。
+- **未完成**：9 窗格路径未重测（2 窗格已验证）；dock 容器 rect 为 0 属 `display:contents` 语义，未单独给胶囊按钮的 rect。
+- 提交：`fix: hide the host composer in every embed path`（不 push、不发 tag）。
+
 ## 1.0.45 · 会话选择器过滤 agent 子会话（E6）（2026-12-12）
 
 - **判据**：`row.origin === 'subagent'`。来源：宿主 `dsh-client-ui-workspace/src/client/tree.ts:235` 的 `sessionVisible()`；写入点 `dsh-subagent/src/child-agent.ts:146,150`；客户端字段 `SessionSummary.origin?: 'subagent'`。**未用 `parentId`**（普通 fork 也带父 id 但无 `origin`，会误杀）。
