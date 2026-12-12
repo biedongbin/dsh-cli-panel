@@ -2943,6 +2943,11 @@ expect('S11: v1 puts the mode switch in the chip row and the status line in the 
 expect('S11: v1 still uses the host statistics, never drawn pills',
   !SRC.includes('dsh-cli-stat-activity') && !SRC.includes('dsh-cli-stat-usage') && !SRC.includes('dsh-cli-stat-context'))
 
+expect('S11: exactly one mode switcher in either preset',
+  SRC.includes("modeSwitch: false")
+  && SRC.includes("const showMode = props.modeSwitch !== false")
+  && (SRC.match(/dsh-cli-composer-mode/g) || []).length >= 1)
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

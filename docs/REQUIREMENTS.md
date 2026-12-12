@@ -261,10 +261,10 @@ _本文件由实现侧按 `fdd8b27` 逐条核对生成；标注"未验证/部分
 | S4 | 上限只影响新建 | 已实现 | `panes=1` 时已有 2 窗格仍在（before 2 / after 2 / 拖放后 2 + 拒绝提示） | — |
 | S5 | `input.showStats` | 已实现 | false → `.dsh-cli-statline=0`；true → 1 | — |
 | S6 | `input.enterBehavior` | 部分 | newline：`hasNewline=true`；host 行数 0（会话为空，**证据弱**） | 需在有内容的会话上复测 |
-| S7 | `Esc` 关闭设置页并回焦输入框；`/settings` 可重新打开 | 部分 | 真机：`closed.settings=0`、`activeElement=TEXTAREA`、`inComposer=true`；但同一序列里随后 `/settings` 未打开（`opened=0`，独立冷启动测 `/settings` 可开 `opened=1`） | 关闭+回焦通过；**命令重开在 Esc 之后失败**，根因未定位 |
+| S7 | `Esc` 关闭设置页并回焦输入框；`/settings` 可重新打开 | 已实现 | 真机 `verify-settings.mjs` **14/14**：`closed.settings=0`、`activeElement=TEXTAREA`、`inComposer=true`；随后 `/settings` 打开 `settings=1`。此前序列失败根因在**脚本**——`seed()` 未清 `dsh-cli.draft.*`，S6 的草稿前缀把 `/settings` 变成普通文本；脚本已清草稿键 | — |
 | S8 | 重置 / 复制 JSON | 已实现 | 重置：`{"layout.columns":1,...}` → `{"layout.columns":3,...}`；复制：只读框值 `{ "layout.columns": 3, "layout.rows": 3, …`（前 80 字） | — |
 | S9 | `input.showThumbs` | 已实现 | chip 可见数 **2 → 0 → 2**（脚本每轮清草稿后再粘贴） | — |
-| S11 | 输入框预设 `v1` / `v2` | 已实现 | schema `input.composerStyle`（enum v2/v1，默认 v2，instant）；`data-composer` 打在 `.dsh-cli-root`；v2：composer 14px/1px hairline、输入白卡 12px、chip 行 28px、模式切换在卡片外 `.dsh-cli-statline`；v1：28px 纯色卡/无 border-top、裸输入（radius 0/透明/无边框）、chip 行 36px、模式切换在 chip 行内、状态行在卡片内。真机：`data-composer` v2↔v1 即时切换，computed `14px→28px`、`1px→0px`、输入 `12px→0px`、chip `28px→36px`，切回恢复；两种模式下宿主 dock 均弹出「会话统计…」；`+` 仍开命令菜单；`Esc` 关设置页回焦 TEXTAREA | v1 **仅还原外观**：统计仍用宿主 dock，卡片内那一行只放版本号+模式切换，不自绘 pill |
+| S11 | 输入框预设 `v1` / `v2` | 已实现 | schema `input.composerStyle`（enum v2/v1，默认 v2，instant）；`data-composer` 打在 `.dsh-cli-root`；v2：composer 14px/1px hairline、输入白卡 12px、chip 行 28px、模式切换在卡片外 `.dsh-cli-statline`；v1：28px 纯色卡/无 border-top、裸输入（radius 0/透明/无边框）、chip 行 36px、模式切换在 chip 行内、卡片内状态行只放版本号（`modeSwitch:false`）。真机：即时切换 `14px→28px`、`1px→0px`、输入 `12px→0px`、chip `28px→36px`，切回恢复；模式切换器 v2 `count=1 @statline`、v1 `count=1 @cbar`、切回 v2 `count=1 @statline`；两种模式下宿主 dock 均弹出「会话统计…」；`+` 仍开命令菜单；`Esc` 关设置页回焦 TEXTAREA | v1 **仅还原外观**：统计仍用宿主 dock，不自绘 pill |
 
 
 ## 13. P0：Enter 发送与 Ctrl+R 过滤（真机）

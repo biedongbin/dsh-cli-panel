@@ -58,7 +58,9 @@ const record = (name, ok, measured) => {
   console.log(`${ok ? 'pass' : 'FAIL'}  ${name}${measured ? `\n        ${measured}` : ''}`)
 }
 const miss = (selector) => { throw new Error(`Missing: ${selector}`) }
+const only = opt('only') || ''
 async function guarded(name, fn) {
+  if (only !== '' && !name.includes(only)) return
   try {
     const measured = await fn()
     if (measured !== undefined) record(name, true, measured)
@@ -104,6 +106,8 @@ async function seed(payload) {
     else localStorage.setItem('dsh-cli.settings', JSON.stringify(p.settings))
     localStorage.removeItem('dsh-cli.embed')
     localStorage.removeItem('dsh-cli.home')
+    // A restored draft would prefix the typed '/settings' and defeat the command.
+    for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-cli.draft.')) localStorage.removeItem(key)
   }, payload)
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   await page.waitForTimeout(6000)
@@ -268,8 +272,8 @@ try {
     await page.keyboard.type('/settings')
     await page.keyboard.press('Enter')
     await page.waitForTimeout(1800)
-    const opened = await read(() => document.querySelectorAll('.dsh-cli-settings').length)
-    if (closed.settings !== 0 || !closed.active || closed.settings === opened) throw new Error(`closed=${JSON.stringify(closed)} opened=${opened}`)
+    const opened = await read(() => ({ count: document.querySelectorAll('.dsh-cli-settings').length, overlay: document.querySelectorAll('.dsh-cli-overlay').length, value: (document.querySelector('.dsh-cli-input textarea') || {}).value, notices: Array.from(document.querySelectorAll('.dsh-cli-row.dim, .dsh-cli-row.warn, .dsh-cli-row.error')).map(n => String(n.textContent || '').trim()).slice(-2), stored: localStorage.getItem('dsh-cli.settings') }))
+    if (closed.settings !== 0 || !closed.active || opened.count === 0) throw new Error(`closed=${JSON.stringify(closed)} opened=${JSON.stringify(opened)}`)
     return JSON.stringify({ closed, opened })
   })
 

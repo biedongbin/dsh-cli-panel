@@ -1,3 +1,11 @@
+## 1.0.57 · v1 模式切换去重 + 设置页序列收尾（2026-12-12）
+
+- **v1 模式切换器重复**：`StatusRow` 增加 `modeSwitch` 开关（默认 true）；v1 卡片内状态行传 `modeSwitch: false`，只渲染版本号；v1 的切换器只保留在 chip 行内，v2 保持状态行内。真机：v2 `count=1 @statline`、v1 `count=1 @cbar`、切回 v2 `count=1 @statline`。
+- **S7 序列**：产品侧无需再改（Esc 关闭+回焦已通过；`/settings` 重开在干净状态可开）。**脚本根因**：`verify-settings.mjs` 的 `seed()` 没清 `dsh-cli.draft.*`，S6 的 `abc\n` 草稿被恢复，S7 输入变成 `abc\n/settings` → 命令不命中。`seed()` 现在清理草稿键。真机 `settings spec: **14/14 passed**`。
+- **fixture 审计**：`--only K,M,V4` 用默认自动评分 fixture 时 K3 Missing/K5 lines=3；改用 `--session session-91bb6c4e-2821-4145-8922-8617686eb43e`（含图片附件 + 多行用户文本）后 **9/9 passed**；`session-a36543b1…` 只有 4 行（K5 仍差 1 行）。未改判据。
+- 断言：新增 `S11: exactly one mode switcher in either preset`；render 508 → **509**，合计 **1,434**。
+- 提交：`fix: de-duplicate the v1 mode switch and finish the settings sequence`（不 push、不发 tag）。
+
 ## 1.0.56 · 输入框 v1/v2 预设可切换（S11）（2026-12-12）
 
 - **schema**：`input.composerStyle`（enum `v2`|`v1`，默认 `v2`，`apply:'instant'`）进入 `CORE.settingsSchema`，设置页自动出现（input 组）。`data-composer` 打在 `.dsh-cli-root`。

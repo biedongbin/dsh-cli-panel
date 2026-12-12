@@ -5502,7 +5502,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.56'
+    const VERSION = '1.0.57'
 
     // ---------------------------------------------------------------------- css
 
@@ -8648,20 +8648,23 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      */
     function StatusRow(props) {
       const { t, mode, onSelectMode } = props
+      // S11: the classic v1 preset shows the switch in the chip row, so its
+      // in-card line carries the version only (never a second switch).
+      const showMode = props.modeSwitch !== false
       // N6: the activity / usage / context numbers are the host's own pills,
       // rendered by the embedded composer dock and left in their natural flow.
       // This row draws no statistics: version + mode switch only.
       return h('div', { className: 'dsh-cli-stats' }, [
         h('span', { key: 'spacer', className: 'dsh-cli-cspacer' }),
         h('span', { key: 'v', className: 'dsh-cli-hud-version', title: t('panel.label') }, `v${VERSION}`),
-        h(ModeSwitcher, {
+        showMode ? h(ModeSwitcher, {
           key: 'mode',
           className: 'dsh-cli-stats-mode',
           title: t('panel.modeHint'),
           t,
           mode,
           onSelect: onSelectMode,
-        }),
+        }) : null,
       ])
     }
 
@@ -12206,7 +12209,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               onSelectMode: selectMode,
             }),
             composerStyle === 'v1' && settings['input.showStats'] === true
-              ? h(StatusLine, { key: 'statline-in', t, mode, onSelectMode: selectMode })
+              ? h(StatusLine, { key: 'statline-in', t, mode, onSelectMode: selectMode, modeSwitch: false })
               : null,
           ]),
           composerStyle === 'v2' && settings['input.showStats'] === true
@@ -12235,7 +12238,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       function StatusLine(props) {
         const { t, mode, onSelectMode } = props
         return h('div', { key: 'statline', className: 'dsh-cli-statline' },
-          h(StatusRow, { t, mode, onSelectMode }))
+          h(StatusRow, { t, mode, onSelectMode, modeSwitch: props.modeSwitch }))
       }
 
       /** Caller-selected Conversation local slot: fixed Chat view, never the host view roster. */
