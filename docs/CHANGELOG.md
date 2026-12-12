@@ -1,3 +1,13 @@
+## 1.0.50 · hash/命令通道 + `…` 宽度归一（L9c）（2026-12-12）
+
+- **hash 通道**：`homeRequested()` 先读 `location.hash` 里的 `cliHome`（`#cliHome=conversation`），再读 query、最后 `localStorage`。带 token 的访问里宿主会清空整个 query，hash 不被清，所以这是可靠的 URL 通道。
+- **`/home` 命令**：`/home conversation|panel` 写 `localStorage['dsh-cli.home']` 并提示「刷新后生效」；`/home` 无参数显示当前值。命令表 `COMMAND_SPECS` 新增 `home` 项（`group:'diag', order:6`）。
+- **`…` 归一**：给宿主 `contextMenu.button` factory 传 `className:'dsh-cli-chrome-more'`，CSS 只改 `width/min-width/padding`（`28px !important / 0`）与 svg 16px，不动宿主 svg 与 `size:'sm'`、保留 `label`。真机：盒 **28×28**（原 36×28）、svg **16×16**、`aria-label="更多操作"`、点击后 bodyChildren 4→6 且菜单含宿主 4 项。
+- **真机（53451）**：`#cliHome=conversation`（localStorage 空）→ `data-cli-active-panel="null"`、`cliRoots=1`、`data-native-embed="host"`、点 `▯` 右栏宽 **648**、`cliRoots 1→1`；`/home panel` → `localStorage['dsh-cli.home']="panel"`；panel 模式 `…`/`▯` 均 **28×28**、`▯` `textContent=""`、`…` svg 16×16；`hostEditables=0`、`ours=1`、`Esc` 关 picker 且焦点回 TEXTAREA。
+- **未达成**：`/home panel` 后用**带 hash 的 URL** 刷新仍是 conversation（hash 优先级最高），需去掉 hash；`L7` 溢出在本次 fixture（5 个短标题 tab）`scrollWidth=462=clientWidth`，未复现溢出。
+- 断言：无新增；`registry` 493→**498**（命令表检查），core 409 / render 495，合计 **1,402**。
+- 提交：`fix: let the hash flag choose the cli home and normalize the more button`（不 push、不发 tag）。
+
 ## 1.0.49 · chrome 宿主图标 + conversation 模式嵌入（V7/L9b）（2026-12-12）
 
 - **图标**：`▯` 改为宿主同源 SVG——数据取自 asar `dsh-web-frontend/dist/assets/index-Ciz7DZxv.js` 的 `panel-left-outline/regular`（`viewBox="0 0 16 16"`、`stroke-width 1`、两条 path：`M13.5 1.5H2.5C1.94772…` 矩形 + `M5.5 1.5V14.5` 分隔线），按宿主 `ExpandButton.module.css` 以 **28×28 按钮 / 15×15 图标 / `scaleX(-1)` 镜像**渲染；按钮文本 `textContent === ""`。`…` 去掉我们的 `className`，保留宿主 `size:'sm'`，宿主 Button 自有度量（实测 36×28，svg 16×16）。

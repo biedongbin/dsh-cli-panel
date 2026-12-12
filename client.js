@@ -2747,6 +2747,21 @@ function formatHelp(commands, groups, t, skills) {
      * `cli` installs this plugin's list, `host` restores the host browser;
      * the controller persists the choice and owns the runtime fallback.
      */
+    async function runHome(cmd, arg) {
+      const { t, setLocal } = cmd
+      const action = String(arg && arg.rest !== undefined ? arg.rest : '').trim().split(/\s+/)[0].toLowerCase()
+      if (action === '' || action === 'status') {
+        setLocal(previous => previous.concat({ tone: 'dim', text: t('cmd.homeStatus', { mode: HOME }) }))
+        return
+      }
+      if (action !== 'conversation' && action !== 'panel') {
+        setLocal(previous => previous.concat({ tone: 'dim', text: t('cmd.homeUsage') }))
+        return
+      }
+      try { localStorage.setItem('dsh-cli.home', action) } catch { /* storage is optional */ }
+      setLocal(previous => previous.concat({ tone: 'dim', text: t('cmd.homeSet', { mode: action }) }))
+    }
+
     async function runSidebar(cmd, arg) {
       const { t, setLocal, sidebar } = cmd
       const action = String(arg && arg.rest !== undefined ? arg.rest : '').trim().split(/\s+/)[0].toLowerCase()
@@ -3294,6 +3309,7 @@ var COMMAND_SPECS = [
   { name: 'probe', hintKey: 'cmd.probe', group: 'diag', order: 2, run: runProbe },
   { name: 'shell', hintKey: 'cmd.shell', group: 'diag', order: 4, run: runShell },
   { name: 'sidebar', hintKey: 'cmd.sidebar', group: 'diag', order: 5, run: runSidebar },
+  { name: 'home', hintKey: 'cmd.home', group: 'diag', order: 6, run: runHome },
 ]
 
 // ---------------------------------------------------------------- overlays
@@ -5392,7 +5408,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.49'
+    const VERSION = '1.0.50'
 
     // ---------------------------------------------------------------------- css
 
@@ -5618,6 +5634,10 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-chrome-btn svg { width: 15px; height: 15px; }
 /* The host rightbar entry uses the left sidebar's panel icon mirrored. */
 .dsh-cli-chrome-mirror svg { transform: scaleX(-1); }
+/* The ellipsis keeps the host Button and its accessible label; only the label padding
+   is removed so the icon-only box matches the sibling 28px ghost button. */
+.dsh-cli-chrome-more { width: 28px !important; min-width: 28px !important; padding: 0 !important; }
+.dsh-cli-chrome-more svg { width: 16px; height: 16px; }
 .dsh-cli-panes-grid { display: grid; align-content: stretch; grid-template-columns: repeat(var(--dsh-grid-cols, 1), minmax(0, 1fr)); grid-template-rows: repeat(var(--dsh-grid-rows, 1), minmax(0, 1fr)); overflow: hidden; }
 .dsh-cli-panes-grid > .dsh-cli-pane { min-width: 0; min-height: 0; max-width: none; max-height: none; }
 .dsh-cli-panes-grid > .dsh-cli-pane-splitter { display: none !important; }
@@ -10218,6 +10238,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      *  no main panel is selected and the host rightbar can open without the CLI
      *  being unmounted. Read once per client load. */
     function homeRequested() {
+      // The hash survives the host's token consumption (which clears the
+      // whole query); it is the reliable URL channel for this switch.
+      try {
+        const hash = typeof location !== 'undefined' ? String(location.hash || '') : ''
+        const hit = /(?:^|[#&?])cliHome=(conversation|panel)/.exec(hash)
+        if (hit !== null) return hit[1]
+      } catch { /* no location */ }
       try {
         if (typeof location !== 'undefined' && location.search) {
           const value = new URLSearchParams(location.search).get('cliHome')
@@ -12158,6 +12185,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.addSession': 'add a session to this pane',
         'panel.splitCapped': 'at most 3 rows x 3 columns (9 panes) — this drop was refused',
         'chrome.more': 'More actions',
+        'cmd.home': 'switch home (conversation|panel)',
+        'cmd.homeStatus': 'home: {mode} (panel is the default; reload after changing)',
+        'cmd.homeSet': 'home set to {mode} — reload to apply',
+        'cmd.homeUsage': 'usage: /home conversation|panel',
         'chrome.rightbar': 'Right sidebar',
         'chrome.rightbarFailed': 'the right sidebar could not open',
         'chrome.rightbarNoSession': 'open a session before using the right sidebar',
@@ -12550,6 +12581,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.addSession': '把会话加入这一格',
         'panel.splitCapped': '最多 3 行 × 3 列（9 个窗格），本次拖放已拒绝',
         'chrome.more': '更多操作',
+        'cmd.home': '切换 home（conversation|panel）',
+        'cmd.homeStatus': 'home：{mode}（默认 panel；切换后需刷新生效）',
+        'cmd.homeSet': 'home 已设为 {mode}，刷新后生效',
+        'cmd.homeUsage': '用法：/home conversation|panel',
         'chrome.rightbar': '右栏',
         'chrome.rightbarFailed': '右栏打开失败',
         'chrome.rightbarNoSession': '先打开一个会话再用右栏',
@@ -13694,7 +13729,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }, [])
 
         React.useEffect(() => {
-          const listener = id => setFocusedPanelId(id)
+          const listener = id => {
+            setFocusedPanelId(id)
+            try { document.documentElement.setAttribute('data-cli-active-panel', String(id)) } catch { /* diagnostic only */ }
+          }
           PANEL_FOCUS_LISTENERS.add(listener)
           listener(activePanelId)
           return () => { PANEL_FOCUS_LISTENERS.delete(listener) }
@@ -14082,6 +14120,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           ? kit.renderFactorySlot('contextMenu.button', {
             target: { kind: 'sessionHeader', value: { sessionId: chromeSession } },
             label: t('chrome.more'),
+            className: 'dsh-cli-chrome-more',
             size: 'sm',
           })
           : null

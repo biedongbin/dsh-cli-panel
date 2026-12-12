@@ -34,6 +34,7 @@
 | L8 | 2 个原生按钮（`…` / `▯`）全局只有一份，固定右上角 | 已实现 | `.dsh-cli-view > .dsh-cli-chrome` 在 pane map 外渲染（`:5613-5627`、`:14016-14040`）；单格与 9 格均 2 个子节点；`… (1372,2) 28×22`、`▯ (1406,2) 22×22`，view right=1440；TAB 中心不被遮挡 |
 | L9 | 原生右栏的打开方式（受宿主约束） | 已实现 | `▯` 与文件卡片同一 handover 序列；真机 `cliRoots 1→0` 后 `[data-rightbar-col]` 宽 **648**、可见后代 **4**、文本「空面板」；回侧栏 CLI 恢复面板并 `aria-pressed=true` |
 | L9b | **CLI 运行在 `main.conversation` 槽时（`dsh-cli.home=conversation`），`▯` 必须在当前窗口展开原生右栏且 CLI 不卸载**（可选形态，默认仍是面板） | `main.conversation` 注册 `priority:-1`（single 槽低者优先）；开关 `localStorage['dsh-cli.home']` / `?cliHome=conversation`；`HOME==='conversation'` 时 `▯` 不再 handover；注册/3s 未渲染失败 → `[dsh-cli-panel] home: fallback to panel` 并写回 panel |
+| L9c | URL 参数通道（`?cliHome=`）与可靠性 | 已实现 | 带 token 的访问里宿主消费 token 后会清空整个 query，`?cliHome=conversation` 读不到；为此增加 **`#cliHome=conversation` hash 通道**（hash 不被清）与 **`/home conversation|panel` 命令**（写 `localStorage`，提示刷新生效）。优先级：`hash` > `?query` > `localStorage`；文档与提示优先推荐 `localStorage`，URL 参数仅调试用。真机：`#cliHome=conversation`（`localStorage` 为空）→ `data-cli-active-panel="null"`、`cliRoots=1`、`data-native-embed="host"`、点 `▯` 右栏宽 **648**、`cliRoots 1→1` | `/home panel` 写回后需用**不带 hash 的 URL**刷新才回面板模式（hash 优先级最高） |
 | L10 | 输入区：单行 textarea + 控件行（`+` / 权限 chip / 模型 chip）+ 状态行（版本号 + 模式切换） | DOM 结构与实测尺寸；单行不换行 |
 | L11 | 模式切换（native/cards/log）在状态行**最右端、版本号右侧**；窄窗收成 `▾` 菜单；`Ctrl+Shift+M` 循环 | 顺序读数；窄窗为菜单；快捷键生效 |
 
