@@ -143,9 +143,12 @@ try {
     const after = await state()
     const deltaRows = after.hostRows - before.hostRows
     const deltaQueue = after.queue - before.queue
-    // One message renders as two host nodes (userRow + userStack) in this fixture.
-    if (!((deltaRows === 2 || deltaRows === 1) && deltaQueue === 0)) throw new Error(`deltaRows=${deltaRows} deltaQueue=${deltaQueue} after=${JSON.stringify({ value: after.value, hostRows: after.hostRows, queue: after.queue })}`)
-    const delta = 1
+    // One message renders as two host nodes (userRow + userStack); a running
+    // turn routes the single message to the queue instead. Either way exactly
+    // one message per gesture must move.
+    const moved = deltaRows / 2 + deltaQueue
+    if (moved !== 1) throw new Error(`moved=${moved} deltaRows=${deltaRows} deltaQueue=${deltaQueue} after=${JSON.stringify({ value: after.value, hostRows: after.hostRows, queue: after.queue })}`)
+    const delta = moved
     return JSON.stringify({ delta, value: after.value })
   })
 

@@ -5179,6 +5179,8 @@ var KEY_SPECS = [
     surface: ['textarea'],
     when: (ctx, event) => {
       if (event.key !== 'Enter' || event.shiftKey) return false
+      // A held key or a duplicate keydown must not enqueue the same line twice.
+      if (event.repeat === true) return false
       if (event.nativeEvent && event.nativeEvent.isComposing) return false
       // P0: `send` is the default — only an explicit `newline` switches it off,
       // so a missing/unreadable settings snapshot can never eat Enter.
@@ -5508,7 +5510,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.59'
+    const VERSION = '1.0.60'
 
     // ---------------------------------------------------------------------- css
 
@@ -6879,6 +6881,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      */
     /** Open CLI sessions, kept across panel unmounts so tabs survive navigation. */
     const TABS = { list: [], listeners: new Set() }
+    /** BUG2: one submit per gesture (same draft text inside 400ms). */
+    const SUBMIT_GUARD = { key: '', at: 0 }
     /** N2: the rightbar toggle's own on/off. The host column is 0px wide while a
      *  main panel owns the focus, so DOM width is not a reliable open flag; this
      *  lives at module scope so it survives the handover remount. */
@@ -10122,6 +10126,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         async function submit(override) {
           const rawDraft = typeof override === 'string' ? override : getDraft()
+          // One submission per gesture: repeated Enter keydowns on the same text
+          // within a short window are the same intent, not a second message.
+          const guardKey = `${String(rawDraft).length}:${String(rawDraft).slice(0, 64)}`
+          const now = Date.now()
+          if (override === undefined && SUBMIT_GUARD.key === guardKey && now - SUBMIT_GUARD.at < 400) return
+          SUBMIT_GUARD.key = guardKey
+          SUBMIT_GUARD.at = now
           const slots = CORE.imageSlotCount(rawDraft)
           const text = CORE.stripImageSlots(rawDraft).trim()
           const activePastes = pastes.slice(0, slots).filter(image => image && image.unsaved !== true)

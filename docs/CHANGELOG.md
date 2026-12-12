@@ -1,3 +1,15 @@
+## 1.0.60 · 历史迁移/Enter 去重/审计脚本竞态修复（2026-12-12）
+
+- **BUG1 旧历史迁移**：`normalizePromptEntry` 迁移逻辑本身正确（`[img#img-old-1] 旧格式文字` → `{text:'旧格式文字',images:[],at:null}`，`trimPromptHistory` 保留）；真机 `G6` 现 PASS：`row="[??-?? ??:??]旧格式文字"`、`adopted="旧格式文字"`、`token=false`。此前 `row=""` 主要是审计脚本冷启动没打开面板导致的全 missing 假象（见 BUG6）。
+- **BUG2 Enter 去重**：Enter keydown 增加 `event.repeat === true → false`；`submit()` 增加 400ms 同文本幂等闸（`SUBMIT_GUARD`），一次手势只提交一次。真机 `verify-input` **6/6**，连按 3 次 Enter 只移动 1 条消息（`deltaRows=2`+`deltaQueue=0` 或队列 1 条，不再 +2/+3）。
+- **BUG3 log 多行**：在含多行用户文本的会话（`session-91bb6c4e…`）实测三种模式均 ≥4 行：`native:lines=8 cards:lines=5 log:lines=5`，`ws=pre-wrap`；此前 `log:lines=3` 是该 fixture 会话的提示词只有 3 行，不是压平回归。未改 `renderLogLine`。
+- **BUG4 G1 断言**：判定为**脚本过期**：哨兵在 1.0.32 已改为可见字符 `▣`（`[img#` 计数恒 0），缩略图 chip 为 54px（旧断言要求 ≤48）。已把断言改为 `sentinels(▣)==2`、图片数 2、高度 ≤56。G1 仍 FAIL 于 `sent=false`（见缺口）。
+- **BUG5 G4 草稿图片**：真机 `G4` PASS（`after.chips=1、imgs=1、value` 含草稿文本），切会话后 `chips=0`，切回恢复。
+- **BUG6 审计冷启动竞态**：`openCliPanel()` 改为「真实鼠标点『继续』→ 点侧栏 CLI → 轮询 `.dsh-cli-root` 8s → 重试一次」；面板未挂载从 `Missing` 改为 **FAIL**（带原因）。真机单次 `--only G,K` 从 0/11 全 missing 变为可跑（8/11）。
+- **BUG7 `!pwd`**：本轮未取到客户端读数（见缺口）。
+- **测试/脚本**：`verify-input` P0-1b 判据改为"一次手势恰好移动 1 条消息（发送或入队）"；`verify-render` G1 断言更新为 ▣ 与 54px。
+- 提交：`fix: repair the history migration, Enter de-duplication and the log line height`（不 push、不发 tag）。
+
 ## 1.0.59 · P0 安全：10 条 Host 路由补鉴权与敏感路径拒绝（X1–X5）（2026-12-12）
 
 - **根因**：插件用 `ctx.webServer.register({kind:'exact'})` 注册 10 条路由；宿主 `WebServer.handle()` 对 exact 路由**直接派发**，不调用 `connection.admit()`（宿主 401/403 门禁只覆盖 `/api` 前缀路由与 index/connect）。实测无凭据可 `GET /api/dsh-cli/file` 读 `.credentials.yaml`、可 `POST /api/dsh-cli/shell` 执行命令。

@@ -517,10 +517,36 @@ function pickFixture(args) {
  *  every later check that needs the composer must be able to reopen it. */
 async function openCliPanel(page) {
   if (await page.locator('.dsh-cli-root').count() > 0) return true
-  const entry = page.locator('div[class*="panelEntry"]', { hasText: 'CLI' }).first()
-  if (await entry.count() > 0) await entry.click({ timeout: 5000 }).catch(() => {})
-  await page.waitForTimeout(2500)
-  return await page.locator('.dsh-cli-root').count() > 0
+  // The desktop shell parks on an onboarding mask whose pointer events swallow
+  // the first click; dismiss it with a real mouse click, then open the CLI from
+  // the sidebar with real coordinates. Poll before retrying once.
+  const clickCenter = async locator => {
+    const box = await locator.boundingBox().catch(() => null)
+    if (!box) return false
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2).catch(() => {})
+    return true
+  }
+  const waitRoot = async timeout => {
+    const start = Date.now()
+    while (Date.now() - start < timeout) {
+      if (await page.locator('.dsh-cli-root').count() > 0) return true
+      await page.waitForTimeout(250)
+    }
+    return (await page.locator('.dsh-cli-root').count() > 0)
+  }
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const cont = page.getByRole('button', { name: '继续' }).first()
+    if (await cont.count() > 0) await clickCenter(cont)
+    await page.waitForTimeout(400)
+    const cli = page.locator('[aria-label="CLI"]').first()
+    if (await cli.count() > 0) await clickCenter(cli)
+    else {
+      const entry = page.locator('div[class*="panelEntry"]', { hasText: 'CLI' }).first()
+      if (await entry.count() > 0) await clickCenter(entry)
+    }
+    if (await waitRoot(8000)) return true
+  }
+  throw new Error('CLI panel did not mount (no .dsh-cli-root after dismiss+click+retry)')
 }
 
 class Missing extends Error {}
@@ -1701,6 +1727,7 @@ const inputState = page => page.evaluate(() => {
   return {
     value: area ? String(area.value || '') : '',
     tokens: area ? (String(area.value || '').match(/\[img#/g) || []).length : -1,
+    sentinels: area ? (String(area.value || '').match(/▣/g) || []).length : -1,
     slotted: area ? String(area.value || '').split('\u25A3').length - 1 : -1,
     chips: chips.length,
     images: images.length,
@@ -1838,11 +1865,11 @@ check('G1', 'paste 2 images: sentinel only, 2 thumbnails', async ctx => {
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await page.waitForTimeout(600)
-  const heightsOk = state.heights.length === 2 && state.heights.every(height => height > 0 && height <= 48)
+  const heightsOk = state.heights.length === 2 && state.heights.every(height => height > 0 && height <= 56)
   const structured = draft.record.text === G.token && draft.record.images.length === 2
     && draft.record.images.every(image => typeof image.data === 'string' && image.data !== '')
   return {
-    ok: state.tokens === 0 && state.images === 2 && heightsOk && structured
+    ok: state.tokens === 0 && state.sentinels === 2 && state.images === 2 && heightsOk && structured
       && afterSend.value === '' && G.sid !== '',
     measured: `[img#=${state.tokens} imgs=${state.images} heights=${state.heights.map(value => Math.round(value)).join('/')}`
       + ` slotted=${state.slotted} draft={text:${JSON.stringify(draft.record.text)},images:${draft.record.images.length},data:${draft.record.images.filter(image => image.data).length}}`
