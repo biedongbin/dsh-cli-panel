@@ -10,9 +10,9 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.51" src="https://img.shields.io/badge/release-v1.0.51-blue?style=flat-square">
+  <img alt="release v1.0.52" src="https://img.shields.io/badge/release-v1.0.52-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
-  <img alt="1,421 条测试断言" src="https://img.shields.io/badge/tests-1421%20assertions-brightgreen?style=flat-square">
+  <img alt="1,427 条测试断言" src="https://img.shields.io/badge/tests-1427%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
   <img alt="DSH 0.2.2-rc.5" src="https://img.shields.io/badge/DSH-%E2%89%A5%200.2.2--rc.5-blueviolet?style=flat-square">
   <img alt="GitHub stars" src="https://img.shields.io/github/stars/biedongbin/dsh-cli-panel?label=stars&style=flat-square">
@@ -36,7 +36,7 @@
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel 演示：发提示词、markdown 表格与代码复制、Ctrl+R 历史搜索、/ 命令面板、? 快捷键表、卡片／日志／原生三种模式" width="900">
 </p>
 
-一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.51`。
+一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.52`。
 
 | 卡片模式 | 日志模式 |
 | --- | --- |
@@ -149,7 +149,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **刷新页面没有用。** 客户端插件只在应用启动时读一次，所以改完 `client.js` 必须完全退出应用再开才会生效。如果改代码看起来毫无反应，原因就是这个。
 
-**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.51`。
+**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.52`。
 
 ## 用法
 
@@ -280,8 +280,8 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 
 | 指标 | 数值 | 出处 |
 | --- | --- | --- |
-| 版本 | 1.0.51 | 本次发布 |
-| 测试断言 | **1,421** —— core 419、registry 504、render 498 | `npm run check`；render 条数见 `test/render.mjs` |
+| 版本 | 1.0.52 | 本次发布 |
+| 测试断言 | **1,427** —— core 421、registry 504、render 502 | `npm run check`；render 条数见 `test/render.mjs` |
 | Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | transcript 模式 | 3 —— native、cards、log | `MODES` |
@@ -290,7 +290,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 | 内置斜杠命令 | 26 | `COMMAND_SPECS` |
 | 浮层 | 11 | `OVERLAY_SPECS` |
 | 键盘绑定 | 21 | `KEY_SPECS` |
-| `client.js` | 14,912 行 | `wc -l` |
+| `client.js` | 14,919 行 | `wc -l` |
 | 翻译键 | 268 | `test/smoke.mjs` |
 
 上表数字随每次发版手工更新，并由 CI 校验；当前 checkout 的实际读数请跑 `npm run check`。
@@ -303,7 +303,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 npm run check
 ```
 
-它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,421 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
+它会解析两半代码、在 stub loader 下加载客户端模块、用假对象分别跑两个 `apply`，再直接 import 纯核心与四张注册表跑 1,427 条断言。CI 还会跑 `node scripts/check-docs.mjs`，把本文档里的断言数与 `client.js` 行数和实测值对账。
 
 ## 社区
 

@@ -2900,6 +2900,19 @@ expect('S2/S3: the settings page renders one row per schema item',
   && SRC.includes('settings.keys')
   && SRC.includes('settingsReset()'))
 
+// 1.0.52: settings page wiring.
+expect('S1: the settings button renders a host svg and opens the page',
+  SRC.includes("className: 'dsh-cli-csettings'")
+  && SRC.includes('M13.0107 7.79377')
+  && SRC.includes('onOpenSettings: () => setSettingsOpen(true)')
+  && SRC.includes("if (settingsOpen === true) {"))
+expect('S2: only the focused pane shows the settings page',
+  SRC.includes("const focused = String(activePanelId) === String(panelIdRef.current)")
+  && SRC.includes('SETTINGS_UI.listeners.add(listener)'))
+expect('S3: showThumbs hides only the chip row', SRC.includes("settings['input.showThumbs'] === false ? ' dsh-cli-no-thumbs'") && SRC.includes('.dsh-cli-no-thumbs .dsh-cli-pastes { display: none; }'))
+const settingsHtml = build('log').rerender()
+expect('S1: the gear renders inside the composer bar', settingsHtml.includes('dsh-cli-csettings'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

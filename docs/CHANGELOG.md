@@ -1,3 +1,11 @@
+## 1.0.52 · 设置页收尾与验证尝试（2026-12-12）
+
+- **收尾两个缺口**：① `input.showThumbs` 接线——根节点按设置加 `.dsh-cli-no-thumbs`，CSS 只隐藏图片 chip 条 `.dsh-cli-pastes`（占位与发送不受影响）；② 多窗格只让聚焦窗格进设置页——`SETTINGS_UI` listener 比较 `activePanelId` 与 `panelIdRef.current`，单 pane 时兜底。
+- **断言**：新增 `S1: the settings button renders a host svg and opens the page`、`S2: only the focused pane shows the settings page`、`S3: showThumbs hides only the chip row`（render）、`S4: paneSplit refuses a new pane past a lowered cap and keeps the layout` 与 `S4: canAddCell refuses growth past a lowered pane cap`（core）；core 419→**421**、render 498→**502**，合计 **1,427**。
+- **环境重建**：按主线程给的复制法建 `/tmp/dsh-set52b/profiles/audit52`（`~/.dsh/profiles/desktop` 拷贝），把复制里的 `node_modules/dsh-cli-panel` 软链改成绝对路径（原相对链在复制后断裂，日志 `skipping profile bundle "dsh-cli-panel"`），并复制 `~/.dsh/sessions`（479 个会话）；端口 53471 实例启动成功、日志无 `skipping profile bundle`。
+- **验证结果**：自动化仍无法打开 CLI 视图——桌面落地页点 `[aria-label="CLI"]` 后 `.dsh-cli-root = 0`（`pickers=0 composers=0 cadd=0 csettings=0`，`dsh-cli.panes` 未被写入）；**9 项真机读数与 `/tmp/set52-*.png` 截图均未取**，不编数字。
+- 提交：`fix: verify the settings page and wire the last switches`（不 push、不发 tag）。
+
 ## 1.0.51 · 设置页骨架与全部配置项（S1–S6，部分验证）（2026-12-12）
 
 - **CORE schema**：新增 `CORE.settingsSchema()`（8 项，分组 layout/caps/input，`apply:'new'|'instant'`）与 `CORE.readSettings(raw)`（缺少补默认、越界夹取、未知 key 丢弃、枚举回退、坏 JSON 恢复、`layout.panes ≤ columns×rows`）。导出面 87。

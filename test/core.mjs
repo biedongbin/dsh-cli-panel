@@ -1285,5 +1285,12 @@ check('canAddCell refuses a right split past the configured column cap', CORE.ca
 check('canAddCell refuses a bottom split past the configured pane cap', CORE.canAddCell(1, 1, 'bottom', { columns: 3, rows: 3, panes: 1 }) === false)
 check('canAddCell allows a split inside the configured limits', CORE.canAddCell(1, 1, 'right', { columns: 2, rows: 2, panes: 4 }) === true)
 
+// S4: lowering a cap never reclaims a layout that already exists.
+const twoPanes = [{ key: 'a', tabs: ['s1'], active: 's1' }, { key: 'b', tabs: ['s2'], active: 's2' }]
+const cappedSplit = CORE.paneSplit(twoPanes, 'a', 's2', 'right', 1)
+equal('S4: paneSplit refuses a new pane past a lowered cap and keeps the layout', [cappedSplit.capped, cappedSplit.changed, cappedSplit.list === twoPanes], [true, false, true])
+const cappedCell = CORE.canAddCell(2, 1, 'right', { columns: 3, rows: 1, panes: 1 })
+equal('S4: canAddCell refuses growth past a lowered pane cap', cappedCell, false)
+
 console.log(`core assertions: ${passed} passed`)
 

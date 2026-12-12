@@ -253,9 +253,10 @@ _本文件由实现侧按 `fdd8b27` 逐条核对生成；标注"未验证/部分
 
 | 编号 | 需求 | 状态 | 证据 | 备注 |
 | --- | --- | --- | --- | --- |
-| S1 | `+` 左侧的设置按钮（宿主 `settings-outline` SVG，28×28） | 部分 | `client.js` ComposerBar `dsh-cli-csettings` + `M13.0107 7.79377` 图；文案 `settings.button` | 未真机复验（本轮隔离 profile 丢失，未能起实例） |
-| S2 | 全屏设置页（标题/分组/行/底部提示/Esc 关闭回焦） | 部分 | `SettingsPage`（`createPanel` 内）：`dsh-cli-settings` 根、`settings.keys` 提示、`onClose` 30ms 后 focus `.dsh-cli-input textarea` | 未真机复验 |
+| S1 | `+` 左侧的设置按钮（宿主 `settings-outline` SVG，28×28） | 部分 | `client.js` ComposerBar `dsh-cli-csettings` + `M13.0107 7.79377` 图；文案 `settings.button` | 隔离实例重建成功（DSH_HOME=/tmp/dsh-set52b、profile audit52、端口 53471），但自动化无法从桌面落地页打开 CLI 视图（点 `aria-label="CLI"` 后 `.dsh-cli-root=0`），**9 项真机读数仍未取** |
+| S2 | 全屏设置页（标题/分组/行/底部提示/Esc 关闭回焦） | 部分 | `SettingsPage`（`createPanel` 内）：`dsh-cli-settings` 根、`settings.keys` 提示、`onClose` 30ms 后 focus `.dsh-cli-input textarea`；**多窗格只让聚焦窗格进入**（listener 比较 `activePanelId` 与 `panelIdRef`，单 pane 兜底） | 未真机复验 |
 | S3 | schema 驱动可扩展 | 已实现 | `CORE.settingsSchema()` 8 项（layout/caps/input），含 `apply:'new'|'instant'`；core 断言 10 条 | — |
 | S4 | 上限类只影响新建 | 已实现 | `CORE.canAddCell(rows,cols,side,limits)`、`paneSplit(...,maxPanes)`；调用点读 `settingsValues()`（layout.columns/rows/panes、caps.paneTabs、caps.totalTabs）；调小不回收已有布局 | 未真机复验"已有 2 窗格仍存在" |
 | S5 | 存储与校验 | 已实现 | `localStorage['dsh-cli.settings']`；`CORE.readSettings` 夹取/未知 key 丢弃/缺 key 默认/枚举回退/坏 JSON 恢复/panes 受 columns×rows 约束（core 断言） | — |
 | S6 | 重置与复制 JSON | 部分 | 底部 `settingsReset()` 与 `navigator.clipboard.writeText`，失败回落只读 `<input>` | 未真机复验 |
+| S7 | `input.showThumbs` 生效（隐藏图片 chip 条，不影响发送） | 已实现 | 根类 `.dsh-cli-no-thumbs`（`settings['input.showThumbs'] === false`）+ `.dsh-cli-no-thumbs .dsh-cli-pastes { display:none }` | 未真机复验 chip 计数 |

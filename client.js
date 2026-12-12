@@ -5495,7 +5495,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.51'
+    const VERSION = '1.0.52'
 
     // ---------------------------------------------------------------------- css
 
@@ -6022,6 +6022,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-embed [data-composer-seat] [data-slot="conversation.composer.bar"] > div > div:has(textarea) { display: none !important; }
 .dsh-cli-kbd { font-size: 10.5px; opacity: 0.6; margin-left: 6px; }
 .dsh-cli-pastes { display: flex; gap: 8px; flex-wrap: wrap; }
+/* S3 instant item: hide only the attachment chip row; sentinels/send keep working. */
+.dsh-cli-no-thumbs .dsh-cli-pastes { display: none; }
 .dsh-cli-paste-chip { position: relative; display: inline-flex; align-items: center; justify-content: center;
   box-sizing: border-box; width: 54px; height: 54px; padding: 0;
   border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; font-size: 11px;
@@ -10415,7 +10417,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const settings = useSettings()
         const [settingsOpen, setSettingsOpen] = React.useState(false)
         React.useEffect(() => {
-          const listener = () => setSettingsOpen(true)
+          // S2: only the focused pane answers the command; the gear button is
+          // already pressed inside its own pane (root mousedown activates it).
+          const listener = () => {
+            const focused = String(activePanelId) === String(panelIdRef.current)
+            if (focused || document.querySelectorAll('.dsh-cli-pane').length <= 1) setSettingsOpen(true)
+          }
           SETTINGS_UI.listeners.add(listener)
           return () => { SETTINGS_UI.listeners.delete(listener) }
         }, [])
@@ -12005,7 +12012,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         return h(
           'div',
           {
-            className: 'dsh-cli-root',
+            className: `dsh-cli-root${settings['input.showThumbs'] === false ? ' dsh-cli-no-thumbs' : ''}`,
             ref: rootRef,
             'data-panel-id': String(panelIdRef.current),
             'data-native-embed': mode === 'native' ? (embedActive ? 'host' : 'fallback') : 'none',
