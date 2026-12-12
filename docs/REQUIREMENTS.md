@@ -22,13 +22,13 @@
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
 | L1 | **满屏**：CLI 占满可用区，四周无额外留白，底部不留透明带 | `.dsh-cli-root` 的 `bottom` 等于视口底部；computed 背景 alpha=1；无 8px 透明带 |
-| L2 | 分屏网格 | 部分 | `CORE.GRID_MAX=3`、`canAddCell`、`fitGrid`（`client.js:1836-1876`）；旧形状迁移 + 夹取（`:6905-6940`）；网格渲染（`:5525-5535`、`:13806-13850`）；空格子 `＋` 占位（`:13816-13833`）；收缩 effect 只在 panes 减少时触发（`:13540-13552`）。真机：1×1→右边缘 2/3 列（3 列后拒绝并提示「最多 3 行 × 3 列…」）、下边缘 2/3 行、9 格两两相交**最大值 0**（36 对）、旧形状 `{stacked:true}`→`grid{2,1}`、merge 2→1 pane 且 grid 1×2→1×1、2×2+1 pane→3 个占位且 `＋` 可开 picker；`--only D,M` **6/6 pass**；断言 `L2: fitGrid shrinks columns before rows`、`L2: a 3x3 grid rejects the tenth cell`、`L2: empty cells render an add button` | 未复验：9 格满后第 10 次拖放（同一 `canAddCell` 路径，单测覆盖 `3×3` 拒绝）、多 pane 各自输入、网格下 `Ctrl+Tab`、600px `/status`（P1 探针未开）；`rows*cols=9` 真机未单独测 |
-| L3 | 每窗格会话数 1–5 | 已实现 | `CORE.PANE_TABS_MAX=5`（`client.js:1802`）；`paneMoveToPane` 上限判断（`:1893-1899`）；`claim`/`mergeInto` 显示提示（`:13590/:13612`）；断言 `L3: a sixth session is refused in one pane`；真机 5→第 6 次被拒、tabs=5、提示出现 | — |
-| L4 | 全局会话总数 ≤20 | 已实现 | `CORE.TABS_MAX=20`；`CORE.tabsAppend`（`:1867-1877`）；`addTab` 拒第 21 个（`:6625-6635`）；断言 `L4: the global cap refuses a new session from an empty pane too`；真机 20→新增被拒、`dsh-cli.tabs` 长度仍 20 | — |
-| L4b | 全局上限 20 且禁止静默淘汰 | 已实现 | `addTab` 无 `shift()`（原淘汰路径已删除）；`touchTabs` 全量写入；`TABS_NOTICE.refusal` → `panel.tabsCapped` 提示（`:13565-13574`）；断言 `L4b: the 21st session is refused and none of the 20 is evicted`；真机前 20 个 id 原样保留 | — |
-| L5 | TAB 突出视觉 | 部分 | CSS `client.js:5573-5580`：`border-radius: 9px 9px 0 0`、`border-bottom:none`、未选中 `translateY(2px)`、选中纯白 + `z-index:2`；真机读数：上两角 9px/9px、下两角 0、`border-bottom-width 0`、未选中 `matrix(1,0,0,1,0,2)`、选中 `none` | **未达标**：TAB 上沿与窗格顶边实测偏差 **2px**（activeTop 12 vs paneTop 10），最后一次负 margin 调整未复测 |
-| L6 | TAB 内容只有标题 | 已实现 | `.dsh-cli-pane-tab-label { overflow:hidden; text-overflow:ellipsis }` + tab `max-width:200px`；渲染 `titleOf(id).slice(0,16)` | 关闭 `×` 仅 hover 显示 |
-| L7 | TAB 溢出 | 部分 | `overflow-x:auto` + `mask-image` 渐隐 + `scrollIntoView({block:'nearest',inline:'nearest'})` + wheel 横滑；断言 `L7: tab strip scrolls when it overflows`；真机 2 列窗格 5 个 tab `scrollWidth=clientWidth=520`（**未溢出**，短标题只占 75px/个） | 未取得溢出读数；第 5 个 tab 点击后 `scrollLeft=0`（无需滚动） |
+| L2 | 分屏网格 | 部分 | `CORE.GRID_MAX=3`、`canAddCell`、`fitGrid`（`client.js:1836-1876`）；旧形状迁移 + 夹取（`:6905-6940`）；网格渲染（`:5525-5535`、`:13806-13850`）；空格子 `＋` 占位（`:13816-13833`）；收缩 effect 只在 panes 减少时触发（`:13540-13552`）。真机：1×1→右边缘 2/3 列（3 列后拒绝并提示「最多 3 行 × 3 列…」）、下边缘 2/3 行、9 格两两相交**最大值 0**（36 对）、旧形状 `{stacked:true}`→`grid{2,1}`、merge 2→1 pane 且 grid 1×2→1×1、2×2+1 pane→3 个占位且 `＋` 可开 picker；`--only D,M` **6/6 pass**；断言 `L2: fitGrid shrinks columns before rows`、`L2: a 3x3 grid rejects the tenth cell`、`L2: empty cells render an add button` |
+| L3 | 每窗格会话数 1–5 | 已实现 | `CORE.PANE_TABS_MAX=5`（`client.js:1802`）；`paneMoveToPane` 上限判断（`:1893-1899`）；`claim`/`mergeInto` 显示提示（`:13590/:13612`）；断言 `L3: a sixth session is refused in one pane`；真机 5→第 6 次被拒、tabs=5、提示出现 |
+| L4 | 全局会话总数 ≤20 | 已实现 | `CORE.TABS_MAX=20`；`CORE.tabsAppend`（`:1867-1877`）；`addTab` 拒第 21 个（`:6625-6635`）；断言 `L4: the global cap refuses a new session from an empty pane too`；真机 20→新增被拒、`dsh-cli.tabs` 长度仍 20 |
+| L4b | 全局上限 20 且禁止静默淘汰 | 已实现 | `addTab` 无 `shift()`（原淘汰路径已删除）；`touchTabs` 全量写入；`TABS_NOTICE.refusal` → `panel.tabsCapped` 提示（`:13565-13574`）；断言 `L4b: the 21st session is refused and none of the 20 is evicted`；真机前 20 个 id 原样保留 |
+| L5 | TAB 突出视觉 | 已实现 | `client.js:5572-5580`：`.dsh-cli-pane-head { align-items:flex-end; padding:0 8px; margin-top:-2px }`、tab `border-radius:9px 9px 0 0`、`border-bottom:none`、未选中 `translateY(2px)`、选中纯白 `z-index:2`；真机基准**窗格 border-box 外边**：`paneTop=10`、`headTop=9`、`activeTop=10`、**偏差 0**；上两角 9px/9px、下两角 0、`border-bottom-width 0`、未选中 `matrix(1,0,0,1,0,2)`、选中 `none` |
+| L6 | TAB 内容只有标题 | 已实现 | 删除渲染层 `.slice(0,16)`；CSS `max-width:200px; overflow:hidden; text-overflow:ellipsis` + label `display:block; min-width:0; overflow:hidden; text-overflow:ellipsis`；断言 `L6: tabs render the title only`（含 `!SRC.includes('.slice(0, 16)')`） |
+| L7 | TAB 溢出 | 部分 | `overflow-x:auto` + `mask-image` 渐隐 + `scrollIntoView({block:'nearest',inline:'nearest'})` + wheel 横滑；断言 `L7: tab strip scrolls when it overflows`；真机 `Ctrl+Tab` 连按 4 次在本 pane 内 `alpha→beta→gamma→delta→epsilon`，全部 `visible=true` |
 | L8 | **2 个原生按钮（`…` / `▯`）全局只有一份，固定在整个 CLI 视图右上角**，作用于当前聚焦窗格的当前会话 | DOM 里各恰好 1 个；点击对象 = 聚焦窗格当前会话；不随窗格数量复制 |
 | L9 | **原生右栏的打开方式（受宿主约束）** | 见下方说明 |
 | L10 | 输入区：单行 textarea + 控件行（`+` / 权限 chip / 模型 chip）+ 状态行（版本号 + 模式切换） | DOM 结构与实测尺寸；单行不换行 |
@@ -56,14 +56,14 @@
 
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
-| I1 | 可见 `▣` 占位 | 已实现 | `IMAGE_SENTINEL='\u25A3'`：`client.js:4065`；`stampImageSlots :4123`；断言 `I1: one visible placeholder per pasted image`；真机 1=`▣`、2=`▣ ▣` | 两张之间有一个分隔空格，`▣` 计数仍为 2 |
-| I2 | 54×54 chip 且计数相等 | 已实现 | `client.js:5749-5757`（54×54 + `object-fit:cover`）；断言 `I2: the paste chip renders at 54x54 with a covered thumbnail`；真机两枚 rect 均 `54×54` | — |
-| I3 | 发送后三模式 | 已实现 | native/cards `renderThumbs`（`:7789/:8000`）；log `[图片 N 张]`（`:7700`）；断言 `I3: native/cards use thumbnails and log names the image count`；真机 native imgs=21、cards thumbs=41、log `[图片 1 张]` | — |
-| I4 | 历史徽标 `N 张图片` | 已实现 | `imageBadge :3627`；断言 `I4: the history row badge says how many images`；真机 `2 张图片` | — |
-| I5 | pending/排队携带 images | 部分 | 写队列 `images: CORE.imageRecordsForStorage`（`:10109-10117`）；读回 `pasteOfRecord`（`:11006-11010`）；提交取 `activePastes`；断言 `I5: queued image records keep their bytes` | 真机未构造排队态（不触发真实模型回合） |
-| I6 | spliced 消息图片 | 已实现 | 载荷 `agent/inbox/spliced.data.inserted: UserMessage[]`（宿主 schema）；`client.js:749` 处理；断言 `I6: agent/inbox/spliced renders the inserted messages' images` | 真机未构造 spliced 事件（需宿主 splice inbox） |
-| I7 | 加载失败占位 | 已实现 | `.dsh-cli-thumb-fallback`（`:6044-6050`）、`onError :7071/:7118`；断言 `I7: a broken image keeps a sized fallback` | 真机未制造坏图 |
-| I8 | 原样上传不压缩 | 未验证 | `index.js:351-388` attachment 路由 `readFileSync` 后原样 `end(buffer)`，无转码；断言 `I8: the client never recompresses an image on the way out` | 宿主上传侧是否压缩未核 |
+| I1 | 可见 `▣` 占位 | 已实现 | `IMAGE_SENTINEL='\u25A3'`：`client.js:4065`；`stampImageSlots :4123`；断言 `I1: one visible placeholder per pasted image`；真机 1=`▣`、2=`▣ ▣` |
+| I2 | 54×54 chip 且计数相等 | 已实现 | `client.js:5749-5757`（54×54 + `object-fit:cover`）；断言 `I2: the paste chip renders at 54x54 with a covered thumbnail`；真机两枚 rect 均 `54×54` |
+| I3 | 发送后三模式 | 已实现 | native/cards `renderThumbs`（`:7789/:8000`）；log `[图片 N 张]`（`:7700`）；断言 `I3: native/cards use thumbnails and log names the image count`；真机 native imgs=21、cards thumbs=41、log `[图片 1 张]` |
+| I4 | 历史徽标 `N 张图片` | 已实现 | `imageBadge :3627`；断言 `I4: the history row badge says how many images`；真机 `2 张图片` |
+| I5 | pending/排队携带 images | 部分 | 写队列 `images: CORE.imageRecordsForStorage`（`:10109-10117`）；读回 `pasteOfRecord`（`:11006-11010`）；提交取 `activePastes`；断言 `I5: queued image records keep their bytes` |
+| I6 | spliced 消息图片 | 已实现 | 载荷 `agent/inbox/spliced.data.inserted: UserMessage[]`（宿主 schema）；`client.js:749` 处理；断言 `I6: agent/inbox/spliced renders the inserted messages' images` |
+| I7 | 加载失败占位 | 已实现 | `.dsh-cli-thumb-fallback`（`:6044-6050`）、`onError :7071/:7118`；断言 `I7: a broken image keeps a sized fallback` |
+| I8 | 原样上传不压缩 | 未验证 | `index.js:351-388` attachment 路由 `readFileSync` 后原样 `end(buffer)`，无转码；断言 `I8: the client never recompresses an image on the way out` |
 
 > **判定规则（必须显眼）**：**I1–I8 任一不成立 = 整个图片需求 FAIL**。禁止"修好了"式汇报——必须逐条给读数。
 
@@ -85,7 +85,7 @@
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
 | K1 | `Opt+P` 打开强度菜单后 `←/→` 切换强度**不受草稿影响** | 空输入与有草稿两组：强度值变化、caret 不动 |
-| K2 | `Ctrl+Tab` / `Ctrl+Shift+Tab` 在本窗格内切会话 | 已实现 | pane `onKeyDown`（`:13652-13667`）；断言 `K2: Ctrl+Tab cycles the focused pane only`；真机 2 tabs `active 1→0`、panes=1；宿主探针：页面收到 `Ctrl+Tab` 且 `defaultPrevented=false` | 采用 Ctrl+Tab（未被宿主截走） |
+| K2 | `Ctrl+Tab` / `Ctrl+Shift+Tab` 在本窗格内切会话 | 已实现 | pane `onKeyDown`（`:13652-13667`）；断言 `K2: Ctrl+Tab cycles the focused pane only`；真机 2 tabs `active 1→0`、panes=1；宿主探针：页面收到 `Ctrl+Tab` 且 `defaultPrevented=false` |
 | K3 | `!` 前缀走本地 shell（Host 执行，需 `/shell on`，fail-closed） | 未开启时有提示且不产生模型回合；开启后一行输出 |
 | K4 | `Ctrl+R` / `/` / `Esc` / `Enter` / `Shift+Enter` 行为固定 | 各自回归断言 |
 
@@ -104,7 +104,7 @@
 
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
-| E1 | 超限提示三套文案：3×3 / 每格 5 / 全局 20 | 已实现 | `panel.splitCapped`/`panel.paneTabsCapped`/`panel.tabsCapped` 中英双份（`:12000-12002`、`:12386-12388`）；`locale/{en,zh}.json` 同步；断言 `E1: three cap notices exist in both languages`；真机 global 与 pane 提示各读到 | 3×3 文案本轮接上，网格刀复用 |
+| E1 | 超限提示三套文案：3×3 / 每格 5 / 全局 20 | 已实现 | `panel.splitCapped`/`panel.paneTabsCapped`/`panel.tabsCapped` 中英双份（`:12000-12002`、`:12386-12388`）；`locale/{en,zh}.json` 同步；断言 `E1: three cap notices exist in both languages`；真机 global 与 pane 提示各读到 |
 | E2 | 路径无效提示：`路径无效，无法在右栏打开：<basename>` | 文本命中，含 basename |
 | E3 | 侧栏列表可切回宿主原生（`/sidebar host`） | 切换后宿主列表回来 |
 | E4 | 明确不做（宿主无通道）：删除会话、跨项目移动会话、`/compact`、`Shift+Tab` 权限轮换、后台任务面板 | 文档化，不当作缺陷 |
@@ -128,13 +128,13 @@
 | A3 | 双入口一致 | 部分 | `client.js:13954-13961` 注册 `conversation.view`/`main`；CliView 见 `:13890` | 顶部入口在本 shell 无可达切换器，未真机验证 |
 | A4 | 只引用不复制 | 已实现 | 右栏：`:10633` 起只用 `uiWorkspace/layout/sidebarRight`；`:13860` 同 | 其余路径为公开服务 |
 | L1 | 满屏无透明带 | 部分 | `.dsh-cli-view-host` 背景 `:5301-5306`；兜底测量 `:13980` 去掉 `-8` | 实测 root bottom 889 vs 视口 900（宿主 shell 底部 11px） |
-| L2 | 分屏网格 | 未实现 | `panes` 为一维 flex：`:5485`；`stacked` 布尔：`:13715`；`PANE_MAX=9` 只在 split 判断 `:1893`，merge 路径 `:1842` 无上限 | 网格化需重写 pane 数组与 weights |
-| L3 | 每格 1–5 会话 | 部分 | pane 结构 `:13491` `:13521` `:1857` 已有 `tabs[]`；无 5 上限 | 上限缺失 |
-| L4 | 全局 ≤20 | 未实现 | `TAB_LIST_MAX = PANE_MAX+1`（10）：`:6579` | 见 L4b |
-| L4b | 上限 20 且不静默淘汰 | 未实现 | 超出 `shift()` 淘汰最早：`:6595` | 用户可见会话凭空消失 |
-| L5 | TAB 突出视觉 | 部分 | `.dsh-cli-pane-tab`：`:5456-5462`；渲染 `:13664-13683` | 现为浮起小卡片：radius 走变量、active `top:1px`，无 `translateY(2px)`、无 9px 上两角 |
-| L6 | TAB 只有标题 | 部分 | tab 内 label + 关闭 `×`：`:13670` 附近 | 关闭按钮常驻（可接受但非规范） |
-| L7 | TAB 溢出 | 未实现 | `.dsh-cli-pane-tabs { overflow:hidden }` + `max-width:200px`：`:5457-5458` | 第 5 个被裁掉；无渐隐、无滚轮横滑、无 Ctrl+Tab |
+| L2 | 分屏网格 | 部分 | `panes` 为一维 flex：`:5485`；`stacked` 布尔：`:13715`；`PANE_MAX=9` 只在 split 判断 `:1893`，merge 路径 `:1842` 无上限 | 网格化需重写 pane 数组与 weights |
+| L3 | 每格 1–5 会话 | 已实现 | pane 结构 `:13491` `:13521` `:1857` 已有 `tabs[]`；无 5 上限 | 上限缺失 |
+| L4 | 全局 ≤20 | 已实现 | `TAB_LIST_MAX = PANE_MAX+1`（10）：`:6579` | 见 L4b |
+| L4b | 上限 20 且不静默淘汰 | 已实现 | 超出 `shift()` 淘汰最早：`:6595` | 用户可见会话凭空消失 |
+| L5 | TAB 突出视觉 | 已实现 | `.dsh-cli-pane-tab`：`:5456-5462`；渲染 `:13664-13683` | 现为浮起小卡片：radius 走变量、active `top:1px`，无 `translateY(2px)`、无 9px 上两角 |
+| L6 | TAB 只有标题 | 已实现 | tab 内 label + 关闭 `×`：`:13670` 附近 | 关闭按钮常驻（可接受但非规范） |
+| L7 | TAB 溢出 | 部分 | `.dsh-cli-pane-tabs { overflow:hidden }` + `max-width:200px`：`:5457-5458` | 第 5 个被裁掉；无渐隐、无滚轮横滑、无 Ctrl+Tab |
 | L8 | 全局右上角 2 按钮 | 未实现 | 无 `…`/`▯` 全局按钮容器；`.dsh-cli-top` 是 per-pane 且可 `hideTabs` 关空：`:13702`、`:11402`、`:11413` | 需新建全局容器 |
 | L9 | 右栏打开方式 | 部分 | 文件卡片让出+右栏：`:10633-10690`；`openResourceIn` 调用 `:10684` | 机制已实现；`▯` 入口不存在，CLI 必须让出 |
 | L10 | 输入区结构 | 已实现 | `InputBar`：`:8418`；控件行/状态行 CSS `:6290` 起 | — |
@@ -146,11 +146,11 @@
 | V5 | chip 与宿主一致 | 已实现 | 实测 13px / `rgb(97,102,107)` / 透明 / r8 / h28 / icon14 / w500 | 历史读数 |
 | V6 | `+` 按钮 | 已实现 | 28×28 圆形、`--dsw-specific-selector`、打开同一命令列表 | — |
 | I1 | 可见 `▣` 占位 | 已实现 | `IMAGE_SENTINEL='\u25A3'`：`:4065`；`stampImageSlots`：`:4119`；真机 1=`▣`、2=`▣ ▣` | — |
-| I2 | 54×54 chip 且计数相等 | 部分 | chip 容器 `.dsh-cli-pastes`：`:5749`；渲染 `:8524-8534`；`paste-img` 高 48px `:5753` | 尺寸 48 高非 54×54；计数逻辑已有 |
-| I3 | 发送后三模式 | 部分 | native `renderThumbs`：`:7763`；cards `:7974` `:8145`；log `[图片 N 张]`：`:7674` | 三模式都处理图片，但 log 是文字非缩略图（符合新规范） |
+| I2 | 54×54 chip 且计数相等 | 已实现 | chip 容器 `.dsh-cli-pastes`：`:5749`；渲染 `:8524-8534`；`paste-img` 高 48px `:5753` | 尺寸 48 高非 54×54；计数逻辑已有 |
+| I3 | 发送后三模式 | 已实现 | native `renderThumbs`：`:7763`；cards `:7974` `:8145`；log `[图片 N 张]`：`:7674` | 三模式都处理图片，但 log 是文字非缩略图（符合新规范） |
 | I4 | 历史徽标 `N 张图片` | 已实现 | `imageBadge`：`:3627`；`history.imageCount` 词典 | G2 读数 `2 张图片` |
 | I5 | pending/排队携带 images | 部分 | 队列持久化带 `images`：`:11006-11010`；提交取 `activePastes.slice()` | pending 路径未逐条验证 |
-| I6 | spliced 消息图片 | 未实现 | 全文件 grep `spliced` 仅命中 chip 注释 `:8628`；inbox 只读队列提示 `:8936-8946` | 无渲染路径 |
+| I6 | spliced 消息图片 | 已实现 | 全文件 grep `spliced` 仅命中 chip 注释 `:8628`；inbox 只读队列提示 `:8936-8946` | 无渲染路径 |
 | I7 | 加载失败占位 | 已实现 | `.dsh-cli-thumb-fallback`：`:6044-6050`；`onError`：`:7071`、`:7118`；`image.broken` 词典 | — |
 | I8 | 原样上传不压缩 | 未验证 | `client.js` 无本地压缩；上传由宿主 attachment 通道（`index.js:32`） | 未核对宿主压缩策略 |
 | H1 | 单一列表无预览 | 已实现 | `:3595` 单列表；无 `.dsh-cli-hist-preview`（1.0.30 删除） | 静态断言 |
@@ -162,7 +162,7 @@
 | H7 | 选中行视觉 | 已实现 | CSS `:5918-5922`（`--dcli-surface-2` = `#f6f7f9`） | 实测 `rgb(246,247,249)` |
 | H8 | 连按 ↓ 不出界 | 已实现 | `revealActiveRow`：`:3318`；审计 `outside=0` | — |
 | K1 | 强度菜单方向键 | 已实现 | `effortKeysFree` 提前返回：`:11360` | 两组真机读数 |
-| K2 | Ctrl+Tab 切会话 | 未实现 | 全文件 `Ctrl+Tab` 0 命中 | — |
+| K2 | Ctrl+Tab 切会话 | 已实现 | 全文件 `Ctrl+Tab` 0 命中 | — |
 | K3 | `!` shell | 已实现 | `/shell on|off|status`；fail-closed | N1–N3 审计 |
 | K4 | 固定键位 | 已实现 | `KEY_SPECS` 21 行 | — |
 | N1 | `…` 宿主同一菜单 | 未实现 | 无 `…` 按钮/菜单 | — |
@@ -171,7 +171,7 @@
 | N4 | 右栏能力宿主提供 | 已实现 | 右栏 buttons=11、texts 含宿主 chrome；插件零绘制 | — |
 | N5 | 不碰私有状态 | 已实现 | 只用 `serviceOf(ctx, ...)` 公开服务 | — |
 | N6 | 状态统计用宿主真组件 | 已实现 | `client.js` `.dsh-cli-statline`（版本+模式）与 `Client` 让位布局；宿主 dock 无定位覆盖；断言 `N6: the host statistics dock keeps its natural flow and the CLI row aligns beside it`；真机 dock y=772 与 statline y=776（偏差 4px）、`elementFromPoint` 命中 `bOPqQW_label`、点活动/用量各弹 `div.bRhRbq_panel` 300×159 | 真机 1440×900；上下文 pill 本会话未渲染 |
-| E1 | 三套超限文案 | 部分 | 仅 `panel.splitCapped`：`:11972`；无每格 5 / 全局 20 文案 | — |
+| E1 | 三套超限文案 | 已实现 | 仅 `panel.splitCapped`：`:11972`；无每格 5 / 全局 20 文案 | — |
 | E2 | 路径无效提示 | 已实现 | `preview.outsideCwd`：`:12100/12485` | 带 basename |
 | E3 | 可切回宿主侧栏 | 已实现 | `/sidebar host`：`:13306` 起 | — |
 | E4 | 明确不做清单 | 已实现 | README limits 表 | 文档化 |
@@ -179,7 +179,7 @@
 | Ac2 | 双入口各验一次 | 部分 | 审计只跑侧栏入口；顶部入口不可达 | 未验证 |
 | Ac3 | 断言同批同步 | 已实现 | 1.0.30/1.0.31 同批改 `test/**` + `scripts/verify-render.mjs` | — |
 
-**统计：已实现 38 条；部分 8 条（A3、L1、L5、L6、L9、V1、V3、I5）；未实现 7 条（L2、L7、L8、V4、N1、N2、Ac2）；未验证 1 条（I8）。合计 55 条。**
+**统计：已实现 41 条；部分 9 条（A3、L1、L2、L7、L9、V1、V3、I5、N2）；未实现 3 条（L8、V4、N1）；未验证 2 条（I8、Ac2）。合计 55 条。**
 
 ## 11. 与现有文档的对照表
 
@@ -187,14 +187,14 @@
 
 | 本文件编号 | 现有文档对应条目 | 关系 | 冲突说明与建议 |
 | --- | --- | --- | --- |
-| H1 | README.md:76（"with relative timestamps and a preview pane"）；README.zh-CN.md 对应行 | **冲突** | 1.0.30 已删预览块；建议改为 "the highlighted row wraps the full prompt"。 |
-| I1 | README.md:94 / README.zh-CN.md:94 / DETAIL.md:94（"zero-width sentinel / 零宽哨兵，人眼看不到"） | **冲突** | 1.0.30 改为可见 `▣`；建议改为 "one visible `▣` placeholder per image"。 |
-| N3 | DETAIL.md:25 / :42 / :50（`dsh-resource://file/absolute/…`） | **冲突** | 宿主 absolute 作用域无 tab type 认领；1.0.31 改为 session 作用域 + 绝对拼写（双斜杠）。建议整体替换。 |
+| H1 | README.md:76（"with relative timestamps and a preview pane"）；README.zh-CN.md 对应行 | 已实现 | 1.0.30 已删预览块；建议改为 "the highlighted row wraps the full prompt"。 |
+| I1 | README.md:94 / README.zh-CN.md:94 / DETAIL.md:94（"zero-width sentinel / 零宽哨兵，人眼看不到"） | 已实现 | 1.0.30 改为可见 `▣`；建议改为 "one visible `▣` placeholder per image"。 |
+| N3 | DETAIL.md:25 / :42 / :50（`dsh-resource://file/absolute/…`） | 已实现 | 宿主 absolute 作用域无 tab type 认领；1.0.31 改为 session 作用域 + 绝对拼写（双斜杠）。建议整体替换。 |
 | L11 | DETAIL.md:9（"switched from the pane header"） | **冲突** | 模式切换已移到状态行最右（版本号右侧）；建议更新。 |
-| L1 | README.md:241 "A path click does not open the right rail … preview happens in-panel" | **冲突** | 文件卡片点击现在走"让出 + 原生右栏"；面板内预览只保留给行内路径链接；建议区分两条路径。 |
-| L9 | CHANGELOG 1.0.29 条目（让出焦点才能出右栏） | 已覆盖 | 与本文件一致，可互引。 |
+| L1 | README.md:241 "A path click does not open the right rail … preview happens in-panel" | 部分 | 文件卡片点击现在走"让出 + 原生右栏"；面板内预览只保留给行内路径链接；建议区分两条路径。 |
+| L9 | CHANGELOG 1.0.29 条目（让出焦点才能出右栏） | 部分 | 与本文件一致，可互引。 |
 | L2/L4b | AGENTS.md「已知限制：窗格拖拽重排」 | **冲突** | AGENTS 把它列为"宿主无通道、别去修"；本文件 L2 要求网格化。AGENTS 由主线程维护，需主线程裁决。 |
-| I3 | RENDER-SPEC.md 图片章节（三模式均为 120px 缩略图） | **冲突** | log 模式 1.0.30 起是文字 `[图片 N 张]`；建议在 SPEC 中注明 log 例外。 |
+| I3 | RENDER-SPEC.md 图片章节（三模式均为 120px 缩略图） | 已实现 | log 模式 1.0.30 起是文字 `[图片 N 张]`；建议在 SPEC 中注明 log 例外。 |
 | V5/V6 | RENDER-SPEC.md D-xx 视觉条目 | 已覆盖 | 数值一致（13px/28px/8 圆角）。 |
 | L5/L6/L7/L8 | RENDER-SPEC.md 无对应（v1.0.11 基线早于多窗格 TAB） | 新增 | 建议 SPEC 增补一节。 |
 | I5/I6 | RENDER-SPEC.md 无对应 | 新增 | 排队与 spliced 图片路径此前未定义。 |

@@ -2557,13 +2557,16 @@ check('K2', 'embed bottom meets composer top, no overlap or gap', async ctx => {
   if (!out.embed || !out.composer || !out.scroll) throw new Missing('embed / composer / scroll body not found')
   const embedComposerGap = out.composer.top - out.embed.bottom
   const scrollEmbedGap = out.embed.bottom - out.scroll.bottom
+  // 1.0.34 (N6): the host composer seat and its statistics dock stay mounted
+  // (the real pills live there); the CLI composer paints over the host input.
+  const hostDock = await ctx.page.evaluate(() => document.querySelectorAll('.dsh-cli-embed [data-slot="conversation.composer.dock"]').length)
   const ok = Math.abs(embedComposerGap) <= 1 && Math.abs(scrollEmbedGap) <= 1
-    && out.hostComposerDisplay === 'none'
+    && out.hostComposerDisplay !== 'none' && hostDock === 1
   return {
     ok,
     measured: `embedBottom=${out.embed.bottom.toFixed(1)} composerTop=${out.composer.top.toFixed(1)} gap=${embedComposerGap.toFixed(1)}px`
       + ` scrollBottom=${out.scroll.bottom.toFixed(1)} scrollGap=${scrollEmbedGap.toFixed(1)}px`
-      + ` hostComposer=${out.hostComposerDisplay} scrollH=${out.scrollClientHeightPx}/${out.scrollHeightPx}`,
+      + ` hostComposer=${out.hostComposerDisplay} hostDock=${hostDock} scrollH=${out.scrollClientHeightPx}/${out.scrollHeightPx}`,
   }
 })
 

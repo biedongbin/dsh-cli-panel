@@ -2571,8 +2571,9 @@ expect('L5: tabs sit flush on the pane top with only their top corners rounded',
 expect('L6: tabs render the title only',
   SRC.includes('.dsh-cli-pane-tab {')
   && SRC.includes('max-width: 200px;')
-  && SRC.includes('.dsh-cli-pane-tab-label { overflow: hidden; text-overflow: ellipsis; }')
-  && SRC.includes('h(\'span\', { key: \'l\', className: \'dsh-cli-pane-tab-label\''))
+  && SRC.includes('.dsh-cli-pane-tab-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }')
+  && SRC.includes('h(\'span\', { key: \'l\', className: \'dsh-cli-pane-tab-label\'')
+  && !SRC.includes('.slice(0, 16)'))
 expect('L7: tab strip scrolls when it overflows',
   SRC.includes('overflow-x: auto; overflow-y: hidden; scrollbar-width: none;')
   && SRC.includes('mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent)')

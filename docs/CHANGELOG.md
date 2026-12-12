@@ -1,3 +1,14 @@
+## 1.0.38 · TAB 贴顶与标题滚动收尾（L5/L6/L7）（2026-12-12）
+
+- **L5 贴顶 2px**：根因是窗格 `border-top:1px` + head 内容偏移；给 `.dsh-cli-pane-head` 加 `margin-top:-2px`（`client.js:5572`）。真机基准 = **窗格 border-box 外边**：`paneTop=10`、`headTop=9`、`activeTop=10`、**偏差 0**（此前 12 vs 10）。上两角 9px、下两角 0、`border-bottom-width 0`、未选中 `matrix(1,0,0,1,0,2)`、选中 `none`。菜单 `top:36px` 按 head 高度 27px 保持。
+- **L6 去掉 JS 截断**：删除渲染层 `((tabTitles…||id)).slice(0, 16)`，改由 CSS 截断（tab `overflow:hidden; max-width:200px` + label `display:block; min-width:0; overflow:hidden; text-overflow:ellipsis`）。
+- **L7 溢出能力**：`overflow-x:auto` + 右端 mask 渐隐 + active tab `scrollIntoView` + wheel 横滑；真机 `Ctrl+Tab` 在本 pane 内连切 4 次 `alpha→beta→gamma→delta→epsilon`，全部可见；但 fixture 标题为未知会话（显示「未命名」）→ 5 tab 仅 75px/个，**未复现溢出**（`scrollWidth=clientWidth=520`，`scrollLeft=0`），L7 标"部分"。
+- **P1 通过**：600px 窗口 `/status` 由审计脚本的真实路径打开：`overflow-y=auto`、`scrollH=1153`、`clientH=24`、`scrollTop 0→1114`、尾项可见、Escape 关闭、900px 下同样 `auto`。
+- **K2 同步 N6 新语义**：宿主 composer seat 与统计 dock 必须保持挂载（`hostDock=1`），几何判据不变；`scripts/verify-render.mjs` 的 K2 从"seat display none"改为"seat 可见 + dock 存在"。
+- 审计 `--only D,M,K,P`：D1/D2/D3 + M1/M2/M3 + K1–K5 + P1 = **12/12 pass**。
+- 闸门：core 408 / registry 493 / render 486 = **1,387**；`npm run check` exit 0、`check-docs` ok。
+- 提交：`fix: seat the tabs on the pane edge and let the strip scroll`（不 push、不发 tag）。
+
 ## 1.0.37 · TAB 改为凸出样式（L5/L6/L7，部分）（2026-12-12）
 
 - **样式**（`client.js:5573-5580`）：`.dsh-cli-pane-tab` `border-radius: 9px 9px 0 0`、`border-bottom:none`、`transform: translateY(2px)`、半透明白底；`.active` 纯白 + `z-index:2` + `transform:none` + `box-shadow: 0 -2px 6px rgba(0,0,0,.05)`；`.dsh-cli-pane-head` 改 `align-items:flex-end; padding:0 8px`。
