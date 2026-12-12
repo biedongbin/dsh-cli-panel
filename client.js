@@ -5169,8 +5169,13 @@ var KEY_SPECS = [
   {
     id: 'enter',
     surface: ['textarea'],
-    when: (ctx, event) => event.key === 'Enter' && !event.shiftKey && settingsValues()['input.enterBehavior'] === 'send'
-      && !(event.nativeEvent && event.nativeEvent.isComposing),
+    when: (ctx, event) => {
+      if (event.key !== 'Enter' || event.shiftKey) return false
+      if (event.nativeEvent && event.nativeEvent.isComposing) return false
+      // P0: `send` is the default — only an explicit `newline` switches it off,
+      // so a missing/unreadable settings snapshot can never eat Enter.
+      try { return settingsValues()['input.enterBehavior'] !== 'newline' } catch { return true }
+    },
     run: (ctx, event) => {
       const node = event.currentTarget
       const value = node && typeof node.value === 'string' ? node.value : ctx.draft
@@ -5495,7 +5500,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.53'
+    const VERSION = '1.0.54'
 
     // ---------------------------------------------------------------------- css
 
@@ -5730,7 +5735,8 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
   border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; }
 .dsh-cli-csettings:hover { background: var(--dsw-alias-bg-layer-1, #f5f6f8); color: var(--dsw-alias-label-primary); }
 .dsh-cli-csettings svg { width: 15px; height: 15px; }
-.dsh-cli-settings { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.dsh-cli-settings { position: absolute; inset: 0; z-index: 12; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  background: var(--dcli-surface); }
 .dsh-cli-set-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--dcli-border); }
 .dsh-cli-set-close { border: 1px solid var(--dcli-border); background: transparent; border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 11px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
 .dsh-cli-set-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 14px 10px; }
@@ -6872,7 +6878,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     const TABS_NOTICE = { refusal: '' }
     try {
       const saved = JSON.parse(localStorage.getItem(TABS_KEY) || '[]')
-      if (Array.isArray(saved)) TABS.list.push(...saved.filter(id => typeof id === 'string').slice(-settingsValues()['caps.totalTabs']))
+      if (Array.isArray(saved)) {
+        TABS.list.push(...saved.filter(id => typeof id === 'string').slice(-settingsValues()['caps.totalTabs']))
+        // S3c: the stored list is normalised on load, so the cap is observable
+        // even before any tab is added or dropped.
+        try { localStorage.setItem(TABS_KEY, JSON.stringify(TABS.list)) } catch { /* optional */ }
+      }
     } catch {
       // Storage is optional.
     }
@@ -10136,6 +10147,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               const result = await face.command(text)
               if (!life.isAlive()) return
               if (result && result.ok === false) {
+                // P0: a refused command keeps the line in the composer.
+                setDraft(rawDraft)
                 setNotice(`${result.error.code}: ${result.error.message}`)
               } else if (result && result.value && result.value.matched === false) {
                 setNotice(t('cmd.unknown', { name: text.split(/\s+/)[0] }))
@@ -10167,12 +10180,18 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               for (const image of activePastes) parts.push(CORE.imagePartOf(image))
               const result = await face.prompt(parts, 'queue')
               if (!life.isAlive()) return
-              setPastes([])
               if (result && result.ok === false) {
+                // P0: a rejected send must not eat the draft (text + chips).
+                setDraft(rawDraft)
+                setPastes(activePastes)
                 setNotice(`${result.error.code}: ${result.error.message}`)
+                return
               }
+              setPastes([])
             }
           } catch (reason) {
+            // P0: a thrown send restores the draft too.
+            setDraft(rawDraft)
             setNotice(String(reason && reason.message || reason))
           }
         }
@@ -10240,6 +10259,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         function historyEntries() {
           const needle = query.trim().toLowerCase()
           const matches = historyMatches()
+          /** P0: child-agent sessions are not user history. */
+          const sessionOrigin = (() => {
+            try {
+              const store = serviceOf(ctx, 'sessions')
+              const snapshot = store && store.list && typeof store.list.getSnapshot === 'function'
+                ? store.list.getSnapshot() : null
+              const byId = snapshot && snapshot.byId ? snapshot.byId : null
+              return id => (byId && byId[id] && byId[id].origin) || ''
+            } catch { return () => '' }
+          })()
           const projectCwd = summary && summary.cwd ? String(summary.cwd).replace(/\/+$/, '') : ''
           // The Host indexes sessions by directory name, which decodes separators
           // lossily, so compare a collapsed form as well as the raw path.
@@ -10250,6 +10279,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const candidates = []
           for (const hit of remoteHits) {
             if (!hit || typeof hit !== 'object') continue
+            if (sessionOrigin(hit.sessionId) === 'subagent') continue
             const text = String(hit.text || '')
             if (needle !== '' && !text.toLowerCase().includes(needle)) continue
             if (histScope === 'session' && String(hit.sessionId) !== String(sessionId)) continue
@@ -11988,12 +12018,24 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         if (settingsOpen === true) {
           const closeSettings = () => {
             setSettingsOpen(false)
-            setTimeout(() => {
+            // The composer remounts on the next frame; retry for up to ~200ms
+            // instead of racing it with one timeout.
+            let frames = 0
+            const restore = () => {
+              frames += 1
               try {
                 const input = document.querySelector('.dsh-cli-input textarea')
-                if (input && typeof input.focus === 'function') input.focus()
+                if (input && typeof input.focus === 'function') { input.focus(); return }
               } catch { /* focus is best-effort */ }
-            }, 30)
+              if (frames >= 10) {
+                console.warn('[dsh-cli-panel] settings: focus restore failed')
+                return
+              }
+              if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
+              else setTimeout(restore, 20)
+            }
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
+            else setTimeout(restore, 20)
           }
           return h(SettingsPage, {
             t,

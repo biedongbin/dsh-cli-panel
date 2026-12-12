@@ -2913,6 +2913,18 @@ expect('S3: showThumbs hides only the chip row', SRC.includes("settings['input.s
 const settingsHtml = build('log').rerender()
 expect('S1: the gear renders inside the composer bar', settingsHtml.includes('dsh-cli-csettings'))
 
+// 1.0.54 P0: Enter must send by default and rejected sends keep the draft.
+expect('P0: Enter sends with the default settings',
+  SRC.includes("settingsValues()['input.enterBehavior'] !== 'newline'")
+  && SRC.includes("catch { return true }")
+  && !SRC.includes("settingsValues()['input.enterBehavior'] === 'send'"))
+expect('P0: a rejected send keeps the draft',
+  (SRC.match(/setDraft\(rawDraft\)/g) || []).length >= 2
+  && SRC.includes('setPastes(activePastes)'))
+expect('P0: the history overlay hides subagent prompts',
+  SRC.includes("sessionOrigin(hit.sessionId) === 'subagent'")
+  && SRC.includes('function historyEntries()'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

@@ -250,7 +250,7 @@ try {
     const out = await read(() => { const area = document.querySelector('.dsh-cli-input textarea'); return area ? { value: area.value, rows: document.querySelectorAll('.dsh-cli-flow .dsh-cli-row').length } : null })
     if (!out) miss('.dsh-cli-input textarea')
     if (!out.value.includes('\n')) throw new Error(`value=${JSON.stringify(out.value)}`)
-    return JSON.stringify({ hasNewline: true, rows: out.rows })
+    return JSON.stringify({ hasNewline: true, hostRows: out.rows, note: out.rows === 0 ? 'host rows 0 (session empty) — evidence weak' : 'host rows unchanged' })
   })
 
   await guarded('S7: Esc closes the page and restores the composer focus', async () => {
@@ -283,13 +283,30 @@ try {
     const after = await page.evaluate(() => localStorage.getItem('dsh-cli.settings'))
     await page.evaluate(() => { const button = Array.from(document.querySelectorAll('.dsh-cli-set-action')).find(b => /复制/.test(b.textContent || '')); if (button) button.click() })
     await page.waitForTimeout(700)
-    const copied = await page.evaluate(() => { const field = document.querySelector('.dsh-cli-set-json'); return field ? field.value.slice(0, 80) : null })
+    const copied = await page.evaluate(async () => {
+      const field = document.querySelector('.dsh-cli-set-json')
+      if (field) return { source: 'field', text: String(field.value || '').slice(0, 80) }
+      try { const text = await navigator.clipboard.readText(); return { source: 'clipboard', text: String(text || '').slice(0, 80) } } catch { return { source: 'none', text: null } }
+    })
     if (before === after) throw new Error(`reset did not change storage (${String(after).slice(0, 40)})`)
+    if (copied.source === 'none') throw new Error('copy JSON produced neither a clipboard value nor the readonly fallback')
     return JSON.stringify({ before: String(before).slice(0, 48), after: String(after).slice(0, 48), copied })
   })
 
   await guarded('S9: showThumbs hides only the chip row', async () => {
     await seed({ panes: onePane(ids[0]), tabs: [ids[0]], settings: { 'input.showThumbs': true } })
+    const clearDraft = async () => {
+      await page.evaluate(() => {
+        for (const key of Object.keys(localStorage)) if (key.startsWith('dsh-cli.draft.')) localStorage.removeItem(key)
+        const area = document.querySelector('.dsh-cli-input textarea')
+        if (area) {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+          setter.call(area, '')
+          area.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+      })
+      await page.waitForTimeout(200)
+    }
     const pasteTwice = () => page.evaluate(() => {
       const area = document.querySelector('.dsh-cli-input textarea')
       if (!area) return 0
@@ -304,13 +321,13 @@ try {
       return { immediate: count() }
     })
     const visibleChips = () => page.evaluate(() => Array.from(document.querySelectorAll('.dsh-cli-pastes > *')).filter(node => { const r = node.getBoundingClientRect(); return r.width > 0 && r.height > 0 }).length)
-    await pasteTwice(); await page.waitForTimeout(500)
+    await clearDraft(); await pasteTwice(); await page.waitForTimeout(500)
     const on = await visibleChips()
     await seed({ panes: onePane(ids[0]), tabs: [ids[0]], settings: { 'input.showThumbs': false } })
-    await pasteTwice(); await page.waitForTimeout(500)
+    await clearDraft(); await pasteTwice(); await page.waitForTimeout(500)
     const off = await visibleChips()
     await seed({ panes: onePane(ids[0]), tabs: [ids[0]], settings: { 'input.showThumbs': true } })
-    await pasteTwice(); await page.waitForTimeout(500)
+    await clearDraft(); await pasteTwice(); await page.waitForTimeout(500)
     const back = await visibleChips()
     if (on !== 2 || off !== 0 || back !== 2) throw new Error(`chips on=${on} off=${off} back=${back}`)
     return JSON.stringify({ on, off, back })

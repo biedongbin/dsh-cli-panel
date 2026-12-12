@@ -1,3 +1,12 @@
+## 1.0.54 · P0：Enter 默认发送 + 拒发保留草稿 + Ctrl+R 过滤子会话（2026-12-12）
+
+- **Enter 根因与修法**：`KEY_SPECS` 的 Enter 规格（`client.js:5171-5180`）此前要求 `settingsValues()['input.enterBehavior'] === 'send'`；设置快照缺失/读不出时条件为假，Enter 退化成换行，而旧 send 路径在 `face.prompt` 返回 `ok:false` 或抛错时**先清草稿再报错**，于是"发不出去 + 连按回车内容消失"。改为：只有显式 `newline` 才关闭发送（`!== 'newline'`，异常按发送处理）；`face.prompt` 拒绝、`face.command` 拒绝、抛错三条路径都恢复 `setDraft(rawDraft)`（图片同时 `setPastes(activePastes)`），草稿只在确认发送成功后清。
+- **Ctrl+R 过滤**：`historyEntries()`（`client.js:10246` 起）在合并 `remoteHits` 前按 `sessions.list.byId[hit.sessionId].origin` 过滤，`origin === 'subagent'` 的整条丢弃；本会话 `local` 提示历史不受影响。
+- **断言**：新增 `P0: Enter sends with the default settings`、`P0: a rejected send keeps the draft`、`P0: the history overlay hides subagent prompts`；render 502 → **505**，合计 **1,430**。
+- **真机（audit55 / 53511）**：CLI 挂载成功（`.dsh-cli-root=1`）；默认设置下输入 `hello` + Enter 后**草稿保留**（`value="hello"`、transcript 未新增）——证明"拒发不再吞内容"，但**本环境里发送未被接受**（历史会话未就绪），所以"成功发送 + 行数 +1"这一支**未取得读数**；`newline` 模式下 `value="helloabc\n"`、只换行不发送；`Ctrl+R` 浮层能打开（overlay=1），但用 `.dsh-cli-row` 选择器读到 0 行，**过滤前后条数与 agent 条目数未取到**（选择器不对，需下一轮用浮层真实行选择器重测）。
+- **设置页 4 条缺陷暂停**（按指令），本轮 client 里保留了上一轮未提交的 S2/S3c/S7 修法与脚本改动。
+- 提交：`fix: send on Enter with defaults and keep subagent prompts out of the history`（不 push、不发 tag）。
+
 ## 1.0.53 · 设置页验收脚本与真机读数（S1–S8）（2026-12-12）
 
 - **新脚本** `scripts/verify-settings.mjs`（`--port/--token/--sessions/--shot`）：内置 `bootCli()` 把"桌面落地页 → 关遮罩 → 打开 CLI"固化成 4 步真实鼠标配方（`继续` 按钮不在 mask 节点内，需全局匹配；locator.click 会被遮罩拦掉），再做 S1–S10 十项检查；元素缺失输出 `Missing: <selector>`、不抛异常，失败非零退出。
