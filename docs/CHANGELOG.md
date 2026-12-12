@@ -1,3 +1,13 @@
+## 1.0.39 · 视图级 chrome：宿主 `…` 菜单 + 右栏按钮（L8/N1/N2，部分）（2026-12-12）
+
+- **挂载点**：新增 `.dsh-cli-view` 包裹层 + `.dsh-cli-chrome`（`client.js:5607-5614`），在 `CliMulti` 的 pane map **之外**渲染一次（`:13933-13990`），保证任何窗格数下只有一份；kit 通过 `readEmbedKit()` 取得，`sessionId` 取 `PANEL_CTX.get(activePanelId)` 的当前会话，回落首个有 active 的 pane。
+- **`…`（N1）**：直接 `kit.renderFactorySlot('contextMenu.button', {target:{kind:'sessionHeader',value:{sessionId}}, label:t('chrome.more'), className:'dsh-cli-chrome-btn', size:'sm'})`，即宿主原生按钮 + 宿主菜单；真机点开 portal，items = `复制会话为 Markdown` / `下载 Session 日志` / `反馈`（本构建未注册「在应用中打开」），`aria-haspopup=menu`、`aria-expanded false→true`。
+- **`▯`（N2）**：按钮 + `aria-pressed` 已实现，点击路径为 `uiWorkspace.openSession(sid)` → `layout.openRightbar(true,false)`，关闭走 `layout.closeRightbar()`；**真机点击未生效**（cliRoots 仍 1、右栏宽 0、visibleDesc=0），handler 的 catch 把错误吞掉，未定位到具体缺什么；未回滚（无回归，`…` 可用）。
+- **位置与不挡 TAB**：`… (1372,2) 28×22`、`▯ (1406,2) 22×22`（view 右边 1440、顶 2）；两钮 `elementFromPoint` 命中自身；最右 pane 的 TAB 中心命中 `.dsh-cli-pane-tab-label`。
+- **断言**：新增 `L8: the chrome renders one more-button and one rightbar-button at any pane count`、`N1: the more button renders the host context menu factory`；core 408 / registry 493 / render **488** = **1,389**。
+- **未完成**：`▯` 打开/关闭右栏真机未通过；菜单缺「在应用中打开」；`aria-expanded` 关闭态与 Escape 后 bodyChildren 未完全归位（6→5）。
+- 提交：`feat: mount the host more-menu and rightbar buttons in the view chrome`（不 push、不发 tag）。
+
 ## 1.0.38 · TAB 贴顶与标题滚动收尾（L5/L6/L7）（2026-12-12）
 
 - **L5 贴顶 2px**：根因是窗格 `border-top:1px` + head 内容偏移；给 `.dsh-cli-pane-head` 加 `margin-top:-2px`（`client.js:5572`）。真机基准 = **窗格 border-box 外边**：`paneTop=10`、`headTop=9`、`activeTop=10`、**偏差 0**（此前 12 vs 10）。上两角 9px、下两角 0、`border-bottom-width 0`、未选中 `matrix(1,0,0,1,0,2)`、选中 `none`。菜单 `top:36px` 按 head 高度 27px 保持。

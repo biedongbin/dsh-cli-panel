@@ -29,7 +29,7 @@
 | L5 | TAB 突出视觉 | 已实现 | `client.js:5572-5580`：`.dsh-cli-pane-head { align-items:flex-end; padding:0 8px; margin-top:-2px }`、tab `border-radius:9px 9px 0 0`、`border-bottom:none`、未选中 `translateY(2px)`、选中纯白 `z-index:2`；真机基准**窗格 border-box 外边**：`paneTop=10`、`headTop=9`、`activeTop=10`、**偏差 0**；上两角 9px/9px、下两角 0、`border-bottom-width 0`、未选中 `matrix(1,0,0,1,0,2)`、选中 `none` |
 | L6 | TAB 内容只有标题 | 已实现 | 删除渲染层 `.slice(0,16)`；CSS `max-width:200px; overflow:hidden; text-overflow:ellipsis` + label `display:block; min-width:0; overflow:hidden; text-overflow:ellipsis`；断言 `L6: tabs render the title only`（含 `!SRC.includes('.slice(0, 16)')`） |
 | L7 | TAB 溢出 | 部分 | `overflow-x:auto` + `mask-image` 渐隐 + `scrollIntoView({block:'nearest',inline:'nearest'})` + wheel 横滑；断言 `L7: tab strip scrolls when it overflows`；真机 `Ctrl+Tab` 连按 4 次在本 pane 内 `alpha→beta→gamma→delta→epsilon`，全部 `visible=true` |
-| L8 | **2 个原生按钮（`…` / `▯`）全局只有一份，固定在整个 CLI 视图右上角**，作用于当前聚焦窗格的当前会话 | DOM 里各恰好 1 个；点击对象 = 聚焦窗格当前会话；不随窗格数量复制 |
+| L8 | **2 个原生按钮（`…` / `▯`）全局只有一份，固定在整个 CLI 视图右上角**，作用于当前聚焦窗格的当前会话 | 部分 | `.dsh-cli-view` + `.dsh-cli-chrome`（`client.js:5607-5614`、`:13933-13990`）渲染在 pane map 之外，单/9 窗格均 `chromeChildren=2`；位置 `… (1372,2) 28×22`、`▯ (1406,2) 22×22`，view 右边 1440；`elementFromPoint` 两钮均命中自身；TAB 中心仍命中 `.dsh-cli-pane-tab-label` | `▯` 打开右栏未生效（见 N2） |
 | L9 | **原生右栏的打开方式（受宿主约束）** | 见下方说明 |
 | L10 | 输入区：单行 textarea + 控件行（`+` / 权限 chip / 模型 chip）+ 状态行（版本号 + 模式切换） | DOM 结构与实测尺寸；单行不换行 |
 | L11 | 模式切换（native/cards/log）在状态行**最右端、版本号右侧**；窄窗收成 `▾` 菜单；`Ctrl+Shift+M` 循环 | 顺序读数；窄窗为菜单；快捷键生效 |
@@ -93,8 +93,8 @@
 
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
-| N1 | `…` = 宿主**同一份**菜单（复制 Markdown / 下载 Session 日志 / 在应用中打开 / 反馈） | 菜单项与宿主一致；非自绘 |
-| N2 | `▯` = 打开宿主原生右栏（`layout.openRightbar`） | 点击后右栏 `visibleDesc > 20` |
+| N1 | `…` = 宿主**同一份**菜单（复制 Markdown / 下载 Session 日志 / 在应用中打开 / 反馈） | 已实现 | `kit.renderFactorySlot('contextMenu.button', {target:{kind:'sessionHeader',value:{sessionId}},label:t('chrome.more'),className:'dsh-cli-chrome-btn',size:'sm'})`（`:13947-13954`）；真机点开宿主 portal：rect (1253,28) 175×117，items = `复制会话为 Markdown` / `下载 Session 日志` / `反馈`，`aria-haspopup=menu`、`aria-expanded false→true` | **菜单只有 3 项**：本会话/本构建未注册「在应用中打开」（无可用候选） |
+| N2 | `▯` = 打开宿主原生右栏（`layout.openRightbar`） | 部分 | 按钮渲染与 `aria-pressed` 已实现（`:13955-13988`）；点击路径 = `uiWorkspace.openSession(sid)` → `layout.openRightbar(true,false)` | **真机 FAIL**：点击后 `cliRoots` 仍 1、`[data-rightbar-col]` 宽 0、`visibleDesc=0`；handler 被 catch 静默，未定位是缺服务还是抛错；关闭路径（`closeRightbar`）同样未验证 |
 | N3 | 文件卡片点击 = 在原生右栏打开文件；地址走 `CORE.rightbarAddress`（session 作用域；cwd 外保留绝对拼写并在 sessionId 后补 `/`） | cwd 外路径地址为 `dsh-resource://file/session/<sid>//tmp/x.html`；右栏读到文件 |
 | N4 | 右栏内能力（分栏/单栏/换行/代码视图）全部由宿主提供 | 右栏 chrome 里有宿主按钮；插件无相关 UI |
 | N5 | 不得修改宿主私有状态；只用公开服务（`uiWorkspace.openSession` / `layout.openRightbar` / `sidebarRight.openResourceIn` 等） | 代码审查：不触碰宿主 store 内部字段 |

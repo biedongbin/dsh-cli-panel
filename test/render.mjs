@@ -2580,6 +2580,18 @@ expect('L7: tab strip scrolls when it overflows',
   && SRC.includes("scrollIntoView({ block: 'nearest', inline: 'nearest' })")
   && SRC.includes('node.scrollLeft += event.deltaY'))
 
+// 1.0.39 (L8/N1/N2): one view-level chrome mounting host factories.
+expect('L8: the chrome renders one more-button and one rightbar-button at any pane count',
+  SRC.includes("className: 'dsh-cli-view'")
+  && SRC.includes("className: 'dsh-cli-chrome'")
+  && SRC.includes("key: 'rightbar'")
+  && SRC.includes("dsh-cli-chrome-rightbar")
+  && SRC.includes("'aria-pressed': rightbarOpen ? 'true' : 'false'"))
+expect('N1: the more button renders the host context menu factory',
+  SRC.includes("renderFactorySlot('contextMenu.button'")
+  && SRC.includes("kind: 'sessionHeader'")
+  && SRC.includes("label: t('chrome.more')"))
+
 // M4: the pure core decides cap/move/dedupe, so the same rules are falsifiable
 // without a DOM at all.
 const nineForCore = [

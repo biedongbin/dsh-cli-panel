@@ -5389,7 +5389,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.38'
+    const VERSION = '1.0.39'
 
     // ---------------------------------------------------------------------- css
 
@@ -5600,6 +5600,16 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 /* L2 (1.0.35): the panes are a 3x3 grid. Rows/columns come from the persisted
    layout; every pane is one cell in order. The splitters are a one-dimensional
    concept and stay hidden inside the grid (weights still persist). */
+.dsh-cli-view { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* L8/N1/N2: one view-level chrome at the top-right corner. It is outside the
+   per-pane map, so the host factories get exactly one instance at any pane
+   count. The right side of the first row is free (tabs are left-aligned). */
+.dsh-cli-chrome { position: absolute; top: 2px; right: 12px; z-index: 20; display: flex; align-items: center; gap: 6px; }
+.dsh-cli-chrome-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px;
+  border: 1px solid var(--dcli-border); border-radius: 6px; background: var(--dcli-surface); color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 12px; cursor: pointer; }
+.dsh-cli-chrome-btn:hover { background: var(--dsw-alias-bg-layer-1, #f5f6f8); color: var(--dsw-alias-label-primary); }
+.dsh-cli-chrome-btn[aria-pressed="true"] { color: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }
 .dsh-cli-panes-grid { display: grid; align-content: stretch; grid-template-columns: repeat(var(--dsh-grid-cols, 1), minmax(0, 1fr)); grid-template-rows: repeat(var(--dsh-grid-rows, 1), minmax(0, 1fr)); overflow: hidden; }
 .dsh-cli-panes-grid > .dsh-cli-pane { min-width: 0; min-height: 0; max-width: none; max-height: none; }
 .dsh-cli-panes-grid > .dsh-cli-pane-splitter { display: none !important; }
@@ -12067,6 +12077,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.split': 'split this session into a new pane',
         'panel.addSession': 'add a session to this pane',
         'panel.splitCapped': 'at most 3 rows x 3 columns (9 panes) — this drop was refused',
+        'chrome.more': 'More actions',
+        'chrome.rightbar': 'Right sidebar',
         'panel.paneTabsCapped': 'at most 5 sessions per pane — open another pane or close one first',
         'panel.tabsCapped': 'session limit reached (20) — close some sessions before opening new ones',
         'panel.pickSession': '＋ choose a session',
@@ -12455,6 +12467,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.direction': '在并排与上下叠放之间切换',
         'panel.addSession': '把会话加入这一格',
         'panel.splitCapped': '最多 3 行 × 3 列（9 个窗格），本次拖放已拒绝',
+        'chrome.more': '更多操作',
+        'chrome.rightbar': '右栏',
         'panel.paneTabsCapped': '每个窗格最多 5 个会话，换个窗格开，或先关掉一个',
         'panel.tabsCapped': '会话总数已达 20 个上限，先关掉一些会话再开新的',
         'panel.pickSession': '＋ 选择一个会话',
@@ -13624,6 +13638,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return CORE.recyclePanes(next)
         })
         /** A cap refusal is a visible one-liner, never a silent no-op. */
+        const [rightbarOpen, setRightbarOpen] = React.useState(false)
         const [capNotice, setCapNotice] = React.useState('')
         React.useEffect(() => {
           if (capNotice === '') return undefined
@@ -13931,12 +13946,66 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         if (capNotice !== '') {
           nodes.push(h('div', { key: 'cap-notice', className: 'dsh-cli-panes-notice', role: 'status' }, capNotice))
         }
-        return h('div', {
-          className: `dsh-cli-panes${grid.cols === 1 && grid.rows > 1 ? ' dsh-cli-panes-column' : ''} dsh-cli-panes-grid${panes.length === 1 ? ' dsh-cli-panes-single' : ''}${panes.length >= 3 ? ' dsh-cli-panes-three' : ''}`,
-          'data-grid-rows': String(grid.rows),
-          'data-grid-cols': String(grid.cols),
-          style: { '--dsh-grid-rows': String(grid.rows), '--dsh-grid-cols': String(grid.cols) },
-        }, nodes)
+        // L8/N1: the host `contextMenu.button` factory (root scope) is rendered
+        // once here, outside the pane map, so a nine-pane layout still has one
+        // `…`; its menu items are the host's own registrations.
+        const kit = readEmbedKit()
+        const focusedPanelSession = (() => {
+          try {
+            const entry = PANEL_CTX.get(activePanelId)
+            return entry && typeof entry.session === 'function' ? entry.session() : null
+          } catch { return null }
+        })()
+        const chromeSession = focusedPanelSession
+          || (panes.find(pane => pane && typeof pane.active === 'string') || {}).active
+          || null
+        const moreNode = chromeSession !== null && kit && typeof kit.renderFactorySlot === 'function'
+          ? kit.renderFactorySlot('contextMenu.button', {
+            target: { kind: 'sessionHeader', value: { sessionId: chromeSession } },
+            label: t('chrome.more'),
+            className: 'dsh-cli-chrome-btn',
+            size: 'sm',
+          })
+          : null
+        const chromeNodes = [moreNode]
+        // N2: the rightbar toggle. Opening needs both the layout call and the
+        // session handover (the host only paints rightbar content while no main
+        // panel owns the focus); closing is layout.closeRightbar() alone.
+        chromeNodes.push(h('button', {
+          key: 'rightbar',
+          type: 'button',
+          className: 'dsh-cli-chrome-btn dsh-cli-chrome-rightbar',
+          title: t('chrome.rightbar'),
+          'aria-label': t('chrome.rightbar'),
+          'aria-pressed': rightbarOpen ? 'true' : 'false',
+          onClick: () => {
+            try {
+              const layout = serviceOf(ctx, 'layout')
+              if (!layout) return
+              if (rightbarOpen === true) {
+                if (typeof layout.closeRightbar === 'function') layout.closeRightbar()
+                setRightbarOpen(false)
+                return
+              }
+              if (chromeSession !== null) {
+                const ui = serviceOf(ctx, 'uiWorkspace')
+                if (ui && typeof ui.openSession === 'function') ui.openSession(chromeSession)
+              }
+              if (typeof layout.openRightbar === 'function') layout.openRightbar(true, false)
+              setRightbarOpen(true)
+            } catch { /* the host may not expose the rightbar in this build */ }
+          },
+        }, '▯'))
+        return h('div', { className: 'dsh-cli-view' }, [
+          h('div', { key: 'chrome', className: 'dsh-cli-chrome' }, chromeNodes),
+          h('div', {
+            key: 'panes',
+            className: `dsh-cli-panes${grid.cols === 1 && grid.rows > 1 ? ' dsh-cli-panes-column' : ''} dsh-cli-panes-grid${panes.length === 1 ? ' dsh-cli-panes-single' : ''}${panes.length >= 3 ? ' dsh-cli-panes-three' : ''}`,
+            'data-grid-rows': String(grid.rows),
+            'data-grid-cols': String(grid.cols),
+            style: { '--dsh-grid-rows': String(grid.rows), '--dsh-grid-cols': String(grid.cols) },
+          }, nodes),
+        ])
       }
 
       const GuardedPanel = props => h(EMBED_KIT.Provider, { value: props }, h(CliBoundary, { t }, h(CliMulti, props)))
