@@ -2905,7 +2905,8 @@ expect('S1: the settings button renders a host svg and opens the page',
   SRC.includes("className: 'dsh-cli-csettings'")
   && SRC.includes('M13.0107 7.79377')
   && SRC.includes('onOpenSettings: () => setSettingsOpen(true)')
-  && SRC.includes("if (settingsOpen === true) {"))
+  && SRC.includes('settingsOpen === true')
+  && SRC.includes('h(SettingsPage, {'))
 expect('S2: only the focused pane shows the settings page',
   SRC.includes("const focused = String(activePanelId) === String(panelIdRef.current)")
   && SRC.includes('SETTINGS_UI.listeners.add(listener)'))

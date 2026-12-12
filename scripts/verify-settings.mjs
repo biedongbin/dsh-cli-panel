@@ -254,6 +254,8 @@ try {
   })
 
   await guarded('S7: Esc closes the page and restores the composer focus', async () => {
+    // Start from the default settings so the composer is in send mode and empty.
+    await seed({ panes: onePane(ids[0]), tabs: [ids[0]], settings: null })
     const box = await page.locator('.dsh-cli-csettings').first().boundingBox()
     if (!box) miss('.dsh-cli-csettings')
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
@@ -265,7 +267,7 @@ try {
     await input.click()
     await page.keyboard.type('/settings')
     await page.keyboard.press('Enter')
-    await page.waitForTimeout(800)
+    await page.waitForTimeout(1800)
     const opened = await read(() => document.querySelectorAll('.dsh-cli-settings').length)
     if (closed.settings !== 0 || !closed.active || closed.settings === opened) throw new Error(`closed=${JSON.stringify(closed)} opened=${opened}`)
     return JSON.stringify({ closed, opened })

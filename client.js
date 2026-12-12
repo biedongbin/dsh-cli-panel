@@ -5500,7 +5500,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.54'
+    const VERSION = '1.0.55'
 
     // ---------------------------------------------------------------------- css
 
@@ -12015,41 +12015,26 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           })
         }
 
-        if (settingsOpen === true) {
-          const closeSettings = () => {
-            setSettingsOpen(false)
-            // The composer remounts on the next frame; retry for up to ~200ms
-            // instead of racing it with one timeout.
-            let frames = 0
-            const restore = () => {
-              frames += 1
-              try {
-                const input = document.querySelector('.dsh-cli-input textarea')
-                if (input && typeof input.focus === 'function') { input.focus(); return }
-              } catch { /* focus is best-effort */ }
-              if (frames >= 10) {
-                console.warn('[dsh-cli-panel] settings: focus restore failed')
-                return
-              }
-              if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
-              else setTimeout(restore, 20)
+        const closeSettings = () => {
+          setSettingsOpen(false)
+          // The composer stays mounted underneath; retry for a few frames in
+          // case the overlay unmount lands after the first focus attempt.
+          let frames = 0
+          const restore = () => {
+            frames += 1
+            try {
+              const input = document.querySelector('.dsh-cli-input textarea')
+              if (input && typeof input.focus === 'function') { input.focus(); return }
+            } catch { /* focus is best-effort */ }
+            if (frames >= 10) {
+              console.warn('[dsh-cli-panel] settings: focus restore failed')
+              return
             }
             if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
             else setTimeout(restore, 20)
           }
-          return h(SettingsPage, {
-            t,
-            values: settings,
-            host: {
-              permission: permissionNow,
-              model: modelTitle || modelLabel,
-              mode,
-              onPermission: () => { setSettingsOpen(false); setOverlay('permission') },
-              onModel: () => { setSettingsOpen(false); setCursor(modelCursor()); setOverlay('model') },
-              onMode: selectMode,
-            },
-            onClose: closeSettings,
-          })
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
+          else setTimeout(restore, 20)
         }
         return h(
           'div',
@@ -12191,6 +12176,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }),
           ]),
           settings['input.showStats'] === true ? h(StatusLine, { key: 'statline', t, mode, onSelectMode: selectMode }) : null,
+          settingsOpen === true
+            ? h(SettingsPage, {
+              key: 'settings',
+              t,
+              values: settings,
+              host: {
+                permission: permissionNow,
+                model: modelTitle || modelLabel,
+                mode,
+                onPermission: () => { setSettingsOpen(false); setOverlay('permission') },
+                onModel: () => { setSettingsOpen(false); setCursor(modelCursor()); setOverlay('model') },
+                onMode: selectMode,
+              },
+              onClose: closeSettings,
+            })
+            : null,
         )
       }
 
@@ -12357,6 +12358,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         for (const item of schema) if (!groups.includes(item.group)) groups.push(item.group)
         const [cursor, setCursor] = React.useState(0)
         const [copied, setCopied] = React.useState('')
+        const cursorRef = React.useRef(0)
+        cursorRef.current = cursor
+        const valuesRef = React.useRef(values)
+        valuesRef.current = values
         const change = (item, delta) => {
           if (item.kind === 'bool') { settingsPatch(item.key, values[item.key] !== true); return }
           if (item.kind === 'enum') {
@@ -12379,16 +12384,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }
         const copyJson = () => {
           const text = JSON.stringify(values, null, 2)
-          try {
-            navigator.clipboard.writeText(text).then(() => setCopied(t('settings.copied'))).catch(() => setCopied(text))
-          } catch { setCopied(text) }
+          // The readonly field is the visible, verifiable copy target: it is
+          // populated even when the clipboard write succeeds.
+          setCopied(text)
+          try { navigator.clipboard.writeText(text).catch(() => {}) } catch { /* clipboard is optional */ }
         }
         const hostRows = [
           { key: 'session.permission', name: t('settings.permission'), value: host.permission === undefined ? '—' : String(host.permission), action: host.onPermission },
           { key: 'session.model', name: t('settings.model'), value: host.model === undefined ? '—' : String(host.model), action: host.onModel },
           { key: 'session.mode', name: t('settings.mode'), value: host.mode === undefined ? '—' : String(host.mode), action: () => host.onMode(nextMode(host.mode)) },
         ]
-        return h('div', { className: 'dsh-cli-root dsh-cli-settings', tabIndex: -1, onKeyDownCapture: onKeyDown }, [
+        React.useEffect(() => {
+          const handler = event => { if (!event) return; onKeyDown(event) }
+          document.addEventListener('keydown', handler, true)
+          return () => document.removeEventListener('keydown', handler, true)
+        })
+        return h('div', { className: 'dsh-cli-root dsh-cli-settings', tabIndex: -1 }, [
           h('header', { key: 'head', className: 'dsh-cli-set-head' }, [
             h('b', { key: 't' }, t('settings.title')),
             h('button', { key: 'x', type: 'button', className: 'dsh-cli-set-close', onClick: onClose, title: t('settings.close') }, 'Esc'),

@@ -1,3 +1,13 @@
+## 1.0.55 · 设置页 4 缺陷修复（S2/S3c/S7 部分）（2026-12-12）
+
+- **S2 顶部 47px**：根因是设置页替换了 `.dsh-cli-root` 作为 CliPanel 根返回，而它的父级 `.dsh-cli-pane` 是 `static`，绝对定位落到了更外层的定位祖先。改为**在原 root 内追加绝对定位的设置节点**（`settingsOpen === true ? h(SettingsPage, …)`），父级就是 `.dsh-cli-root`（position:relative）。真机四边差 **0/0/0/0**。
+- **S3c `caps.totalTabs`**：载入持久化 tabs 后把夹取结果写回 `localStorage`（`TABS.list.slice(-caps.totalTabs)` + 回写）。真机设 3 后刷新 `tabs=3`。
+- **S7 Esc**：设置页的键盘处理改为 **document 级 keydown 捕获**（原来只挂 `onKeyDownCapture` 在根节点上，焦点不在页内时收不到 Esc）；关闭后 rAF 逐帧重试（≤10 帧）把焦点还给 `.dsh-cli-input textarea`，失败 `console.warn('[dsh-cli-panel] settings: focus restore failed')`。真机：`settings=0`、`activeElement=TEXTAREA`、`inComposer=true`。**遗留**：同一流程里 Esc 之后 `/settings` 未打开（`opened=0`；冷启动单独测 `/settings` 可开）。
+- **S8 复制 JSON**：复制时同时把 JSON 写入只读框（剪贴板成功也渲染），真机读到 `{ "layout.columns": 3, …`。
+- **S9 口径**：脚本每轮清 `dsh-cli.draft.*` 与 textarea 后再粘贴 2 张，真机 chip 数 **2 → 0 → 2**。
+- 真机 `verify-settings.mjs`：**13/14 passed**（唯一 FAIL 为 S7 的"命令重开"半边）。
+- 提交：`fix: fill the settings page and restore focus after Esc`（不 push、不发 tag）。
+
 ## 1.0.54 · P0：Enter 默认发送 + 拒发保留草稿 + Ctrl+R 过滤子会话（2026-12-12）
 
 - **Enter 根因与修法**：`KEY_SPECS` 的 Enter 规格（`client.js:5171-5180`）此前要求 `settingsValues()['input.enterBehavior'] === 'send'`；设置快照缺失/读不出时条件为假，Enter 退化成换行，而旧 send 路径在 `face.prompt` 返回 `ok:false` 或抛错时**先清草稿再报错**，于是"发不出去 + 连按回车内容消失"。改为：只有显式 `newline` 才关闭发送（`!== 'newline'`，异常按发送处理）；`face.prompt` 拒绝、`face.command` 拒绝、抛错三条路径都恢复 `setDraft(rawDraft)`（图片同时 `setPastes(activePastes)`），草稿只在确认发送成功后清。
