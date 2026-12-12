@@ -1,3 +1,18 @@
+## 1.0.41 · 聚焦窗格描边 + 收尾读数（V4 等）（2026-12-12）
+
+- **V4 聚焦窗格**：不新造焦点系统——在 `activatePanel`（唯一焦点写入口）加 `PANEL_FOCUS_LISTENERS`，每个 `CliPanel` 把自己的 `panelId → paneKey` 注册到 `PANE_OF_PANEL`，`CliMulti` 订阅后给对应 pane 渲染 `data-focused="true"`（`client.js:7034-7050`、`:13820-13824`）。CSS：`.dsh-cli-pane[data-focused="true"] { border-color:#2f6feb; box-shadow:0 0 0 3px rgba(47,111,235,.10) }`（`:5618`）。注：`--dsw-alias-brand-primary` 在本主题解析成近黑（rgb(15,17,21)），故描边用实测品牌蓝字面量 `#2f6feb`。
+- **真机读数（53341 / `/tmp/dsh-close41`）**：
+  - V4：2 pane 时 focused=`b`，b 边框 `rgb(47,111,235)` + `rgba(47,111,235,.1) 0 0 0 3px`，a 为 `rgb(223,227,232)`/`none`；点 a 后 focused=`a`，样式整体转移。
+  - L1：单 pane root 与 pane 同框、`background-color` alpha=**1**（视口左右边距属宿主侧栏/center column，不是 CLI 留白）。
+  - V1：5 个表面（root/content/composer/stats/pane）alpha 全 = 1，`transparent=0/5`。
+  - V3：`gap=4px`（需求 8–12，**不达标**）、`padding=10px`、`border-radius=6px`。
+  - L7：真实会话 5 个 tab，`scrollWidth=789 > clientWidth=520`；点第 5 个 `scrollLeft 0→275`、`right 819.2 ≤ strip 820`；`Ctrl+Tab` 连按 4 次 `scrollLeft 0→156→314` 并保持可见。
+  - 菜单定位：`.dsh-cli-pick` 顶部 **36**、`.dsh-cli-pane-head` 底部 **36** → 不压 TAB 条。
+  - I5：**未验证**（需运行中的 turn 才能排队，本轮未触发模型回合）。
+- **断言**：新增 `V4: the focused pane carries the brand outline`，render 489 → **490**；core 408 / registry 493 = **1,391**。
+- **公开文档修正**：1.0.40 Release notes 曾写"`…` 菜单 3 项、profile 未加载 open-in-app"，第三方复验实测为 **4 项**（含「在应用中打开」）且 `open-in-app` 是 DSH 运行时自带；已用 `gh release edit` 修正该段，不重新发版。
+- 提交：`feat: outline the focused pane and settle the remaining readings`（不 push、不发 tag）。
+
 ## 1.0.40 · `▯` 按钮接通宿主右栏（N2/L8/L9）（2026-12-12）
 
 - **修法**：`▯` 复用 `openCardInRightbar` 的 handover 序列——`uiWorkspace.openSession(sid)` 交还焦点，随后 `setTimeout(reveal,500)` / `setTimeout(reveal,1500)` 两次 `layout.openRightbar(true,false)`（`client.js:13979-14015`）；关闭直接 `layout.closeRightbar()`。删掉了原来的静默 try/catch：异常走 `console.warn('[dsh-cli-panel] rightbar:', err)` + `setCapNotice(t('chrome.rightbarFailed'))`。

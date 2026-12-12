@@ -5389,7 +5389,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.40'
+    const VERSION = '1.0.41'
 
     // ---------------------------------------------------------------------- css
 
@@ -5613,6 +5613,9 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-panes-grid { display: grid; align-content: stretch; grid-template-columns: repeat(var(--dsh-grid-cols, 1), minmax(0, 1fr)); grid-template-rows: repeat(var(--dsh-grid-rows, 1), minmax(0, 1fr)); overflow: hidden; }
 .dsh-cli-panes-grid > .dsh-cli-pane { min-width: 0; min-height: 0; max-width: none; max-height: none; }
 .dsh-cli-panes-grid > .dsh-cli-pane-splitter { display: none !important; }
+/* V4: the focused pane carries the brand outline; the focus state comes from
+   the existing activatePanel/PANEL_STACK writer, not a second focus system. */
+.dsh-cli-pane[data-focused="true"] { border-color: #2f6feb; box-shadow: 0 0 0 3px rgba(47, 111, 235, 0.10); }
 .dsh-cli-grid-empty { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; border: 1px dashed var(--dcli-border); border-radius: 6px; color: var(--dsw-alias-label-tertiary, #81858c); }
 /* Zero layout width: the 2px line and the 6px drag zone are painted by
    pseudo-elements, so the panes keep their 4px gap instead of paying 8px for
@@ -7030,12 +7033,20 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     const PANEL_SINKS = new Map()
     /** Activity order; the last entry is the current panel for link/open routing. */
     const PANEL_STACK = []
+    /** V4: who is focused, without a second focus system: activatePanel is the
+        single writer and the view subscribes to it. */
+    const PANEL_FOCUS_LISTENERS = new Set()
+    /** panel id -> pane key, published by each mounted CliPanel. */
+    const PANE_OF_PANEL = new Map()
 
     function activatePanel(id) {
       const at = PANEL_STACK.indexOf(id)
       if (at >= 0) PANEL_STACK.splice(at, 1)
       PANEL_STACK.push(id)
       activePanelId = id
+      for (const listener of PANEL_FOCUS_LISTENERS) {
+        try { listener(activePanelId) } catch { /* a listener must not break focus */ }
+      }
     }
 
     function deactivatePanel(id) {
@@ -11099,6 +11110,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         React.useEffect(() => { if (sessionId !== null) addTab(sessionId) }, [sessionId])
         React.useEffect(() => { if (sessionId !== null) activatePanel(panelIdRef.current) }, [sessionId])
+        React.useEffect(() => {
+          PANE_OF_PANEL.set(panelIdRef.current, props.paneKey || 'main')
+          return () => { PANE_OF_PANEL.delete(panelIdRef.current) }
+        }, [props.paneKey])
 
         // Queue is local: submissions while the turn runs never touch the Host
         // until the turn ends, when all remaining entries are merged into one
@@ -13618,6 +13633,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }, [])
 
         React.useEffect(() => {
+          const listener = id => setFocusedPanelId(id)
+          PANEL_FOCUS_LISTENERS.add(listener)
+          listener(activePanelId)
+          return () => { PANEL_FOCUS_LISTENERS.delete(listener) }
+        }, [])
+        React.useEffect(() => {
           const payload = { grid, weights, list: panes.map(pane => ({ key: pane.key, tabs: pane.tabs, active: pane.active, mode: pane.mode })) }
           try { localStorage.setItem(PANE_STORE, JSON.stringify(payload)) } catch { /* optional */ }
         }, [panes, grid, weights])
@@ -13653,6 +13674,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           } catch { return false }
         }
         const [rightbarOpen, setRightbarOpen] = React.useState(() => CHROME_RIGHTBAR.open === true)
+        const [focusedPanelId, setFocusedPanelId] = React.useState(activePanelId)
         const [capNotice, setCapNotice] = React.useState('')
         React.useEffect(() => {
           if (capNotice === '') return undefined
@@ -13810,6 +13832,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           nodes.push(h('div', {
           key: pane.key,
           className: 'dsh-cli-pane',
+          'data-pane-key': pane.key,
+          'data-focused': PANE_OF_PANEL.get(focusedPanelId) === pane.key ? 'true' : 'false',
           style: panes.length > 1
             ? { flex: `${weights.length === panes.length ? weights[panes.indexOf(pane)] : 1 / panes.length} 1 0px` }
             : undefined,

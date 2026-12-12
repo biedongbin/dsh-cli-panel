@@ -2559,6 +2559,13 @@ expect('L2: empty cells render an add button',
   (emptyCellHtml.match(/class="dsh-cli-grid-empty"/g) || []).length === 3
   && emptyCellHtml.includes('dsh-cli-pane-pick'))
 
+// 1.0.41 (V4): the focused pane is the one activatePanel reports.
+expect('V4: the focused pane carries the brand outline',
+  SRC.includes("'data-focused': PANE_OF_PANEL.get(focusedPanelId) === pane.key ? 'true' : 'false'")
+  && SRC.includes('.dsh-cli-pane[data-focused="true"] { border-color: #2f6feb;')
+  && SRC.includes('const PANEL_FOCUS_LISTENERS = new Set()')
+  && SRC.includes('PANE_OF_PANEL.set(panelIdRef.current, props.paneKey'))
+
 // 1.0.37 (L5/L6/L7): tabs protrude from the pane top and the strip scrolls.
 expect('L5: tabs sit flush on the pane top with only their top corners rounded',
   SRC.includes('.dsh-cli-pane-head { display: flex; align-items: flex-end;')

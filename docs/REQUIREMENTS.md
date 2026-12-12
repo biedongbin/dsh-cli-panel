@@ -21,14 +21,14 @@
 
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
-| L1 | **满屏**：CLI 占满可用区，四周无额外留白，底部不留透明带 | `.dsh-cli-root` 的 `bottom` 等于视口底部；computed 背景 alpha=1；无 8px 透明带 |
+| L1 | 满屏：CLI 占满可用区，四周无额外留白，底部不留透明带 | 已实现 | 单 pane：`.dsh-cli-root` 与 `.dsh-cli-pane` 同框（pane 内无 padding），root `background-color` alpha=**1**；相对视口的左右/上边距来自宿主侧栏与 center column，不是 CLI 自身留白 | 未给视口四边差值数字（root 在 pane 内，pane 在宿主 center column 内） |
 | L2 | 分屏网格 | 部分 | `CORE.GRID_MAX=3`、`canAddCell`、`fitGrid`（`client.js:1836-1876`）；旧形状迁移 + 夹取（`:6905-6940`）；网格渲染（`:5525-5535`、`:13806-13850`）；空格子 `＋` 占位（`:13816-13833`）；收缩 effect 只在 panes 减少时触发（`:13540-13552`）。真机：1×1→右边缘 2/3 列（3 列后拒绝并提示「最多 3 行 × 3 列…」）、下边缘 2/3 行、9 格两两相交**最大值 0**（36 对）、旧形状 `{stacked:true}`→`grid{2,1}`、merge 2→1 pane 且 grid 1×2→1×1、2×2+1 pane→3 个占位且 `＋` 可开 picker；`--only D,M` **6/6 pass**；断言 `L2: fitGrid shrinks columns before rows`、`L2: a 3x3 grid rejects the tenth cell`、`L2: empty cells render an add button` |
 | L3 | 每窗格会话数 1–5 | 已实现 | `CORE.PANE_TABS_MAX=5`（`client.js:1802`）；`paneMoveToPane` 上限判断（`:1893-1899`）；`claim`/`mergeInto` 显示提示（`:13590/:13612`）；断言 `L3: a sixth session is refused in one pane`；真机 5→第 6 次被拒、tabs=5、提示出现 |
 | L4 | 全局会话总数 ≤20 | 已实现 | `CORE.TABS_MAX=20`；`CORE.tabsAppend`（`:1867-1877`）；`addTab` 拒第 21 个（`:6625-6635`）；断言 `L4: the global cap refuses a new session from an empty pane too`；真机 20→新增被拒、`dsh-cli.tabs` 长度仍 20 |
 | L4b | 全局上限 20 且禁止静默淘汰 | 已实现 | `addTab` 无 `shift()`（原淘汰路径已删除）；`touchTabs` 全量写入；`TABS_NOTICE.refusal` → `panel.tabsCapped` 提示（`:13565-13574`）；断言 `L4b: the 21st session is refused and none of the 20 is evicted`；真机前 20 个 id 原样保留 |
 | L5 | TAB 突出视觉 | 已实现 | `client.js:5572-5580`：`.dsh-cli-pane-head { align-items:flex-end; padding:0 8px; margin-top:-2px }`、tab `border-radius:9px 9px 0 0`、`border-bottom:none`、未选中 `translateY(2px)`、选中纯白 `z-index:2`；真机基准**窗格 border-box 外边**：`paneTop=10`、`headTop=9`、`activeTop=10`、**偏差 0**；上两角 9px/9px、下两角 0、`border-bottom-width 0`、未选中 `matrix(1,0,0,1,0,2)`、选中 `none` |
 | L6 | TAB 内容只有标题 | 已实现 | 删除渲染层 `.slice(0,16)`；CSS `max-width:200px; overflow:hidden; text-overflow:ellipsis` + label `display:block; min-width:0; overflow:hidden; text-overflow:ellipsis`；断言 `L6: tabs render the title only`（含 `!SRC.includes('.slice(0, 16)')`） |
-| L7 | TAB 溢出 | 部分 | `overflow-x:auto` + `mask-image` 渐隐 + `scrollIntoView({block:'nearest',inline:'nearest'})` + wheel 横滑；断言 `L7: tab strip scrolls when it overflows`；真机 `Ctrl+Tab` 连按 4 次在本 pane 内 `alpha→beta→gamma→delta→epsilon`，全部 `visible=true` |
+| L7 | TAB 溢出 | 已实现 | 用真实会话 id（5 个，标题为会话 id/真实标题）seed 2 列窗格：`scrollWidth=789 > clientWidth=520`、tab 宽 `181.7/149.8/149.8/149.8/149.8`、初始 `scrollLeft=0`；点第 5 个 → `scrollLeft=275`、`right=819.2 ≤ strip.right+1=820`；`Ctrl+Tab` 连按 4 次 `scrollLeft 0→156→314`，每次 active 均可见 | — |
 | L8 | 2 个原生按钮（`…` / `▯`）全局只有一份，固定右上角 | 已实现 | `.dsh-cli-view > .dsh-cli-chrome` 在 pane map 外渲染（`:5613-5627`、`:14016-14040`）；单格与 9 格均 2 个子节点；`… (1372,2) 28×22`、`▯ (1406,2) 22×22`，view right=1440；TAB 中心不被遮挡 | 菜单只有 3 项（缺「在应用中打开」，profile 未加载该包） |
 | L9 | 原生右栏的打开方式（受宿主约束） | 已实现 | `▯` 与文件卡片同一 handover 序列；真机 `cliRoots 1→0` 后 `[data-rightbar-col]` 宽 **648**、可见后代 **4**、文本「空面板」；回侧栏 CLI 恢复面板并 `aria-pressed=true` | 右栏内容取决于宿主 tab（此处无文件 → 空面板） |
 | L10 | 输入区：单行 textarea + 控件行（`+` / 权限 chip / 模型 chip）+ 状态行（版本号 + 模式切换） | DOM 结构与实测尺寸；单行不换行 |
@@ -45,10 +45,10 @@
 
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
-| V1 | 所有面板表面 `background-color` **alpha = 1** | 宿主窗口是 vibrancy 透明窗口（`vibrancy:"sidebar"` + `backgroundColor:"#00000000"`），任何未铺满处会透出桌面材质 = "黑雾"；逐表面 computed alpha 读数 |
+| V1 | 所有面板表面 `background-color` alpha = 1 | 已实现 | 单 pane 实测 5 个表面（root / content / composer / stats / pane）alpha 全 = 1，`transparent=0/5`；`.dsh-cli-view-host` 仍只有 CSS 静态证据（conversation.view 入口不可达） | 覆盖 5 个真实表面，未含 view-host |
 | V2 | **禁止**用 `background:` 简写承载渐变（会重置 `background-color` 为透明） | 含渐变的元素必须 `background-color` + `background-image` 分开写；静态断言存在 |
-| V3 | 窗格 = 圆角卡片浮在浅灰画布上，窗格间距 8–12px | computed `border-radius`、`gap`/`padding`、画布背景色读数 |
-| V4 | 聚焦窗格：蓝色描边 + 淡蓝外发光 | 聚焦态 computed `outline`/`box-shadow` 含 brand 色 |
+| V3 | 窗格 = 圆角卡片浮在浅灰画布上，窗格间距 8–12px | 部分 | `.dsh-cli-panes` computed `gap=4px`、`padding=10px`，`.dsh-cli-pane` `border-radius=6px`（>0） | **gap=4px < 8px**，与需求区间不符 |
+| V4 | 聚焦窗格：蓝色描边 + 淡蓝外发光 | 已实现 | 复用 `activatePanel`/`PANEL_STACK`：`PANEL_FOCUS_LISTENERS` + `PANE_OF_PANEL`（`client.js:7030-7050`、`:13900` 附近），pane 渲染 `data-focused`（`:13820`）；CSS `.dsh-cli-pane[data-focused="true"] { border-color:#2f6feb; box-shadow:0 0 0 3px rgba(47,111,235,.10) }`（`:5618`）。真机 2 pane：focused=`b` 时 b 边框 `rgb(47,111,235)` + shadow，a 为 `rgb(223,227,232)`/none；点 a 后 focused=`a`，边框/发光转移 | — |
 | V5 | 权限/模型 chip 与宿主原生一致 | 13px / `rgb(97,102,107)` / 透明底 / 圆角 8 / 高 28 / 图标 14 / weight 500 |
 | V6 | `+` 按钮 28×28 圆形、底色 `var(--dsw-specific-selector)`、点击打开命令列表（与 `/` 同一份） | 尺寸/底色读数；打开的列表与 `/` 一致 |
 
@@ -60,7 +60,7 @@
 | I2 | 54×54 chip 且计数相等 | 已实现 | `client.js:5749-5757`（54×54 + `object-fit:cover`）；断言 `I2: the paste chip renders at 54x54 with a covered thumbnail`；真机两枚 rect 均 `54×54` |
 | I3 | 发送后三模式 | 已实现 | native/cards `renderThumbs`（`:7789/:8000`）；log `[图片 N 张]`（`:7700`）；断言 `I3: native/cards use thumbnails and log names the image count`；真机 native imgs=21、cards thumbs=41、log `[图片 1 张]` |
 | I4 | 历史徽标 `N 张图片` | 已实现 | `imageBadge :3627`；断言 `I4: the history row badge says how many images`；真机 `2 张图片` |
-| I5 | pending/排队携带 images | 部分 | 写队列 `images: CORE.imageRecordsForStorage`（`:10109-10117`）；读回 `pasteOfRecord`（`:11006-11010`）；提交取 `activePastes`；断言 `I5: queued image records keep their bytes` |
+| I5 | pending/排队携带 images | 未验证 | 写队列 `images: CORE.imageRecordsForStorage`（`:10109-10117`）、读回 `pasteOfRecord`、提交取 `activePastes`；断言 `I5: queued image records keep their bytes` | 需让 turn 处于运行中再提交第二条消息；本轮未触发模型回合，真机未验证 |
 | I6 | spliced 消息图片 | 已实现 | 载荷 `agent/inbox/spliced.data.inserted: UserMessage[]`（宿主 schema）；`client.js:749` 处理；断言 `I6: agent/inbox/spliced renders the inserted messages' images` |
 | I7 | 加载失败占位 | 已实现 | `.dsh-cli-thumb-fallback`（`:6044-6050`）、`onError :7071/:7118`；断言 `I7: a broken image keeps a sized fallback` |
 | I8 | 原样上传不压缩 | 未验证 | `index.js:351-388` attachment 路由 `readFileSync` 后原样 `end(buffer)`，无转码；断言 `I8: the client never recompresses an image on the way out` |
