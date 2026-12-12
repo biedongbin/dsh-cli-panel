@@ -5392,7 +5392,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.47'
+    const VERSION = '1.0.48'
 
     // ---------------------------------------------------------------------- css
 
@@ -10209,6 +10209,26 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       return EMBED_DEFAULT
     }
 
+    /** Probe (1.0.48): where the CLI lives. 'panel' is the shipped shape; the
+     *  opt-in 'conversation' mounts it in the host's `main.conversation` seat so
+     *  no main panel is selected and the host rightbar can open without the CLI
+     *  being unmounted. Read once per client load. */
+    function homeRequested() {
+      try {
+        if (typeof location !== 'undefined' && location.search) {
+          const value = new URLSearchParams(location.search).get('cliHome')
+          if (value === 'conversation' || value === 'panel') return value
+        }
+      } catch { /* no location */ }
+      try {
+        const stored = localStorage.getItem('dsh-cli.home')
+        if (stored === 'conversation' || stored === 'panel') return stored
+      } catch { /* storage is optional */ }
+      return 'panel'
+    }
+
+    const HOME = homeRequested()
+
     function createPanel(ctx, t) {
       const sessions = serviceOf(ctx, 'sessions')
       // One reference registry per panel factory: the pane owns the lifetime.
@@ -10795,6 +10815,23 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               || !layout || typeof layout.openRightbar !== 'function'
               || !right || typeof right.openResourceIn !== 'function') {
               setNotice(t('preview.rightbarUnavailable'))
+              return
+            }
+            // home=conversation: no main panel owns the focus, so the rightbar
+            // paints without the handover round-trip (the CLI is not unmounted).
+            if (HOME === 'conversation') {
+              try {
+                layout.openRightbar(true, false)
+                right.openResourceIn(sessionId, address)
+                setTimeout(() => {
+                  try {
+                    layout.openRightbar(true, false)
+                    right.openResourceIn(sessionId, address)
+                  } catch { /* best effort */ }
+                }, 400)
+              } catch (error) {
+                setNotice(t('preview.rightbarUnavailable'))
+              }
               return
             }
             RIGHTBAR_NOTICE.pending = { path: clean, sessionId }
@@ -14064,6 +14101,28 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
             return
           }
+          if (HOME === 'conversation') {
+            try {
+              const layoutNow = serviceOf(ctx, 'layout')
+              if (!layoutNow || typeof layoutNow.openRightbar !== 'function') {
+                setCapNotice(t('chrome.rightbarFailed'))
+                return
+              }
+              layoutNow.openRightbar(true, false)
+              setTimeout(() => {
+                try {
+                  const again = serviceOf(ctx, 'layout')
+                  if (again && typeof again.openRightbar === 'function') again.openRightbar(true, false)
+                } catch { /* best effort */ }
+              }, 400)
+              CHROME_RIGHTBAR.open = true
+              setRightbarOpen(true)
+            } catch (error) {
+              console.warn('[dsh-cli-panel] rightbar:', error)
+              setCapNotice(t('chrome.rightbarFailed'))
+            }
+            return
+          }
           if (chromeSession === null) {
             setCapNotice(t('chrome.rightbarNoSession'))
             return
@@ -14364,11 +14423,88 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       // The Session-scoped child is declared for its kit effect: only an entry
       // with a non-root child receives the SessionProvider seat, and native
       // mode embeds the host Conversation through it.
-      ctx.slots.inject('main', () => ctx.slots.register({
-        name: 'main',
-        key: 'cli',
-        children: { 'cli.embed.scope': { kind: 'single', scope: 'session' } },
-      }, GuardedPanel))
+      // Probe 1.0.48: `home=conversation` mounts the CLI in the host's
+      // `main.conversation` single seat (no main panel selected → the native
+      // rightbar renders while the CLI stays mounted). Default stays 'panel'.
+      const HOME_STATE = { mode: HOME, failed: false }
+      const writeHome = mode => {
+        try { localStorage.setItem('dsh-cli.home', mode) } catch { /* storage is optional */ }
+      }
+      let homeConversationDispose = null
+      let homeMainDispose = null
+      const HomePanel = props => {
+        React.useEffect(() => {
+          try {
+            const layoutNow = serviceOf(ctx, 'layout')
+            const snapshot = layoutNow && layoutNow.panelInfo && typeof layoutNow.panelInfo.getSnapshot === 'function'
+              ? layoutNow.panelInfo.getSnapshot() : null
+            const active = snapshot && snapshot.activePanelId !== undefined ? snapshot.activePanelId : 'unknown'
+            document.documentElement.setAttribute('data-cli-active-panel', String(active))
+          } catch { /* diagnostic only */ }
+          const timer = setTimeout(() => {
+            if (!document.documentElement.querySelector('.dsh-cli-root')) {
+              homeFallback(new Error('conversation seat rendered no cli root within 3s'))
+            }
+          }, 3000)
+          return () => clearTimeout(timer)
+        }, [])
+        return h(EMBED_KIT.Provider, { value: props }, h(CliBoundary, { t }, h(CliMulti, props)))
+      }
+      function installHomeMain() {
+        if (homeMainDispose !== null) return
+        ctx.slots.inject('main', () => {
+          try {
+            homeMainDispose = ctx.slots.register({
+              name: 'main',
+              key: 'cli',
+              children: { 'cli.embed.scope': { kind: 'single', scope: 'session' } },
+            }, GuardedPanel)
+          } catch (error) {
+            console.info('[dsh-cli-panel] home: fallback to panel')
+            console.info(`[dsh-cli-panel] home register failed: ${error && error.message ? error.message : String(error)}`)
+            return () => {}
+          }
+          return () => {
+            const dispose = homeMainDispose
+            homeMainDispose = null
+            if (typeof dispose === 'function') { try { dispose() } catch { /* already disposed */ } }
+          }
+        })
+      }
+      function homeFallback(reason) {
+        console.info('[dsh-cli-panel] home: fallback to panel')
+        if (reason !== undefined) {
+          console.info(`[dsh-cli-panel] home fallback reason: ${reason && reason.message ? reason.message : String(reason)}`)
+        }
+        HOME_STATE.failed = true
+        HOME_STATE.mode = 'panel'
+        writeHome('panel')
+        const dispose = homeConversationDispose
+        homeConversationDispose = null
+        if (typeof dispose === 'function') { try { dispose() } catch { /* already disposed */ } }
+        installHomeMain()
+      }
+      function installHomeConversation() {
+        try {
+          const dispose = ctx.slots.inject('main.conversation', () => {
+            try {
+              homeConversationDispose = ctx.slots.register({ name: 'main.conversation', priority: -1 }, HomePanel)
+            } catch (error) {
+              homeFallback(error)
+              return () => {}
+            }
+            console.info('[dsh-cli-panel] home: conversation')
+            return homeConversationDispose
+          })
+          ctx.effect(() => () => {
+            if (typeof dispose === 'function') { try { dispose() } catch { /* already disposed */ } }
+          }, 'dsh-cli: home conversation registration')
+        } catch (error) {
+          homeFallback(error)
+        }
+      }
+      if (HOME_STATE.mode === 'conversation') installHomeConversation()
+      else installHomeMain()
       ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
         { name: 'conversation.session.header.actions', id: 'cli-open', order: 0 },
         OpenCliButton,

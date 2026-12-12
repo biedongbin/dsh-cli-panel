@@ -2576,6 +2576,14 @@ expect('L2: empty cells render an add button',
   (emptyCellHtml.match(/class="dsh-cli-grid-empty"/g) || []).length === 3
   && emptyCellHtml.includes('dsh-cli-pane-pick'))
 
+// 1.0.48: the opt-in conversation seat.
+expect('P1: home=conversation mounts the cli in the host conversation seat',
+  SRC.includes("localStorage.getItem('dsh-cli.home')")
+  && SRC.includes("name: 'main.conversation', priority: -1")
+  && SRC.includes('[dsh-cli-panel] home: fallback to panel')
+  && SRC.includes("if (HOME === 'conversation') {")
+  && SRC.includes('data-cli-active-panel'))
+
 // 1.0.44: Esc must close a forced picker, and the chrome must not eat clicks.
 expect('P1: Esc closes the pane picker and restores focus',
   SRC.includes('const cancelPicker = () =>')

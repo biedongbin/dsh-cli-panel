@@ -33,6 +33,7 @@
 | L7 | TAB 溢出 | 已实现 | 用真实会话 id（5 个，标题为会话 id/真实标题）seed 2 列窗格：`scrollWidth=789 > clientWidth=520`、tab 宽 `181.7/149.8/149.8/149.8/149.8`、初始 `scrollLeft=0`；点第 5 个 → `scrollLeft=275`、`right=819.2 ≤ strip.right+1=820`；`Ctrl+Tab` 连按 4 次 `scrollLeft 0→156→314`，每次 active 均可见 |
 | L8 | 2 个原生按钮（`…` / `▯`）全局只有一份，固定右上角 | 已实现 | `.dsh-cli-view > .dsh-cli-chrome` 在 pane map 外渲染（`:5613-5627`、`:14016-14040`）；单格与 9 格均 2 个子节点；`… (1372,2) 28×22`、`▯ (1406,2) 22×22`，view right=1440；TAB 中心不被遮挡 |
 | L9 | 原生右栏的打开方式（受宿主约束） | 已实现 | `▯` 与文件卡片同一 handover 序列；真机 `cliRoots 1→0` 后 `[data-rightbar-col]` 宽 **648**、可见后代 **4**、文本「空面板」；回侧栏 CLI 恢复面板并 `aria-pressed=true` |
+| L9b | **CLI 运行在 `main.conversation` 槽时（`dsh-cli.home=conversation`），`▯` 必须在当前窗口展开原生右栏且 CLI 不卸载**（可选形态，默认仍是面板） | `main.conversation` 注册 `priority:-1`（single 槽低者优先）；开关 `localStorage['dsh-cli.home']` / `?cliHome=conversation`；`HOME==='conversation'` 时 `▯` 不再 handover；注册/3s 未渲染失败 → `[dsh-cli-panel] home: fallback to panel` 并写回 panel |
 | L10 | 输入区：单行 textarea + 控件行（`+` / 权限 chip / 模型 chip）+ 状态行（版本号 + 模式切换） | DOM 结构与实测尺寸；单行不换行 |
 | L11 | 模式切换（native/cards/log）在状态行**最右端、版本号右侧**；窄窗收成 `▾` 菜单；`Ctrl+Shift+M` 循环 | 顺序读数；窄窗为菜单；快捷键生效 |
 
@@ -199,6 +200,7 @@
 | L11 | DETAIL.md:9（"switched from the pane header"） | **冲突** | 模式切换已移到状态行最右（版本号右侧）；建议更新。 |
 | L1 | README.md:241 "A path click does not open the right rail … preview happens in-panel" | 已实现 | 文件卡片点击现在走"让出 + 原生右栏"；面板内预览只保留给行内路径链接；建议区分两条路径。 |
 | L9 | CHANGELOG 1.0.29 条目（让出焦点才能出右栏） | 已实现 | 与本文件一致，可互引。 |
+| L9b | home=conversation：`▯` 原地开右栏、CLI 不卸载 | 部分 | `client.js`：`homeRequested()`/`HOME`、`main.conversation` 注册（`priority:-1`）、`HomePanel` 写 `data-cli-active-panel`、`▯` 与文件卡片在 `HOME==='conversation'` 分支直接 `layout.openRightbar`。真机（53421）：`cliRoots 1→1`、`data-cli-active-panel="null"`、`▯` 打开后 `[data-rightbar-col]` 宽 **648**、再点收起为 0、CLI 全程未卸载；默认 panel 模式 `cliRoots 1→0`、右栏 648（handover 未变） | 右栏内容 `visibleDesc=4`（空面板；页面内无法调 `sidebarRight.openResourceIn` 造文件资源）；`data-native-embed=fallback`（conversation 槽无 embed kit，回落 renderNative，无递归）；panel 模式 `activePanelId` 未采集（dataset 仅 conversation 模式写入） |
 | L2/L4b | AGENTS.md「已知限制：窗格拖拽重排」 | **冲突** | AGENTS 把它列为"宿主无通道、别去修"；本文件 L2 要求网格化。AGENTS 由主线程维护，需主线程裁决。 |
 | I3 | RENDER-SPEC.md 图片章节（三模式均为 120px 缩略图） | 已实现 | log 模式 1.0.30 起是文字 `[图片 N 张]`；建议在 SPEC 中注明 log 例外。 |
 | V5/V6 | RENDER-SPEC.md D-xx 视觉条目 | 已覆盖 | 数值一致（13px/28px/8 圆角）。 |

@@ -1,3 +1,14 @@
+## 1.0.48 · home=conversation 探针（L9b）（2026-12-12）
+
+- **开关**：`localStorage['dsh-cli.home'] === 'conversation'` 或 URL `?cliHome=conversation`；默认 off，面板行为与 1.0.47 完全一致。`homeRequested()` / `HOME` / `HOME_STATE` 位于 `client.js:10196-10220` 附近。
+- **引擎**：home=conversation 时不再注册 `main` 面板，改为 `ctx.slots.register({ name: 'main.conversation', priority: -1 }, HomePanel)`（single 槽低者优先，与侧栏抢位同一套）。`HomePanel` = `EMBED_KIT.Provider` + `CliBoundary` + `CliMulti`，并写 `document.documentElement[data-cli-active-panel]`（读 `layout.panelInfo.getSnapshot()`）；3 秒内无 `.dsh-cli-root` → `homeFallback()`：打印 `[dsh-cli-panel] home: fallback to panel`、写回 `panel`、卸下 conversation 入口并装回 `main`。
+- **`▯` 分流**：`HOME === 'conversation'` 时直接 `layout.openRightbar(true,false)`（400ms 重试一次），不 handover；关闭仍 `closeRightbar`。**文件卡片**在 conversation 模式下直接 `layout.openRightbar` + `sidebarRight.openResourceIn`，不写 `RIGHTBAR_NOTICE`。
+- **真机（53421）**：conversation：`cliRoots=1`（root rect 291,36,490×853）、`data-cli-active-panel="null"`、`▯` 打开后右栏宽 **648**、再点收起 **0**，CLI 全程存在（1→1→1）；`hostEditables=0`、`ours=1`、`chrome=2`。panel 默认：`▯` → `cliRoots 1→0`、右栏 **648**（handover 未变）。
+- **embed**：conversation 槽 `embed=0`、`data-native-embed="fallback"`（无 kit → 回落 renderNative，**无祖先递归**）；panel 模式仍 `embed=1`、`data-native-embed="host"`。
+- **断言**：新增 `P1: home=conversation mounts the cli in the host conversation seat`；render 493 → **494**，core 409 / registry 493，合计 **1,396**。
+- **未完成**：右栏内容为空面板（`visibleDesc=4`，页面内无法调用 `sidebarRight.openResourceIn`）；文件卡片点击路径未真机点击；panel 模式 `activePanelId` 未采集；L7/V4/Esc/`+` 回归本轮未重跑。
+- 提交：`feat: run the cli in the conversation slot behind a flag`（不 push、不发 tag）。
+
 ## 1.0.47 · 隐藏宿主 composer 卡片（全路径）（2026-12-12）
 
 - **根因**：1.0.34 只隐藏 `[data-slot="conversation.composer.bar"] > div:has(textarea)`，但宿主输入是 **contenteditable 卡片**（`div.uV2eYG_card > … > div[contenteditable]`），选择器一直没命中 → 宿主原生 composer 与 CLI composer 同时显示（用户 v1.0.45 截图：两个输入框）。
