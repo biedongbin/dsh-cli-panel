@@ -1,3 +1,15 @@
+## 1.0.30 · 单一历史列表、可见图片占位、模型菜单方向键、view-host 不透明（2026-12-11）
+
+- **`Ctrl+R` 真正只剩一张列表**：删除底部"全文预览"面板（`.dsh-cli-hist-preview` 节点与两条 CSS 规则）、删除 `historyNarrow` state / 透传 / 消费点及 640px ResizeObserver 测量 effect；**高亮行本身改为全文视图**——active 行走原始文本（不压成单行），新增 CSS `button.dsh-cli-match-active .dsh-cli-hist-text { white-space: pre-wrap; overflow: visible; text-overflow: clip; }`，列表仍是唯一滚动区，底部键位提示保留。真机：`.dsh-cli-hist-preview` **0** 个、行数 **14**、连按 `↓` **25** 次 `outside=0`、`Enter` 回填原文且未发送（host user 行 **18→18**）。
+- **`Opt+P` 后 ←/→ 调思考强度**：`effortKeysFree()` 开头加 `if (overlay === 'model') return true`——模型菜单打开时方向键归菜单，不再因为"输入框有草稿"被放弃（此前 handler 返回 false 既不调值也不 preventDefault）。真机两组：空输入 `high → max`、caret `0 → 0`；草稿 `hello draft` `high → max`、caret `11 → 11`。退出菜单后 ←/→ 恢复移 caret。
+- **图片占位符可见**：`IMAGE_SENTINEL` 从不可见 `U+2063` 换成可见单字符 **`▣`（U+25A3）**，"一字符一图"的计数/剥离逻辑不变。真机粘贴：1 张 → `▣`，2 张 → `▣ ▣`，删一个 → `▣`（剩一个）；`submit` 仍剥离占位符（core 断言 `submit drops the image sentinel` 通过）。
+- **日志模式图片占位**：`renderLogLine` 的 `tone==='user'` 读取 `row.images`，有图时追加 `[图片 N 张]`（`row.imageCount`，en `[{count} images]`），新增 `.dsh-cli-log-images` 次要色样式。真机 log 模式命中 `[图片 1 张]`、`[图片 2 张]`。
+- **黑雾加固**：`.dsh-cli-view-host` 加不透明 `background: var(--dsw-alias-bg-base, #ffffff)`；`CliView` 的兜底测量去掉 `innerHeight - top - 8` 的 `-8`（maxHeight 同步）。真机 `.dsh-cli-root` 背景 `rgb(255,255,255)`（alpha 1），root bottom **889** vs 视口 **900**（剩余 11px 是宿主 shell 自己的底部位置，不是本插件的 8px 带；`.dsh-cli-view-host` 只在 conversation.view 形态出现，本 shell 无可达入口，computed 未测）。
+- **宿主窗口结论（asar 主进程）**：macOS 的 `createWindow` 用 `vibrancy: "sidebar"`、`visualEffectState: "active"`、`backgroundColor: "#00000000"`（全透明）；Windows 用 `backgroundMaterial: "acrylic"` / 透明 titleBarOverlay；欢迎窗 `vibrancy: "menu"`、`backgroundColor: "#00000000"`。**宿主窗口确实是透明/毛玻璃窗口**，任何非不透明表面都会透出桌面材质（灰雾来源）。
+- **测试**：`core` 394（图片槽位用例的 sentinel 同步为 `U+25A3`）、`registry` 493（两条历史 preview 断言改成"单列表无 preview"与"高亮行内联全文"）、`render` 470 → **474**（新增 3 条静态断言：无 preview 节点、可见 sentinel、log 图片计数），合计 **1,361**；`npm run check` exit 0；`node scripts/check-docs.mjs` ok（30 项）。`client.js` **13,963** 行。
+- **未改/已知影响**：`scripts/verify-render.mjs` 不在本轮允许清单内，其中 E3 仍读 `.dsh-cli-hist-preview`、G1 用旧 sentinel 统计槽位，跑 `--only E3`/`--only G` 会失败，需要下一轮同步（属测试脚本，非产品回归）。
+- 提交：`fix: single-list history, visible image slots, effort arrows, opaque view host`（不 push、不发 tag）。
+
 ## 1.0.29 · 文件卡片交给宿主原生右栏（2026-12-11）
 
 **行为变化（可回退）**：native 模式下点击"已编辑 N 个文件"等文件卡片，不再只弹"右侧栏下一版提供"提示，而是**把焦点交还宿主会话，并在宿主自己的右栏里打开该文件**——出现的是宿主原生的 tab、文件下拉、`+N −M`、分栏/单行、自动换行、`</>` 代码视图与 dockkit chrome，本插件没有绘制任何右栏 UI。

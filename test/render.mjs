@@ -770,6 +770,16 @@ if (filterInput !== undefined) {
   && SRC.includes('dsh-resource://file/session/')
   && SRC.includes("preview.rightbarNotice")
   && SRC.includes('RIGHTBAR_NOTICE.pending'))
+// 1.0.30: the overlay is one flat list with no preview pane; image slots use a
+// visible character; the log mode names a user row's image count.
+expect('the history overlay has no preview pane',
+  !SRC.includes('dsh-cli-hist-preview')
+  && !SRC.includes('historyNarrow')
+  && SRC.includes('button.dsh-cli-match-active .dsh-cli-hist-text'))
+expect('image slots use a visible character', SRC.includes("var IMAGE_SENTINEL = '\\u25A3'"))
+expect('log rows name their image count',
+  SRC.includes("t('row.imageCount', { count: images.length })")
+  && SRC.includes("'row.imageCount': '[图片 {count} 张]'"))
 expect('the history overlay counts rows and offers Ctrl-Y copy with a key hint',
       SRC.includes("`${view.t('overlay.history')} · ${at}/${list.length}`")
       && SRC.includes('overlay.historyKeys')
@@ -1300,7 +1310,7 @@ expect('1.0.17 P0-1: a dropped image renders a real thumbnail',
   /class="dsh-cli-paste-img"/.test(dropRun.getHtml()))
 const droppedValue = String((textareaOf(dropRun) || {}).props?.value || '')
 expect('1.0.17 P0-1: the textarea no longer carries a visible [img# token', !droppedValue.includes('[img#'))
-expect('1.0.17 P0-1: the textarea carries one zero-width sentinel', droppedValue === '\u2063')
+expect('1.0.17 P0-1: the textarea carries one zero-width sentinel', droppedValue === '\u25A3')
 typeOnly(dropRun, `${droppedValue} 看看这两张图`)
 dropRun.rerender()
 await tick(350)
@@ -1356,7 +1366,7 @@ const backfillArea = String((textareaOf(backfill) || {}).props?.value || '')
 expect('1.0.17 P1-3: adopting the row rebuilds two chips',
   (backfill.getHtml().match(/class="dsh-cli-paste-img"/g) || []).length === 2)
 expect('1.0.17 P1-3: adopting the row restores the text and two sentinels',
-  backfillArea === '看看这两张图\u2063\u2063')
+  backfillArea === '看看这两张图\u25A3\u25A3')
 pressEnter(backfill)
 await tick(30)
 const backfillPrompt = backfill.getPrompts()
@@ -1378,7 +1388,7 @@ draftRestore.rerender()
 expect('1.0.17 P0-2: a structured draft restores its thumbnail',
   (draftRestore.getHtml().match(/class="dsh-cli-paste-img"/g) || []).length === 1)
 expect('1.0.17 P0-2: the restored draft keeps its text',
-  String((textareaOf(draftRestore) || {}).props?.value || '') === '草稿图\u2063')
+  String((textareaOf(draftRestore) || {}).props?.value || '') === '草稿图\u25A3')
 
 // 1.0.17 P0-2: an unsaved image shows a placeholder chip, never a silent empty.
 const unsavedDraft = build('log', {
@@ -2030,16 +2040,17 @@ const overlayOwns = build('native', { remoteHits: OVERLAY_HITS })
 openHistory(overlayOwns)
 await new Promise(resolve => setTimeout(resolve, 300))
 overlayOwns.rerender()
-const previewOf = () => {
-  const node = overlayOwns.getElements().find(item => String(item.props.className || '') === 'dsh-cli-hist-preview')
-  return nodeText(node).trim()
-}
 const activeOverlayRow = () => {
   const node = overlayOwns.getElements().find(item => String(item.props.className || '').includes('dsh-cli-match-active'))
   return nodeText(node).trim()
 }
 const textareaValue = () => String((textareaOf(overlayOwns) || { props: {} }).props.value || '')
-expect('Ctrl+R renders the history preview', previewOf() === '第一条历史')
+// 1.0.30: the overlay is one flat list and the highlighted row itself is the
+// full-text view, so there is no preview node to compare against.
+expect('Ctrl+R renders the history rows without a preview pane',
+  overlayOwns.getElements().some(item => String(item.props.className || '').includes('dsh-cli-hist-list'))
+  && !overlayOwns.getElements().some(item => String(item.props.className || '').includes('dsh-cli-hist-preview')))
+expect('the highlighted row shows the full prompt text', activeOverlayRow().includes('第一条历史'))
 expect('Ctrl+R leaves the composer empty', textareaValue() === '')
 const textareaKeyDown = overlayOwns.getKeyHandlers()[0].props.onKeyDown
 const overlayKey = key => {
@@ -2049,15 +2060,15 @@ const overlayKey = key => {
   })
   overlayOwns.rerender()
 }
-const firstPreview = previewOf()
+const firstActive = activeOverlayRow()
 overlayKey('ArrowDown')
 expect('ArrowDown on the composer goes to the overlay, not historyWalk', textareaValue() === '')
-expect('ArrowDown moves the overlay selection', previewOf() !== firstPreview)
-expect('the preview follows the highlighted row', activeOverlayRow().includes(previewOf()))
-const afterDown = previewOf()
+expect('ArrowDown moves the overlay selection', activeOverlayRow() !== firstActive)
+expect('the highlight follows the rows, not a second pane', activeOverlayRow() !== '')
+const afterDown = activeOverlayRow()
 overlayKey('ArrowUp')
 expect('ArrowUp on the composer still routes through the overlay', textareaValue() === '')
-expect('ArrowUp moves the overlay selection again', previewOf() !== afterDown)
+expect('ArrowUp moves the overlay selection again', activeOverlayRow() !== afterDown)
 expect('ArrowUp never writes the recalled prompt into the composer', textareaValue() === '')
 overlayKey('Escape')
 expect('Escape closes the history overlay', !overlayOwns.getHtml().includes('class="dsh-cli-hist"'))

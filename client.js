@@ -3576,7 +3576,6 @@ var OVERLAY_SPECS = {
     body: view => {
       const { h, t, historyList, cursor, query, setQuery, setDraft, setDraftEntry, switchSession, setOverlay, setNotice, dispatchOverlayKey } = view
       const listed = historyList === null ? [] : (historyList.rows || [])
-      const selected = listed.length === 0 ? null : listed[Math.max(0, Math.min(cursor, listed.length - 1))]
       const imageBadge = (count, key) => (count > 0
         ? h('span', { key, className: 'dsh-cli-hist-images' }, t('history.imageCount', { count }))
         : null)
@@ -3621,17 +3620,13 @@ var OVERLAY_SPECS = {
                 },
               }, [
                 stamp === '' ? null : h('span', { key: 't', className: 'dsh-cli-hist-time' }, stamp),
-                h('span', { key: 'x', className: 'dsh-cli-hist-text' }, historyOneLine(row.text)),
+                h('span', { key: 'x', className: 'dsh-cli-hist-text' }, active
+                  ? String(row.text === undefined || row.text === null ? '' : row.text)
+                  : historyOneLine(row.text)),
                 imageBadge(Number.isFinite(row.imageCount) ? row.imageCount : 0, 'i'),
               ])
             })),
         view.remoteLoading ? h('div', { key: 'searching', className: 'dsh-cli-hist-searching' }, t('overlay.searching')) : null,
-        view.historyNarrow ? null : h('div', { key: 'preview', className: 'dsh-cli-hist-preview' }, [
-          h('span', { key: 'p', className: 'dsh-cli-hist-text' }, selected === null
-            ? t('overlay.noMatch')
-            : String(selected.text === undefined || selected.text === null ? '' : selected.text)),
-          selected === null ? null : imageBadge(Number.isFinite(selected.imageCount) ? selected.imageCount : 0, 'i'),
-        ]),
         h('div', { key: 'keys', className: 'dsh-cli-hist-keys' }, t('overlay.historyKeys')),
       ])
     },
@@ -4066,7 +4061,7 @@ function referencedImages(pastes, text) {
  * the human cannot see but can still delete, and the Nth sentinel is the Nth
  * attachment. The clean text and the image metadata are stored separately.
  */
-var IMAGE_SENTINEL = '\u2063'
+var IMAGE_SENTINEL = '\u25A3'
 /** One draft image above this is stored without its bytes. */
 var IMAGE_DATA_LIMIT = 512 * 1024
 /** The whole draft image set above this drops bytes and says so. */
@@ -5262,7 +5257,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.29'
+    const VERSION = '1.0.30'
 
     // ---------------------------------------------------------------------- css
 
@@ -5271,7 +5266,10 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
    a flex item that fills it. The JS measurement in CliView stays as a
    fallback and is applied as max-height, so CSS keeps priority. */
 .dsh-cli-view-host { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; height: 100%;
-  max-height: 100%; overflow: hidden; }
+  max-height: 100%; overflow: hidden;
+  /* The host window is translucent; this wrapper must paint an opaque surface
+     or the desktop material shows through as a grey veil. */
+  background: var(--dsw-alias-bg-base, #ffffff); }
 .dsh-cli-view-host > .dsh-cli-root { flex: 1 1 auto; min-height: 0; height: auto; }
 /* Panel metrics and light-theme surface palette. The pane chrome wraps
    .dsh-cli-root, so the two containers that own it seed the same block and the
@@ -5872,13 +5870,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-hist-left > .dsh-cli-empty { margin: 4px 0; }
 .dsh-cli-hist-more { font-size: 11px; opacity: 0.6; }
 .dsh-cli-hist-searching { font-size: 11px; opacity: 0.55; padding: 2px 0; }
-.dsh-cli-hist-preview { flex: 0 0 42%; max-width: 42%; min-width: 0; min-height: 0; max-height: 100%;
-  overflow: auto; font-size: 12px; line-height: 1.6; border-left: 1px solid var(--dsw-alias-border-l1);
-  padding-left: 10px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; opacity: 0.85; }
-/* 1.0.28: the history overlay is ONE flat list, so the old two-column row
-   (list left, 42% preview right) is replaced by list on top and a ~40%-tall
-   full-text preview below it. The dialog still owns the height; the list and
-   the preview each scroll inside it. */
+/* 1.0.30: the history overlay is ONE flat list and the list is its only
+   scroller. The highlighted row itself shows the full text (the CSS below
+   wraps it), so there is no second pane to keep in sync. */
 .dsh-cli-hist-flat { display: flex; flex-direction: column; align-items: stretch; gap: 6px;
   flex: 1 1 auto; min-height: 0; max-height: none; overflow: hidden; }
 .dsh-cli-hist-flat .dsh-cli-hist-list { flex: 1 1 auto; min-height: 0; max-height: none;
@@ -5893,11 +5887,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-hist-flat .dsh-cli-hist-list button.dsh-cli-match-active { border-left: 0; padding-left: 6px;
   border-radius: 6px; box-shadow: none;
   background: var(--dcli-surface-2, var(--dsw-alias-bg-layer-2, #f6f7f9)); }
-.dsh-cli-hist-flat .dsh-cli-hist-preview { flex: 0 0 40%; max-width: 100%; max-height: 40%;
-  min-height: 96px; border-left: 0; border-top: 1px solid var(--dsw-alias-border-l1); padding-left: 0;
-  padding-top: 6px; }
-.dsh-cli-hist-flat .dsh-cli-hist-preview .dsh-cli-hist-text { white-space: pre-wrap; overflow: visible;
-  text-overflow: clip; }
+/* The highlighted row is the full-text view: it wraps instead of truncating,
+   so a prompt with newlines is readable in place. */
+.dsh-cli-hist-flat .dsh-cli-hist-list button.dsh-cli-match-active .dsh-cli-hist-text {
+  white-space: pre-wrap; overflow: visible; text-overflow: clip; }
 .dsh-cli-hist-keys { flex: none; font-size: 11px; line-height: 18px; padding-top: 2px;
   color: var(--dsw-alias-label-tertiary, #81858c); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
@@ -7633,11 +7626,20 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }
           if (row.tone === 'user') {
             const text = String(row.text || '')
+            const images = Array.isArray(row.images) ? row.images : []
             return h('div', {
               key: `u${rowKey}`,
               className: 'dsh-cli-row user dsh-cli-log-user',
               'data-turn': row.turn === undefined ? undefined : String(row.turn),
-            }, [linkify(h, text, OPEN)])
+            }, [
+              linkify(h, text, OPEN),
+              // The log row has no thumbnail strip; it says how many images the
+              // message carried, in the same secondary ink as its meta.
+              images.length === 0 ? null : h('span', {
+                key: 'img',
+                className: 'dsh-cli-log-images',
+              }, t('row.imageCount', { count: images.length })),
+            ])
           }
           return renderLogDim(row, rowKey)
         }
@@ -10830,7 +10832,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
         const inputRef = React.useRef(null)
         const historyRef = React.useRef(null)
-        const [historyNarrow, setHistoryNarrow] = React.useState(false)
         const historySelectedRef = React.useRef('')
         const lastHistoryLengthRef = React.useRef(0)
 
@@ -11327,6 +11328,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
          * focused; an empty or blurred composer hands them to the effort row.
          */
         function effortKeysFree() {
+          // The model menu owns ←/→ while it is open: they adjust the effort,
+          // never the composer caret, even when a draft is sitting in the box.
+          if (overlay === 'model') return true
           const input = inputRef.current
           const active = typeof document !== 'undefined' ? document.activeElement : null
           const focused = input !== null && input !== undefined && active === input
@@ -11476,60 +11480,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           setQuery, historyList, cursor, setCursor, setHistScope, relativeAgo, remoteLoading,
           setAutoPick, setSessionId, switchSession, setNotice, commands: COMMANDS, hostCommands,
           skills, statusSections, keySheet: KEY_SHEET, models, modelNote,
-          historyRef, historyNarrow,
+          historyRef,
           describeModel, faceRef, targets, rewindTo, chooseModel, paletteMoved,
           effortDraft, moveModel, stepEffort, commitModel, effortKeysFree, focusInput,
           submit, permissionValue: permissionNow, choosePermission, overlayScroll,
         }
         overlayView.dispatchOverlayKey = (id, event) => dispatchOverlayKey(id, event, overlayView)
 
-        // Measure the history content itself, not window.innerWidth: a narrow
-        // conversation view must drop the preview even on a wide screen.
-        React.useEffect(() => {
-          if (overlay !== 'history') {
-            setHistoryNarrow(false)
-            return undefined
-          }
-          let frame = 0
-          let observer = null
-          let observed = false
-          let timer = null
-          const measure = () => {
-            const node = historyRef.current
-            if (!node) return
-            if (observer && !observed) { observed = true; observer.observe(node) }
-            if (frame) return
-            const run = () => {
-              frame = 0
-              const width = Number(node.clientWidth)
-              if (!Number.isFinite(width)) return
-              setHistoryNarrow(previous => {
-                const next = width < 640
-                return previous === next ? previous : next
-              })
-            }
-            if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(run)
-            else frame = setTimeout(run, 16)
-          }
-          if (typeof ResizeObserver === 'function') {
-            observer = new ResizeObserver(measure)
-            const node = historyRef.current
-            if (node) { observed = true; observer.observe(node) }
-          } else if (typeof window !== 'undefined' && window.addEventListener) {
-            window.addEventListener('resize', measure)
-          }
-          measure()
-          timer = setTimeout(measure, 0)
-          return () => {
-            clearTimeout(timer)
-            if (observer) observer.disconnect()
-            else if (typeof window !== 'undefined' && window.removeEventListener) window.removeEventListener('resize', measure)
-            if (frame) {
-              if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
-              else clearTimeout(frame)
-            }
-          }
-        }, [overlay])
 
         // Keyboard context: the table stays pure; the panel supplies live state.
         const keyCtx = {
@@ -12076,6 +12033,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'input.imageMissing': 'image not saved — paste it again',
         'input.removeImage': 'remove this image',
         'history.imageCount': '{count} images',
+        'row.imageCount': '[{count} images]',
         'panel.workspaces': 'workspaces',
         'panel.noSessions': 'No sessions yet. Start one from the Conversation.',
         'panel.empty': 'No history in this window.',
@@ -12443,6 +12401,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'input.imageMissing': '图片未保存，请重新粘贴',
         'input.removeImage': '移除这张图片',
         'history.imageCount': '{count} 张图片',
+        'row.imageCount': '[图片 {count} 张]',
         'input.queued': '排队中',
         'input.hostQueue': '宿主队列',
         'input.queueDeleteTitle': '删除这条排队消息',
@@ -13933,7 +13892,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const node = hostRef.current
             if (!node) return
             const top = node.getBoundingClientRect().top
-            const available = Math.max(240, Math.floor(window.innerHeight - Math.max(0, top) - 8))
+            const available = Math.max(240, Math.floor(window.innerHeight - Math.max(0, top)))
             setHeight(previous => (previous === available ? previous : available))
           }
           measure()

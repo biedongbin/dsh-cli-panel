@@ -340,8 +340,8 @@ check('activity text follows running/stall', working.includes('工作中') && wo
 // own box no longer takes height from the transcript.
 check('history outer does not scroll', SRC.includes('.dsh-cli-dialog { position: absolute; inset: 0;') && SRC.includes('display: flex; flex-direction: column'))
 check('history list is the only scroller', SRC.includes('overflow-y: auto; overflow-x: hidden') && SRC.includes('.dsh-cli-hist .dsh-cli-matches { max-height: none; overflow: visible; }'))
-check('history preview is width constrained', SRC.includes('flex: 0 0 42%; max-width: 42%') && SRC.includes('overflow-wrap: anywhere') && SRC.includes('word-break: break-word'))
-check('history preview hides under 640 via ResizeObserver', SRC.includes('ResizeObserver') && SRC.includes('width < 640') && SRC.includes('historyNarrow'))
+check('history has one flat list and no preview pane', !SRC.includes('dsh-cli-hist-preview') && !SRC.includes('historyNarrow') && SRC.includes('.dsh-cli-hist-flat .dsh-cli-hist-list { flex: 1 1 auto; min-height: 0;'))
+check('the highlighted history row shows the full text inline', SRC.includes('button.dsh-cli-match-active .dsh-cli-hist-text') && SRC.includes('white-space: pre-wrap; overflow: visible; text-overflow: clip;'))
 check('history rows are single-line', SRC.includes('dsh-cli-hist-text') && SRC.includes('text-overflow: ellipsis'))
 
 // ---------------------------------------------------- v6.15.1 UI/key rules
