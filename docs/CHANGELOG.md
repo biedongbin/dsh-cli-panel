@@ -1,3 +1,15 @@
+## 1.0.34 · 状态行改用宿主真统计按钮（N6）（2026-12-12）
+
+- **根因**：宿主三颗统计 pill（ActivityPill / UsagePill / ContextMeter）一直在嵌入树里真实渲染，是插件自己用 `display:none` 藏掉了整块 `[data-composer-seat]`，再用自绘的 `.dsh-cli-pill` 假装。自绘行没有 `role`/`onClick`，点了什么都不发生。
+- **路线**：宿主归位、我方让位。`[data-composer-seat]` 不再隐藏，只藏 `[data-slot="conversation.composer.bar"] > div:has(textarea)`（输入卡片）与 `[data-slot="conversation.input.dock"]`（目标 dock）；**宿主统计 dock 及其祖先链不做任何 position/transform/z-index/DOM 搬家**（实测：`composerSeat` 是 `will-change: transform` 合成层 + fixed 包含块，平移后几何到位但命中区不跟随；抬 z-index 也无效）。
+- **我方布局**：删除自绘 activity/usage/context 三块（原 `client.js:8354-8383` 及其专用 CSS/计算），保留版本号 + 模式切换；新增 `.dsh-cli-statline`（`position:absolute; bottom:var(--dcli-composer-bottom,104px); right/left:10px; justify-content:flex-end; pointer-events:none`，内部 `.dsh-cli-stats` 开 `pointer-events:auto` 并带不透明底），作为 root 级 sibling 渲染，正好落在宿主 dock 那一行右侧；composer 只保留输入行。
+- **真机（53271 / `/tmp/dsh-stat34c`，1440×900）**：dock pill y=**772**、statline y=**776**（偏差 **4px**）；`elementFromPoint(pill 中心)` 命中 **`bOPqQW_label`（pill 内部）**；真鼠标点活动 → `bodyChildren 4→5`、宿主弹层 `div.bRhRbq_panel` rect `(628,605) 300×159`、文本「会话统计…152 tok/s」、`aria-expanded false→true`；点用量 → 同尺寸弹层、文本「Token 用量780,198,696 tok…缓存命中98%」；Escape 关闭（5→4）。`.dsh-cli-flow` bottom 798 == composer top 798（transcript 不被压）；flow 高度 730→752（+3.0%，≤5%）；自绘 `.dsh-cli-stat-*` = **0**。
+- **上下文 pill**：本会话未渲染出独立 ContextMeter 节点（查询为空），如实记录；dock 内为 2 颗（活动 + 用量）。
+- **回归**：输入框可输入；模式切换 `卡片` 生效；`Ctrl+Tab` active `[false,true]→[true,false]`；600px 窗口 `/status` 仍 `overflow:auto`（scrollH 1214 / clientH 543）。
+- **测试**：原引用自绘 pill 的 3 条断言改为 N6 结构断言（宿主 dock 自然流 + statline + 无定位覆盖），core 406 / registry 493 / render 482 = **1,381**。
+- 截图：`/tmp/stat34c-line.png`、`/tmp/stat34c-popup.png`。
+- 提交：`feat: reuse the host statistics buttons in the status line`（不 push、不发 tag）。
+
 ## 1.0.33 · 数据层上限：20 全局 / 5 每格 / Ctrl+Tab（2026-12-12）
 
 - **L4b 禁静默淘汰**：`TAB_LIST_MAX = CORE.PANE_MAX + 1`（10，超限 `shift()` 淘汰）改为 **`CORE.TABS_MAX = 20` 且无淘汰路径**；`addTab` 走纯函数 `CORE.tabsAppend`，第 21 个被拒并置 `TABS_NOTICE.refusal`，挂载中的 pane 通过 `TABS.listeners` 显示 `panel.tabsCapped`；`touchTabs` 全量写入，持久化读回保留全部 20 个。

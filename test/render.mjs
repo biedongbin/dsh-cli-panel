@@ -1973,7 +1973,7 @@ expect('the column fills the pane instead of a centred cap', SRC.includes('.dsh-
 expect('the embed cancels the host capped column and its gutter', SRC.includes('.dsh-cli-embed { flex: 1 1 auto; height: 100%;') && SRC.includes('--dsh-chat-content-width: 100%;') && SRC.includes(':has(> [class*="column"]) { padding-left: 0 !important;') && SRC.includes('max-width: none !important; width: 100% !important;'))
 // K2 height: the embed stops at the measured composer edge; the host scroll
 // body is a bounded scrollport, and both composer seats are hidden.
-expect('the embed viewport ends at the composer and the host composer is hidden', SRC.includes('bottom: var(--dcli-composer-bottom, 104px); height: auto;') && SRC.includes('[data-conversation-scroll] { flex: 1 1 auto; min-height: 0; height: 100%; overflow-y: auto; }') && SRC.includes('.dsh-cli-embed [data-composer-seat],') && SRC.includes("root.style.setProperty('--dcli-composer-bottom',"))
+expect('the embed viewport ends at the composer and only the input card is hidden', SRC.includes('bottom: var(--dcli-composer-bottom, 104px); height: auto;') && SRC.includes('[data-conversation-scroll] { flex: 1 1 auto; min-height: 0; height: 100%; overflow-y: auto; }') && SRC.includes('[data-slot="conversation.composer.bar"] > div:has(textarea) { display: none !important; }') && SRC.includes("root.style.setProperty('--dcli-composer-bottom',"))
 // K3 fallback: when the host occurrence paints no <img> while our own model
 // carries image rows, native mode must fall back to renderNative (thumbnails).
 expect('native embed falls back to renderNative when host images do not render', SRC.includes("onFail('no-images')") && SRC.includes("expectImages: nativeRows.some(row => row && row.tone === 'image')") && SRC.includes('expectImages === true && content.querySelectorAll'))
@@ -2011,7 +2011,7 @@ expect('inline code uses the measured .5px ring', SRC.includes('border: 0.5px so
 expect('table rows use a .5px rule, not a 1px frame', SRC.includes('border-bottom: 0.5px solid var(--dsw-alias-border-l2, #0000001a)') && !SRC.includes('border-bottom: 1px solid var(--dcli-rule)'))
 expect('the code banner uses the measured 9/14 padding', SRC.includes('.dsh-cli-native-code-bar { display: flex; align-items: center; gap: 12px; padding: 9px 14px;'))
 expect('an expanded tool call is a code block, not a bordered card', SRC.includes('margin: 4px 0 11px; padding: 6px 22px 20px; border: 0; border-radius: 16px;'))
-expect('the status pills use the native 14px glyphs', SRC.includes('.dsh-cli-pill svg { flex: none; width: 14px; height: 14px; }') && SRC.includes("paths: [ICON_GAUGE.d], size: 14") && SRC.includes("paths: [ICON_DB.d], size: 14") && SRC.includes("paths: [ICON_CONTEXT.d], size: 14"))
+expect('N6: the host statistics dock keeps its natural flow and the CLI row aligns beside it', SRC.includes('.dsh-cli-statline { position: absolute;') && SRC.includes('bottom: var(--dcli-composer-bottom, 104px); }') && SRC.includes('[data-slot="conversation.input.dock"] { display: none !important; }') && !SRC.includes('data-composer-seat] { display') && !SRC.includes('data-composer-seat] { transform') && !SRC.includes('data-composer-seat] { position') && !SRC.includes('data-composer-seat] { z-index'))
 // 1.0.27: A+D — the composer is the light sheet, the typed line is the white
 // card. The old 28px floating card radius moved onto the input card (12px).
 expect('the composer is a light sheet with the white input card on top',
@@ -2038,7 +2038,7 @@ expect('native table has no zebra and no outer frame', SRC.includes('.dsh-cli-na
 expect('native table cells use 10/16 with edge cells trimmed', SRC.includes('padding: 10px 16px;') && SRC.includes('.dsh-cli-native .dsh-cli-table tr > :first-child { padding-left: 0; }'))
 expect('native code block uses the measured frame', SRC.includes('border-radius: 16px; overflow: hidden;') && SRC.includes('padding: 6px 22px 20px;'))
 expect('native thinking shows a preview, not a char count', SRC.includes("`${t('native.think')}${previewText === '' ? '' : `  ${previewText}`}`"))
-expect('the running line is part of the status row', SRC.includes('dsh-cli-stat-run') && !SRC.includes('function ActivityLine') && SRC.includes('function StatusRow('))
+expect('the status row leaves statistics to the host', !SRC.includes('dsh-cli-stat-run') && !SRC.includes('function ActivityLine') && SRC.includes('function StatusRow(') && SRC.includes('StatusLine'))
 expect('the session picker keeps its own column layout', SRC.includes("className: 'dsh-cli-root dsh-cli-picker'") && SRC.includes('.dsh-cli-picker { display: flex; flex-direction: column; }'))
 expect('the view host lets CSS own the height', SRC.includes('.dsh-cli-view-host { display: flex; flex-direction: column; flex: 1 1 0;') && SRC.includes("style: height === null ? undefined : { maxHeight: `${height}px` }"))
 

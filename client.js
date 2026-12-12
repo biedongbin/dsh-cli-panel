@@ -5343,7 +5343,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.33'
+    const VERSION = '1.0.34'
 
     // ---------------------------------------------------------------------- css
 
@@ -5468,6 +5468,14 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-cmodel .dsh-cli-cchip-label { color: var(--dsw-alias-label-secondary); }
 .dsh-cli-cspacer { flex: 1 1 auto; min-width: 4px; }
 /* Row 2: the status strip. Fixed height: it never grows with its content. */
+/* N6: version + mode switch sit on the same visual row as the host statistics
+   dock (which stays in the embedded composer at the bottom of the flow area).
+   This is our own element, so moving it is free; the host nodes are untouched. */
+.dsh-cli-statline { position: absolute; left: 10px; right: 10px; height: 22px; display: flex; align-items: center;
+  justify-content: flex-end; pointer-events: none; z-index: 11;
+  bottom: var(--dcli-composer-bottom, 104px); }
+.dsh-cli-statline .dsh-cli-stats { pointer-events: auto; flex: 0 0 auto; justify-content: flex-end;
+  padding: 0 8px; border-radius: 6px; background: var(--dcli-surface); }
 .dsh-cli-stats { display: flex; align-items: center; gap: 8px; height: 22px; box-sizing: border-box;
   padding: 0 4px; font-size: 11px; line-height: 18px;
   color: var(--dsw-alias-label-tertiary, #81858c); white-space: nowrap; overflow: hidden; }
@@ -5478,8 +5486,6 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
   min-width: 0; overflow: hidden; }
 .dsh-cli-pill svg { flex: none; width: 14px; height: 14px; }
 .dsh-cli-pill .dsh-cli-label { overflow: hidden; text-overflow: ellipsis; }
-.dsh-cli-stat-run { color: var(--dsw-alias-brand-primary); }
-.dsh-cli-stat-context { font-size: 13px; }
 .dsh-cli-csep { color: var(--dsw-alias-separator-primary, rgba(0, 0, 0, 0.12)); margin: 0 6px; }
 .dsh-cli-layer { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
 /* The session picker is a full-height list, not the three-region layout. */
@@ -5792,12 +5798,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-embed-user-text { display: inline; white-space: pre-wrap; }
 .dsh-cli-embed-note { padding: 16px; color: var(--dsw-alias-state-warn-primary, #b7791f); font-size: 12px; }
 /* The embedded occurrence carries the host composer; the CLI owns input, so
-   hide it by its stable seat attributes. Both are matched: this runtime labels
-   the seat data-conversation-region="composer", older builds only carry
-   data-composer-seat; leaving either one visible paints a grey card over the
-   CLI input and swallows the mode-switch clicks. */
-.dsh-cli-embed [data-composer-seat],
-.dsh-cli-embed [data-conversation-region="composer"] { display: none !important; }
+   hide only the input card and the goal/objective dock. The statistics dock
+   (conversation.composer.dock) and its whole ancestor chain stay in the
+   natural flow, untouched: the host pills must keep their own geometry, their
+   CSS anchors and their event path. Their row is reserved by the CLI's own
+   status line below (N6). */
+.dsh-cli-embed [data-composer-seat] [data-slot="conversation.input.dock"] { display: none !important; }
+.dsh-cli-embed [data-composer-seat] [data-slot="conversation.composer.bar"] > div:has(textarea) { display: none !important; }
 .dsh-cli-kbd { font-size: 10.5px; opacity: 0.6; margin-left: 6px; }
 .dsh-cli-pastes { display: flex; gap: 8px; flex-wrap: wrap; }
 .dsh-cli-paste-chip { position: relative; display: inline-flex; align-items: center; justify-content: center;
@@ -8321,81 +8328,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      * it never changes the row height.
      */
     function StatusRow(props) {
-      const { t, hud, running, steps, lastEventAt, mode, onSelectMode } = props
-      const [, tick] = React.useState(0)
-      const [startedAt, setStartedAt] = React.useState(() => (running ? Date.now() : null))
-      React.useEffect(() => {
-        if (!running) { setStartedAt(null); return undefined }
-        setStartedAt(Date.now())
-        const timer = setInterval(() => tick(value => value + 1), 1000)
-        if (timer && typeof timer.unref === 'function') timer.unref()
-        return () => clearInterval(timer)
-      }, [running])
-      const stats = hud && hud.stats ? hud.stats : {}
-      let activityTextValue = ''
-      if (running) {
-        const start = startedAt === null ? Date.now() : startedAt
-        const elapsed = Math.max(0, Math.floor((Date.now() - start) / 1000))
-        const stalled = typeof lastEventAt === 'number' && Date.now() - lastEventAt > 15000
-        activityTextValue = activityText(elapsed, stats.steps === undefined ? steps : stats.steps, stalled)
-      }
-      const turns = Number(stats.turns) || 0
-      const stepCount = Number(stats.steps) || 0
-      const activityLabel = `${t('composer.turns', { turns })} ${t('composer.steps', { steps: stepCount })}`
-      const tps = typeof stats.tps === 'number' && stats.tps > 0 ? Math.round(stats.tps) : null
-      const total = typeof stats.totalTokens === 'number' && stats.totalTokens > 0 ? shortNumber(stats.totalTokens) : null
-      const cachePct = typeof stats.cacheHit === 'number' ? Math.round(stats.cacheHit * 100) : null
-      const contextPct = typeof stats.contextPercent === 'number' ? stats.contextPercent : null
-      const usageLabel = total === null && cachePct === null ? '' : [
-        total === null ? null : `${total} tok`,
-        cachePct === null ? null : `${t('composer.cacheHit')} ${cachePct}%`,
-      ].filter(Boolean).join(' · ')
-      const nodes = [
-        h('span', {
-          key: 'activity',
-          className: 'dsh-cli-pill dsh-cli-stat-activity',
-          title: running ? activityTextValue : activityLabel,
-          'aria-label': `${activityLabel}${tps === null ? '' : ` · ${tps} tok/s`}`,
-        }, [
-          h(LineIcon, { key: 'i', paths: [ICON_GAUGE.d], size: 14 }),
-          running ? h('span', { key: 'r', className: 'dsh-cli-stat-run' }, `${activityTextValue}  ·  `) : null,
-          h('span', { key: 'l', className: 'dsh-cli-label' }, activityLabel),
-          tps === null ? null : [
-            h('span', { key: 's', className: 'dsh-cli-csep' }, '·'),
-            h('span', { key: 't', className: 'dsh-cli-stat-tps', title: stats.tpsEstimated === true ? t('composer.tpsEstimate') : undefined }, `${stats.tpsEstimated === true ? '≈' : ''}${tps} tok/s`),
-          ],
-        ]),
-      ]
-      if (usageLabel !== '') {
-        nodes.push(h('span', {
-          key: 'usage',
-          className: 'dsh-cli-pill dsh-cli-stat-usage',
-          title: t('composer.usageHint'),
-          'aria-label': usageLabel,
-        }, [h(LineIcon, { key: 'i', paths: [ICON_DB.d], size: 14 }), h('span', { key: 'l', className: 'dsh-cli-label' }, usageLabel)]))
-      }
-      if (contextPct !== null) {
-        nodes.push(h('span', {
-          key: 'context',
-          className: 'dsh-cli-pill dsh-cli-stat-context',
-          title: t('composer.contextHint'),
-          'aria-label': `${contextPct}%`,
-        }, [h(LineIcon, { key: 'i', paths: [ICON_CONTEXT.d], size: 14 }), h('span', { key: 'l', className: 'dsh-cli-label' }, `${contextPct}%`)]))
-      }
-      nodes.push(h('span', { key: 'spacer', className: 'dsh-cli-cspacer' }))
-      nodes.push(h('span', { key: 'v', className: 'dsh-cli-hud-version', title: t('panel.label') }, `v${VERSION}`))
-      // The mode labels sit at the far right, after the version: the control row
-      // above is the attachment/permission/model cluster only. Under 700px the
-      // switcher folds into the same one-button menu it always used.
-      nodes.push(h(ModeSwitcher, {
-        key: 'mode',
-        className: 'dsh-cli-stats-mode',
-        title: t('panel.modeHint'),
-        t,
-        mode,
-        onSelect: onSelectMode,
-      }))
-      return h('div', { className: 'dsh-cli-stats' }, nodes)
+      const { t, mode, onSelectMode } = props
+      // N6: the activity / usage / context numbers are the host's own pills,
+      // rendered by the embedded composer dock and left in their natural flow.
+      // This row draws no statistics: version + mode switch only.
+      return h('div', { className: 'dsh-cli-stats' }, [
+        h('span', { key: 'spacer', className: 'dsh-cli-cspacer' }),
+        h('span', { key: 'v', className: 'dsh-cli-hud-version', title: t('panel.label') }, `v${VERSION}`),
+        h(ModeSwitcher, {
+          key: 'mode',
+          className: 'dsh-cli-stats-mode',
+          title: t('panel.modeHint'),
+          t,
+          mode,
+          onSelect: onSelectMode,
+        }),
+      ])
     }
 
     function PaneTabs(props) {
@@ -11820,20 +11768,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               onPickFiles: files => handleDroppedFiles(files),
               fileRef: fileInputRef,
             }),
-            h(StatusRow, {
-              key: 'hud',
-              t,
-              hud,
-              running,
-              mode,
-              onSelectMode: selectMode,
-              steps: entries.reduce((count, entry) => count + (entry && entry.event && entry.event.type === 'step/start' ? 1 : 0), 0),
-              lastEventAt: entries.length > 0 && entries[entries.length - 1].event && typeof entries[entries.length - 1].event.time === 'number'
-                ? entries[entries.length - 1].event.time
-                : null,
-            }),
           ]),
+          h(StatusLine, { key: 'statline', t, mode, onSelectMode: selectMode }),
         )
+      }
+
+      /** Version + mode switch, on the host statistics dock's row (N6). */
+      function StatusLine(props) {
+        const { t, mode, onSelectMode } = props
+        return h('div', { key: 'statline', className: 'dsh-cli-statline' },
+          h(StatusRow, { t, mode, onSelectMode }))
       }
 
       /** Caller-selected Conversation local slot: fixed Chat view, never the host view roster. */

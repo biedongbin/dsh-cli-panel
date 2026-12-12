@@ -98,6 +98,7 @@
 | N3 | 文件卡片点击 = 在原生右栏打开文件；地址走 `CORE.rightbarAddress`（session 作用域；cwd 外保留绝对拼写并在 sessionId 后补 `/`） | cwd 外路径地址为 `dsh-resource://file/session/<sid>//tmp/x.html`；右栏读到文件 |
 | N4 | 右栏内能力（分栏/单栏/换行/代码视图）全部由宿主提供 | 右栏 chrome 里有宿主按钮；插件无相关 UI |
 | N5 | 不得修改宿主私有状态；只用公开服务（`uiWorkspace.openSession` / `layout.openRightbar` / `sidebarRight.openResourceIn` 等） | 代码审查：不触碰宿主 store 内部字段 |
+| N6 | **状态统计引用宿主组件**：`ActivityPill` / `UsagePill` / `ContextMeter` 必须由宿主真实渲染（保留 `conversation.composer.dock` 挂载），点击弹出的是**宿主自己的**弹层（portal + CSS anchor）；**禁止自绘同名统计**。技术约束（实测）：宿主 pill 必须**留在自然流**，不得平移/固定/搬家（`composerSeat` 是 `will-change: transform` 的合成层 + fixed 包含块，平移后几何到位但命中区不跟随）；由我方布局让出那一行 | 点击每个 pill 后 `document.body` 下出现宿主 `div.bRhRbq_panel` 弹层，且尺寸/文本随会话数据变化；宿主 pill 节点无 position/transform/z-index 覆盖 |
 
 ## 8. 边界与提示（E-xx）
 
@@ -169,6 +170,7 @@
 | N3 | 文件卡片走 rightbarAddress | 已实现 | `CORE.rightbarAddress`：`:4096`；卡片 `:10643`；OPEN.file `:13857` | 真机 `/tmp` 文件右栏可见 |
 | N4 | 右栏能力宿主提供 | 已实现 | 右栏 buttons=11、texts 含宿主 chrome；插件零绘制 | — |
 | N5 | 不碰私有状态 | 已实现 | 只用 `serviceOf(ctx, ...)` 公开服务 | — |
+| N6 | 状态统计用宿主真组件 | 已实现 | `client.js` `.dsh-cli-statline`（版本+模式）与 `Client` 让位布局；宿主 dock 无定位覆盖；断言 `N6: the host statistics dock keeps its natural flow and the CLI row aligns beside it`；真机 dock y=772 与 statline y=776（偏差 4px）、`elementFromPoint` 命中 `bOPqQW_label`、点活动/用量各弹 `div.bRhRbq_panel` 300×159 | 真机 1440×900；上下文 pill 本会话未渲染 |
 | E1 | 三套超限文案 | 部分 | 仅 `panel.splitCapped`：`:11972`；无每格 5 / 全局 20 文案 | — |
 | E2 | 路径无效提示 | 已实现 | `preview.outsideCwd`：`:12100/12485` | 带 basename |
 | E3 | 可切回宿主侧栏 | 已实现 | `/sidebar host`：`:13306` 起 | — |
@@ -177,7 +179,7 @@
 | Ac2 | 双入口各验一次 | 部分 | 审计只跑侧栏入口；顶部入口不可达 | 未验证 |
 | Ac3 | 断言同批同步 | 已实现 | 1.0.30/1.0.31 同批改 `test/**` + `scripts/verify-render.mjs` | — |
 
-**统计：已实现 38 条；部分 8 条（A3、L1、L5、L6、L9、V1、V3、I5）；未实现 7 条（L2、L7、L8、V4、N2、N1——含 N2、Ac2 中已实现者见下）；未验证 1 条（I8）。合计 54 条。**
+**统计：已实现 39 条；部分 8 条（A3、L1、L5、L6、L9、V1、V3、I5）；未实现 7 条（L2、L7、L8、V4、N1、N2、Ac2）；未验证 1 条（I8）。合计 55 条。**
 
 ## 11. 与现有文档的对照表
 
