@@ -1,3 +1,13 @@
+## 1.0.63 · 右栏交接定时器可取消 + 样式上提 + 死 CSS + 去掉每窗格轮询（2026-12-12）
+
+- **BUG1 右栏交接定时器**：新增模块级 `RIGHTBAR_REVEAL { gen, handles }` + `cancelRightbarReveal()` + `scheduleRightbarReveal()`（每次交接先 `clearTimeout` 上一批、`gen` 递增，回调里 `if (gen !== RIGHTBAR_REVEAL.gen) return`）；`openCardInRightbar` 与 chrome `toggleRightbar` 的两次 `setTimeout(reveal, 500/1500)` 全部改走它。**有意没有在组件卸载时取消**：panel 模式的交接会先 `uiWorkspace.openSession()` 让 CLI 卸载，卸载 cleanup 会把这次交接自己的 500/1500 定时器清掉（实测右栏宽度停在 0）；改为仅由"下一次交接"取消上一批 + 代际守卫，陈旧回调仍不会串会话。
+- **BUG2 样式表上提**：`CliPanel` 的 `<style>` 改为 `props.noCss === true ? null : …`；`CliMulti` 视图根只渲染一份 `<style>{CSS}</style>`，所有窗格/空格的 picker 调用都传 `noCss: true`。真机 3×3（9 个不同会话窗格）：含 `--dcli-` 的 `<style>` 节点 **1 个 / 87,023 字节**；样式效果：聚焦描边 `rgb(47,111,235)`、TAB 圆角 `9px 9px 0px 0px`、composer 圆角 `14px`。
+- **BUG3 死 CSS**：`dsh-cli-pill`、`dsh-cli-label`、`dsh-cli-csep`、`dsh-cli-pane-menu*` 复核为**零非样式引用**（无动态拼接），删除 **13 行**，全文引用计数 0。
+- **BUG4 每窗格 700ms 轮询**：删除 `setInterval(..., 700)`，改用 `binding.session.subscribe(...)`（与 `source.subscribe` 同一生命周期清理）。真机 9 窗格：页面内 `setInterval` **created=1 / active=1**（仅剩视图时钟）。
+- **回归**：右栏 `▯` 交接：点击后 400ms 内 `[data-rightbar-col]` 宽度 `0 → 648`、`cliRoots 1→0`（panel handover 正常）。截图 `/tmp/b3-styles.png`、`/tmp/b3-rightbar.png`。
+- **未验证**：1.5s 内点 3 个文件只留第 3 个、切会话后不串（fixture 无文件卡片入口）；`Enter`/`Ctrl+R`/v1-v2 切换本轮未复跑。
+- 提交：`fix: cancel the rightbar handover timers and hoist the panel stylesheet`（不 push、不发 tag）。
+
 ## 1.0.62 · 修测试探针焦点 + 补 !pwd 读数（无产品改动）（2026-12-12）
 
 - **探针修复（scripts/verify-render.mjs）**：新增 `focusComposer(page)`（点击 `.dsh-cli-input textarea` → 断言 `document.activeElement` 是它，否则抛 `precondition: textarea must be focused before Enter`）；G1 在 fill/粘贴/输入/Enter 前、G3 在回填后发送前、G4 在粘贴前都先聚焦。根因确认为探针问题：合成 `ClipboardEvent` + 未聚焦导致 textarea 的 Enter 规格从未派发，产品本身正常。

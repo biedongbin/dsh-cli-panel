@@ -2643,8 +2643,9 @@ expect('L8: the chrome renders one more-button and one rightbar-button at any pa
 expect('N2: the rightbar button hands the session over and retries the open',
   SRC.includes('const toggleRightbar = () =>')
   && SRC.includes('ui.openSession(chromeSession)')
-  && SRC.includes('setTimeout(reveal, 500)')
-  && SRC.includes('setTimeout(reveal, 1500)')
+  && SRC.includes('scheduleRightbarReveal(reveal)')
+  && SRC.includes('if (gen !== RIGHTBAR_REVEAL.gen) return')
+  && SRC.includes('for (const handle of RIGHTBAR_REVEAL.handles) clearTimeout(handle)')
   && SRC.includes("console.warn('[dsh-cli-panel] rightbar:'")
   && SRC.includes("t('chrome.rightbarFailed')"))
 
@@ -2954,6 +2955,19 @@ expect('H2: history rows always render a fixed-width stamp',
   && !SRC.includes("stamp === '' ? null : h('span'"))
 expect('H2: the submit writer records the prompt time',
   SRC.includes('at: Date.now() })') && SRC.includes('at: timeOfLocal(entry.text, entry.at)'))
+
+expect('B1: the view cancels pending rightbar handovers',
+  SRC.includes('const RIGHTBAR_REVEAL = { gen: 0, handles: [] }')
+  && SRC.includes('cancelRightbarReveal()'))
+expect('B2: one stylesheet for the whole view, not one per pane',
+  SRC.includes("h('style', { key: 'css' }, CSS)")
+  && SRC.includes('props.noCss === true ? null : h(\'style\', null, CSS)')
+  && SRC.includes('noCss: true'))
+expect('B4: no per-pane polling timer',
+  (SRC.match(/setInterval\(/g) || []).length === 1
+  && SRC.includes("typeof binding.session.subscribe === 'function'"))
+expect('B3: the dead pill and pane-menu rules are gone',
+  !SRC.includes('dsh-cli-pill') && !SRC.includes('dsh-cli-pane-menu') && !SRC.includes('dsh-cli-csep') && !SRC.includes('dsh-cli-label'))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

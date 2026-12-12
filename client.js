@@ -5495,6 +5495,28 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
     /** Set right before the CLI panel unmounts for the rightbar handover; the
      *  next mount consumes it once, so the reader learns where the file went. */
     const RIGHTBAR_NOTICE = { pending: null }
+    /** BUG1: one handover at a time. A newer handover clears the pending
+     *  reveals and bumps the generation, so a stale timer can never push the
+     *  previous session's resource into the sidebar. */
+    const RIGHTBAR_REVEAL = { gen: 0, handles: [] }
+
+    function cancelRightbarReveal() {
+      for (const handle of RIGHTBAR_REVEAL.handles) clearTimeout(handle)
+      RIGHTBAR_REVEAL.handles = []
+    }
+
+    function scheduleRightbarReveal(reveal) {
+      RIGHTBAR_REVEAL.gen += 1
+      const gen = RIGHTBAR_REVEAL.gen
+      cancelRightbarReveal()
+      for (const delay of [500, 1500]) {
+        const handle = setTimeout(() => {
+          if (gen !== RIGHTBAR_REVEAL.gen) return
+          reveal()
+        }, delay)
+        RIGHTBAR_REVEAL.handles.push(handle)
+      }
+    }
     /** Set by `apply`: the `/sidebar` switch controller (null before apply). */
     let SIDEBAR_CTRL = null
     /** The Session a CLI panel shows; the optional sidebar list highlights it. */
@@ -5510,7 +5532,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.62'
+    const VERSION = '1.0.63'
 
     // ---------------------------------------------------------------------- css
 
@@ -5661,13 +5683,8 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
   padding: 0 4px; font-size: 11px; line-height: 18px;
   color: var(--dsw-alias-label-tertiary, #81858c); white-space: nowrap; overflow: hidden; }
 /* One dot between the groups, so the strip reads as a single quiet sentence. */
-.dsh-cli-stats .dsh-cli-pill:not(:first-child)::before { content: '·'; opacity: .55; margin-right: 2px; }
-.dsh-cli-pill { display: inline-flex; align-items: center; gap: 6px; padding: 1px 8px;
   border-radius: 8px; font: inherit; color: inherit; font-variant-numeric: tabular-nums;
   min-width: 0; overflow: hidden; }
-.dsh-cli-pill svg { flex: none; width: 14px; height: 14px; }
-.dsh-cli-pill .dsh-cli-label { overflow: hidden; text-overflow: ellipsis; }
-.dsh-cli-csep { color: var(--dsw-alias-separator-primary, rgba(0, 0, 0, 0.12)); margin: 0 6px; }
 .dsh-cli-layer { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
 /* The session picker is a full-height list, not the three-region layout. */
 .dsh-cli-picker { display: flex; flex-direction: column; }
@@ -5711,14 +5728,6 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-pane-tab:hover .dsh-cli-pane-tab-x { opacity: 0.7; }
 .dsh-cli-bar .dsh-cli-bar-mode { margin-left: 0; }
 .dsh-cli-pane-add { margin-left: auto; border: 0; background: none; color: var(--dsw-alias-label-secondary); cursor: pointer; font: inherit; padding: 2px 6px; }
-.dsh-cli-pane-menu { position: absolute; top: 36px; right: 8px; z-index: 20; width: 260px; background: var(--dcli-surface); border: 1px solid var(--dcli-border); border-radius: 9px; padding: 6px; display: flex; flex-direction: column; max-height: 260px; overflow: auto; box-shadow: 0 8px 24px var(--dcli-shadow-2); }
-.dsh-cli-pane-menu-filter { width: 100%; box-sizing: border-box; border: 1px solid var(--dcli-border); border-radius: 7px; padding: 5px 8px; font: inherit; font-size: 12px; margin-bottom: 6px; outline: none; }
-.dsh-cli-pane-menu-group-title { font-size: 11px; color: var(--dcli-muted); padding: 4px 8px 2px; }
-.dsh-cli-pane-menu-row { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; font: inherit; color: var(--dcli-ink); text-align: left; padding: 6px 10px; cursor: pointer; border-radius: 6px; }
-.dsh-cli-pane-menu-row:hover { background: var(--dcli-hover); }
-.dsh-cli-pane-menu-row-label { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dsh-cli-pane-menu-row-age { flex: 0 0 auto; color: var(--dcli-subtle); font-size: 11px; }
-.dsh-cli-pane-menu-empty { color: var(--dcli-subtle); font-size: 12px; padding: 6px 8px; }
 .dsh-cli-pane-empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; position: relative; }
 .dsh-cli-pane-pick { border: 1px dashed var(--dsw-alias-border-l2); border-radius: var(--dcli-radius); background: none; color: var(--dsw-alias-label-secondary); font: inherit; padding: 10px 16px; cursor: pointer; }
 /* The host window is translucent (vibrancy material + its tint), so every
@@ -9312,12 +9321,18 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
             read()
             unsubscribe = source.subscribe(read)
-            const pendingTimer = setInterval(() => {
-              try { readPending(binding.session.getSnapshot()) } catch { /* session closing */ }
-            }, 700)
-            if (pendingTimer && typeof pendingTimer.unref === 'function') pendingTimer.unref()
+            // BUG4: the session observable notifies on every change; the
+            // previous 700ms timer per pane only re-read the same snapshot.
+            const pendingOff = typeof binding.session.subscribe === 'function'
+              ? binding.session.subscribe(() => {
+                try { readPending(binding.session.getSnapshot()) } catch { /* session closing */ }
+              })
+              : null
             const oldCleanup = unsubscribe
-            unsubscribe = () => { oldCleanup(); clearInterval(pendingTimer) }
+            unsubscribe = () => {
+              oldCleanup()
+              if (typeof pendingOff === 'function') pendingOff()
+            }
           })
           .catch(reason => {
             if (!alive) return
@@ -11097,8 +11112,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               } catch { /* best effort: the host may have disposed the services */ }
             }
             uiWorkspace.openSession(sessionId)
-            setTimeout(reveal, 500)
-            setTimeout(reveal, 1500)
+            scheduleRightbarReveal(reveal)
           } catch (error) {
             setNotice(t('preview.rightbarUnavailable'))
           }
@@ -12112,7 +12126,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               handleDroppedFiles(Array.from(files))
             },
           },
-          h('style', null, CSS),
+          props.noCss === true ? null : h('style', null, CSS),
           h('div', { key: 'top', className: 'dsh-cli-top' }, [
             bar,
             tabs,
@@ -14501,6 +14515,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               fixedSessionId: null,
               forcePicker: true,
               hideTabs: true,
+              noCss: true,
               paneKey: `${pane.key}#pick`,
               onPickCancel: cancelPicker,
               onPick: id => { addTab(pane.key, id); setMenuFor(null) },
@@ -14515,6 +14530,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             : h(CliBoundary, { key: 'panel', t }, h(CliPanel, {
               fixedSessionId: pane.active,
               hideTabs: true,
+              noCss: true,
               paneKey: pane.key,
               mode: paneMode === undefined ? undefined : normalizeMode(paneMode),
               onModeSelect: next => setModes(map => ({ ...map, [pane.active]: normalizeMode(next) })),
@@ -14535,6 +14551,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 fixedSessionId: null,
                 forcePicker: true,
                 hideTabs: true,
+                noCss: true,
                 paneKey: `${cellKey}#pick`,
                 onPickCancel: cancelPicker,
                 onPick: id => addPaneAt(index, id),
@@ -14635,8 +14652,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 setCapNotice(t('chrome.rightbarFailed'))
               }
             }
-            setTimeout(reveal, 500)
-            setTimeout(reveal, 1500)
+            scheduleRightbarReveal(reveal)
             CHROME_RIGHTBAR.open = true
             setRightbarOpen(true)
           } catch (error) {
@@ -14666,6 +14682,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           h('path', { key: 'divider', d: 'M5.5 1.5V14.5', stroke: 'currentColor' }),
         ])))
         return h('div', { className: 'dsh-cli-view' }, [
+          // BUG2: one stylesheet for the whole view instead of one per pane.
+          h('style', { key: 'css' }, CSS),
           h('div', { key: 'chrome', className: 'dsh-cli-chrome' }, chromeNodes),
           h('div', {
             key: 'panes',
