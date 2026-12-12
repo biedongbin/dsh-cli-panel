@@ -1,3 +1,10 @@
+## 1.0.61 · 移除阻塞发送的幂等闸；带图草稿问题未修复（2026-12-12）
+
+- **回退 `SUBMIT_GUARD`**：1.0.60 在 `submit()` 开头加的 400ms 同文本幂等闸会让后续真实提交被静默丢弃。移除后 `verify-input.mjs` 仍 **6/6**（`event.repeat` 防护保留，连按 3 次只移动 1 条消息）。
+- **带图发送后草稿不清空：未修复**。真机复现（53591，种子会话）：粘 2 图 + 文本后 `textarea="▣ IMG-FIX-X▣"`、`sentinels=2`、`chips=2`、`draft key` 存在；按 Enter 后 **`value`/`chips`/`hostRows`/`queue` 全部不变**（hostRows 4→4、queue 0、无 notice）——不是"清空路径漏了"，而是 **Enter 提交在该页面上完全没有触发**；同一实例随后 `verify-input` 的新消息发送却正常，差异未定位（疑似带图粘贴后键盘事件/焦点路径）。因此没有可验证的"成功必须清空"读数，也未构造"拒发保留草稿"对照。
+- **`!pwd` 客户端路径、冷启动两次一致性、完整审计**：本轮均**未执行**（时间用尽于上述复现）。
+- 提交：`fix: keep Enter de-duplication without blocking image sends`（偏离主线程给的 message，原因：本轮并未修复草稿清空，避免误导；不 push、不发 tag）。
+
 ## 1.0.60 · 历史迁移/Enter 去重/审计脚本竞态修复（2026-12-12）
 
 - **BUG1 旧历史迁移**：`normalizePromptEntry` 迁移逻辑本身正确（`[img#img-old-1] 旧格式文字` → `{text:'旧格式文字',images:[],at:null}`，`trimPromptHistory` 保留）；真机 `G6` 现 PASS：`row="[??-?? ??:??]旧格式文字"`、`adopted="旧格式文字"`、`token=false`。此前 `row=""` 主要是审计脚本冷启动没打开面板导致的全 missing 假象（见 BUG6）。
