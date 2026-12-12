@@ -2926,6 +2926,23 @@ expect('P0: the history overlay hides subagent prompts',
   SRC.includes("sessionOrigin(hit.sessionId) === 'subagent'")
   && SRC.includes('function historyEntries()'))
 
+// 1.0.56 S11: two composer presets share one component.
+expect('S11: both composer presets keep their own measured rule sets',
+  SRC.includes('border-radius: 14px; padding: 8px 6px 2px;')
+  && SRC.includes('[data-composer="v1"] .dsh-cli-composer { border-top: 0; border-radius: 28px; padding: 8px 0 0;')
+  && SRC.includes('[data-composer="v1"] .dsh-cli-combar {') === false
+  && SRC.includes('[data-composer="v1"] .dsh-cli-cbar { height: 36px; gap: 4px; padding: 0 10px 2px; }')
+  && SRC.includes('[data-composer="v1"] .dsh-cli-input { margin: 0; padding: 2px 14px 4px; border: 0; border-radius: 0;'))
+expect('S11: v1 puts the mode switch in the chip row and the status line in the card',
+  SRC.includes("const composerStyle = settings['input.composerStyle'] === 'v1' ? 'v1' : 'v2'")
+  && SRC.includes("composerStyle === 'v1'")
+  && SRC.includes("? h(ModeSwitcher, {")
+  && SRC.includes("composerStyle === 'v1' && settings['input.showStats'] === true")
+  && SRC.includes("key: 'statline-in'")
+  && SRC.includes('[data-composer="v1"] .dsh-cli-composer .dsh-cli-statline { position: static;'))
+expect('S11: v1 still uses the host statistics, never drawn pills',
+  !SRC.includes('dsh-cli-stat-activity') && !SRC.includes('dsh-cli-stat-usage') && !SRC.includes('dsh-cli-stat-context'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

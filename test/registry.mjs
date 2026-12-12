@@ -302,7 +302,10 @@ check('the view bar is hidden', SRC.includes('hidden: props.hideTabs || fixedSes
 // model.
 check('the mode switcher ends the status line', SRC.includes("className: 'dsh-cli-stats-mode'")
   && SRC.includes('dsh-cli-mode-switch') && SRC.includes("className: 'dsh-cli-mode-menu'")
-  && !SRC.includes("className: 'dsh-cli-composer-mode'")
+  // S11: the classic v1 preset is the only place that puts the switcher back
+  // in the control row; v2 keeps it on the status line.
+  && (SRC.match(/className: 'dsh-cli-composer-mode'/g) || []).length === 1
+  && SRC.includes("composerStyle === 'v1'")
   && !SRC.includes("className: 'dsh-cli-view-mode'") && !SRC.includes("className: 'dsh-cli-pane-mode'"))
 check('the top mode row is gone', !SRC.includes('dsh-cli-view-mode') && !SRC.includes('dsh-cli-pane-mode'))
 check('hidden editable targets do not block shortcuts', SRC.includes('isVisibleEditable') && SRC.includes(".dsh-cli-hide-composer") && SRC.includes('offsetParent === null'))

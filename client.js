@@ -1869,6 +1869,8 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
         { key: 'input.showThumbs', group: 'input', kind: 'bool', labelKey: 'settings.showThumbs', defaultValue: true, apply: 'instant', descriptionKey: 'settings.showThumbsHint' },
         { key: 'input.enterBehavior', group: 'input', kind: 'enum', labelKey: 'settings.enterBehavior', defaultValue: 'send', apply: 'instant', descriptionKey: 'settings.enterBehaviorHint',
           options: [{ value: 'send', labelKey: 'settings.enterSend' }, { value: 'newline', labelKey: 'settings.enterNewline' }] },
+        { key: 'input.composerStyle', group: 'input', kind: 'enum', labelKey: 'settings.composerStyle', defaultValue: 'v2', apply: 'instant', descriptionKey: 'settings.composerStyleHint',
+          options: [{ value: 'v2', labelKey: 'settings.composerV2' }, { value: 'v1', labelKey: 'settings.composerV1' }] },
       ]
     }
 
@@ -5500,7 +5502,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.55'
+    const VERSION = '1.0.56'
 
     // ---------------------------------------------------------------------- css
 
@@ -5628,6 +5630,20 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 /* N6: version + mode switch sit on the same visual row as the host statistics
    dock (which stays in the embedded composer at the bottom of the flow area).
    This is our own element, so moving it is free; the host nodes are untouched. */
+/* S11: the classic v1 composer preset (1.0.26 df70287) restores appearance and
+   layout only. Statistics keep using the host dock; the in-card line carries
+   the version + mode switch and draws no statistics of its own. */
+[data-composer="v1"] .dsh-cli-composer { border-top: 0; border-radius: 28px; padding: 8px 0 0;
+  background: var(--dcli-surface); background-image: none;
+  box-shadow: 0 0 0 0.5px var(--dcli-rule), 0 4px 16px rgba(0, 0, 0, 0.03); }
+[data-composer="v1"] .dsh-cli-cbar { height: 36px; gap: 4px; padding: 0 10px 2px; }
+[data-composer="v1"] .dsh-cli-cadd { border-radius: 50%; background: var(--dsw-alias-bg-module-platform, #f5f6f7); }
+[data-composer="v1"] .dsh-cli-input { margin: 0; padding: 2px 14px 4px; border: 0; border-radius: 0;
+  background: transparent; box-shadow: none; }
+[data-composer="v1"] .dsh-cli-input textarea { font-size: 12.5px; }
+[data-composer="v1"] .dsh-cli-composer .dsh-cli-statline { position: static; left: auto; right: auto; bottom: auto;
+  height: 26px; padding: 0 10px 4px; z-index: auto; }
+[data-composer="v1"] .dsh-cli-composer .dsh-cli-statline .dsh-cli-stats { background: none; padding: 0; }
 .dsh-cli-statline { position: absolute; left: 10px; right: 10px; height: 22px; display: flex; align-items: center;
   justify-content: flex-end; pointer-events: none; z-index: 11;
   bottom: var(--dcli-composer-bottom, 104px); }
@@ -8543,7 +8559,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      * same picker as Opt+P.
      */
     function ComposerBar(props) {
-      const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onOpenCommands, onPickFiles, fileRef, onOpenSettings } = props
+      const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onOpenCommands, onPickFiles, fileRef, onOpenSettings, composerStyle, mode, onSelectMode } = props
       const described = modelLabel || describeModel(face)
       // A panel without a bound Session (the main view before a session is
       // picked) has no modelSelection projection. Keep the chip visible and
@@ -8585,6 +8601,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (event.target) event.target.value = ''
           },
         }),
+        composerStyle === 'v1'
+          ? h(ModeSwitcher, {
+            key: 'mode',
+            className: 'dsh-cli-composer-mode',
+            title: t('panel.modeHint'),
+            t,
+            mode,
+            onSelect: onSelectMode,
+          })
+          : null,
         permissionLabel === '' ? null : h('button', {
           key: 'perm',
           type: 'button',
@@ -12015,6 +12041,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           })
         }
 
+        const composerStyle = settings['input.composerStyle'] === 'v1' ? 'v1' : 'v2'
         const closeSettings = () => {
           setSettingsOpen(false)
           // The composer stays mounted underneath; retry for a few frames in
@@ -12048,6 +12075,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             // `.dsh-cli-column` to carry it: the switch must be auditable and
             // the embed must unmount on the very same render.
             'data-mode': mode,
+            'data-composer': composerStyle,
             onMouseDownCapture: () => activatePanel(panelIdRef.current),
             onFocusCapture: () => activatePanel(panelIdRef.current),
             onDragOver: event => { event.preventDefault() },
@@ -12173,9 +12201,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               onOpenSettings: () => setSettingsOpen(true),
               onPickFiles: files => handleDroppedFiles(files),
               fileRef: fileInputRef,
+              composerStyle,
+              mode,
+              onSelectMode: selectMode,
             }),
+            composerStyle === 'v1' && settings['input.showStats'] === true
+              ? h(StatusLine, { key: 'statline-in', t, mode, onSelectMode: selectMode })
+              : null,
           ]),
-          settings['input.showStats'] === true ? h(StatusLine, { key: 'statline', t, mode, onSelectMode: selectMode }) : null,
+          composerStyle === 'v2' && settings['input.showStats'] === true
+            ? h(StatusLine, { key: 'statline', t, mode, onSelectMode: selectMode })
+            : null,
           settingsOpen === true
             ? h(SettingsPage, {
               key: 'settings',
@@ -12531,6 +12567,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'settings.showStatsHint': 'show the status row',
         'settings.showThumbsHint': 'show attachment thumbnails',
         'settings.enterBehaviorHint': 'Enter sends or inserts a newline',
+        'settings.composerStyle': 'input layout',
+        'settings.composerStyleHint': 'v1 is the classic look; statistics still use the host dock',
+        'settings.composerV1': 'v1 classic',
+        'settings.composerV2': 'v2 current',
         'cmd.homeStatus': 'home: {mode} (panel is the default; reload after changing)',
         'cmd.homeSet': 'home set to {mode} — reload to apply',
         'cmd.homeUsage': 'usage: /home conversation|panel',
@@ -12966,6 +13006,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'settings.showStatsHint': '显示状态行',
         'settings.showThumbsHint': '显示附件缩略图',
         'settings.enterBehaviorHint': 'Enter 发送或插入换行',
+        'settings.composerStyle': '输入框布局',
+        'settings.composerStyleHint': 'v1 为经典外观；统计仍使用宿主控件',
+        'settings.composerV1': 'v1 经典',
+        'settings.composerV2': 'v2 当前',
         'cmd.homeStatus': 'home：{mode}（默认 panel；切换后需刷新生效）',
         'cmd.homeSet': 'home 已设为 {mode}，刷新后生效',
         'cmd.homeUsage': '用法：/home conversation|panel',

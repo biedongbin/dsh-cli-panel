@@ -1,3 +1,13 @@
+## 1.0.56 · 输入框 v1/v2 预设可切换（S11）（2026-12-12）
+
+- **schema**：`input.composerStyle`（enum `v2`|`v1`，默认 `v2`，`apply:'instant'`）进入 `CORE.settingsSchema`，设置页自动出现（input 组）。`data-composer` 打在 `.dsh-cli-root`。
+- **CSS**：v2 保持原规则不动；v1 全部为 `[data-composer="v1"]` 前缀，数值取自 1.0.26（`df70287`）：composer `border-top:0; border-radius:28px; padding:8px 0 0`、chip 行 `36px/gap4/padding 0 10px 2px`、输入行 `margin:0; padding:2px 14px 4px; border:0; border-radius:0; background:transparent`、textarea `12.5px`、卡片内 `.dsh-cli-statline { position:static; height:26px }`。
+- **渲染**：`composerStyle === 'v1'` 时 ComposerBar 在 `+` 之后、权限 chip 之前渲染 `ModeSwitcher`（`dsh-cli-composer-mode`），并把 `StatusLine` 渲染到 `.dsh-cli-composer` 内部末尾；v2 维持"模式在卡片外状态行"。**统计仍引用宿主 dock，未自绘 pill**（`+` 行为不变，仍开命令菜单）。
+- **真机（audit59/53551）**：v2 `{dataComposer:v2, radius:14px, borderTop:1px, inputRadius:12px, inputBg:white, inputBorder:1px, cbar:28px, modeInCbar:false, statInComposer:false}`；v1 `{v1, 28px, 0px, 0px, rgba(0,0,0,0), 0px, 36px, true, true}`；切回 v2 全部恢复。两种模式下点宿主 dock 首按钮均弹出「会话统计9 轮 271 步…」前 60 字一致。回归：`+` 打开命令浮层（overlay=1、picker=0）；`Ctrl+R` total=6、agent=0；`Esc` 关设置页后 `settings=0`、`activeElement=TEXTAREA`、在 composer 内。截图 `/tmp/composer59-v1.png`、`/tmp/composer59-v2.png`。
+- **断言**：新增 3 条 S11（两套规则共存、v1 结构、v1 不自绘统计）；registry 的"模式切换在状态行"放宽为"v1 分支唯一例外"；render 505 → **508**，合计 **1,433**。
+- **审计**：`--only K,M,V4` **7/9**——K3 Missing（fixture 会话无图片附件）、K5 FAIL（该 fixture native 多行文本只有 3 行），均与本次改动无关（默认 v2 未变），未改判据。
+- 提交：`feat: let the composer switch between the classic and the current layout`（不 push、不发 tag）。
+
 ## 1.0.55 · 设置页 4 缺陷修复（S2/S3c/S7 部分）（2026-12-12）
 
 - **S2 顶部 47px**：根因是设置页替换了 `.dsh-cli-root` 作为 CliPanel 根返回，而它的父级 `.dsh-cli-pane` 是 `static`，绝对定位落到了更外层的定位祖先。改为**在原 root 内追加绝对定位的设置节点**（`settingsOpen === true ? h(SettingsPage, …)`），父级就是 `.dsh-cli-root`（position:relative）。真机四边差 **0/0/0/0**。
