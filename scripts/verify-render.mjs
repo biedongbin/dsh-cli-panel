@@ -2760,7 +2760,7 @@ async function paneReadout(page) {
 /** Seed a layout the way the panel persists it, then reload into it. */
 async function seedPanes(page, list, tabs) {
   await page.evaluate(payload => {
-    localStorage.setItem('dsh-cli.panes', JSON.stringify({ list: payload.list, stacked: false, weights: [] }))
+    localStorage.setItem('dsh-cli.panes', JSON.stringify({ grid: { rows: 1, cols: Math.max(1, Math.min(3, payload.list.length)) }, list: payload.list, weights: [] }))
     localStorage.setItem('dsh-cli.tabs', JSON.stringify(payload.tabs))
   }, { list, tabs })
   await page.reload({ waitUntil: 'domcontentloaded' })

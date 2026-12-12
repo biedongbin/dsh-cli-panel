@@ -1820,6 +1820,16 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
 
     /** Hard cap on panes, one number for both orientations. */
     const PANE_MAX = 9
+    /** Grid caps (L2): 3 rows x 3 columns, at most 9 cells. */
+    const GRID_MAX = 3
+    /** Whether the current grid can take one more cell on `side`. */
+    function canAddCell(rows, cols, side) {
+      const r = Math.max(1, Math.min(GRID_MAX, Number(rows) || 1))
+      const c = Math.max(1, Math.min(GRID_MAX, Number(cols) || 1))
+      const nextRows = side === 'top' || side === 'bottom' ? r + 1 : r
+      const nextCols = side === 'top' || side === 'bottom' ? c : c + 1
+      return nextRows <= GRID_MAX && nextCols <= GRID_MAX && nextRows * nextCols <= PANE_MAX
+    }
     /** Sessions per pane (L3). */
     const PANE_TABS_MAX = 5
     /** Sessions across the whole CLI (L4/L4b): a 21st is refused, never swapped in. */
@@ -2322,6 +2332,8 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     embedFallbackReason,
     createEmbedReferenceRegistry,
     PANE_MAX,
+    GRID_MAX,
+    canAddCell,
     PANE_TABS_MAX,
     TABS_MAX,
     tabsAppend,
@@ -5343,7 +5355,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.34'
+    const VERSION = '1.0.35'
 
     // ---------------------------------------------------------------------- css
 
@@ -5542,6 +5554,13 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 /* The composer is opaque too, but its own gradient above (mixed from the same
    opaque token) is the paint: it must not be flattened back to plain white. */
 .dsh-cli-panes { display: flex; flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; min-height: 0; gap: 4px; padding: var(--dcli-pad-x); position: relative; overflow: auto; background: var(--dcli-surface-2); }
+/* L2 (1.0.35): the panes are a 3x3 grid. Rows/columns come from the persisted
+   layout; every pane is one cell in order. The splitters are a one-dimensional
+   concept and stay hidden inside the grid (weights still persist). */
+.dsh-cli-panes-grid { display: grid; align-content: stretch; grid-template-columns: repeat(var(--dsh-grid-cols, 1), minmax(0, 1fr)); grid-template-rows: repeat(var(--dsh-grid-rows, 1), minmax(0, 1fr)); overflow: hidden; }
+.dsh-cli-panes-grid > .dsh-cli-pane { min-width: 0; min-height: 0; max-width: none; max-height: none; }
+.dsh-cli-panes-grid > .dsh-cli-pane-splitter { display: none !important; }
+.dsh-cli-grid-empty { display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; border: 1px dashed var(--dcli-border); border-radius: 6px; color: var(--dsw-alias-label-tertiary, #81858c); }
 /* Zero layout width: the 2px line and the 6px drag zone are painted by
    pseudo-elements, so the panes keep their 4px gap instead of paying 8px for
    a bar nobody sees. */
@@ -6859,6 +6878,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         return normalizeMode(raw)
       } catch { return null }
     }
+    /**
+     * Read the persisted layout. 1.0.35 stores `{ grid:{rows,cols}, list, weights }`;
+     * the older shape `{ list, stacked, weights }` migrates to a grid (stacked ->
+     * one column, side by side -> one row) and is rewritten in the new shape.
+     */
     function loadPanes() {
       try {
         const raw = JSON.parse(localStorage.getItem(PANE_STORE) || '{}')
@@ -6874,8 +6898,34 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const weights = Array.isArray(raw.weights)
           ? raw.weights.filter(value => typeof value === 'number' && Number.isFinite(value) && value > 0)
           : []
-        return { list, stacked: raw.stacked === true, weights }
-      } catch { return { list: [], stacked: false, weights: [] } }
+        const legacyStacked = raw.stacked === true
+        const count = Math.max(1, Math.min(list.length || 1, CORE.PANE_MAX))
+        const stored = raw.grid && typeof raw.grid === 'object' ? raw.grid : null
+        let grid
+        if (stored !== null) {
+          grid = {
+            rows: Math.max(1, Math.min(CORE.GRID_MAX, Math.floor(Number(stored.rows) || 1))),
+            cols: Math.max(1, Math.min(CORE.GRID_MAX, Math.floor(Number(stored.cols) || 1))),
+          }
+          // Clamp an out-of-range pair (e.g. 3x3 with 20 panes) to a legal one.
+          while (grid.rows * grid.cols > CORE.PANE_MAX) {
+            if (grid.rows > 1) grid.rows -= 1
+            else if (grid.cols > 1) grid.cols -= 1
+            else break
+          }
+        } else {
+          grid = legacyStacked
+            ? { rows: Math.min(CORE.GRID_MAX, count), cols: 1 }
+            : { rows: 1, cols: Math.min(CORE.GRID_MAX, count) }
+          // Always fit the restored panes into the migrated grid.
+          while (grid.rows * grid.cols < count && CORE.canAddCell(grid.rows, grid.cols, grid.rows < CORE.GRID_MAX && grid.cols <= grid.rows ? 'bottom' : 'right')) {
+            if (grid.cols <= grid.rows && grid.cols < CORE.GRID_MAX) grid.cols += 1
+            else if (grid.rows < CORE.GRID_MAX) grid.rows += 1
+            else break
+          }
+        }
+        return { list, grid, stacked: legacyStacked, weights }
+      } catch { return { list: [], grid: { rows: 1, cols: 1 }, stacked: false, weights: [] } }
     }
     /** A per-panel lifetime gate: all async continuations check it before setState. */
     /** Small parsed-markdown cache keyed by mode + slot + source. */
@@ -13460,7 +13510,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const restored = normalize(loaded.current.list || [])
           return restored.length > 0 ? restored : [{ key: 'main', tabs: [], active: null, mode: undefined }]
         })
-        const [stacked, setStacked] = React.useState(() => loaded.current.stacked === true)
+        const [grid, setGrid] = React.useState(() => {
+          const stored = loaded.current.grid
+          if (stored && Number.isFinite(stored.rows) && Number.isFinite(stored.cols)) {
+            return { rows: Math.max(1, Math.min(CORE.GRID_MAX, stored.rows)), cols: Math.max(1, Math.min(CORE.GRID_MAX, stored.cols)) }
+          }
+          return { rows: 1, cols: 1 }
+        })
+        const stacked = grid.cols === 1 && grid.rows > 1
         const [menuFor, setMenuFor] = React.useState(null)
         const sessionStore = (props && props.sessions) || serviceOf(ctx, 'sessions')
         const { ids: sessionIds, titles } = useSessionTitles(sessionStore)
@@ -13496,9 +13553,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }, [])
 
         React.useEffect(() => {
-          const payload = { stacked, weights, list: panes.map(pane => ({ key: pane.key, tabs: pane.tabs, active: pane.active, mode: pane.mode })) }
+          const payload = { grid, weights, list: panes.map(pane => ({ key: pane.key, tabs: pane.tabs, active: pane.active, mode: pane.mode })) }
           try { localStorage.setItem(PANE_STORE, JSON.stringify(payload)) } catch { /* optional */ }
-        }, [panes, stacked, weights])
+        }, [panes, grid, weights])
 
         const update = (key, patch) => setPanes(list => {
           setTouched(true)
@@ -13562,19 +13619,26 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             setWeights(evenWeights(result.list.length))
           }
         }
-        /** Drop on a pane edge: split there, but decide the cap first. */
+        /** Drop on a pane edge: grow the grid by one row/column, but decide the
+            cap first so a refusal is one visible notice, never a trimmed layout. */
         const splitAt = (targetKey, id, side) => {
           if (!TABS.list.includes(id)) return
-          const result = CORE.paneSplit(panes, targetKey, id, side)
+          const edge = side === 'left' || side === 'top' || side === 'bottom' ? side : 'right'
+          if (CORE.canAddCell(grid.rows, grid.cols, edge) !== true) {
+            setCapNotice(t('panel.splitCapped', { max: CORE.PANE_MAX }))
+            return
+          }
+          const result = CORE.paneSplit(panes, targetKey, id, edge)
           if (result.capped === true) {
             setCapNotice(t('panel.splitCapped', { max: CORE.PANE_MAX }))
             return
           }
           if (result.changed !== true) return
           setTouched(true)
-          // `right` is the default: a drop that carries no edge must not inherit
-          // the previous layout's stacked flag.
-          setStacked(side === 'top' || side === 'bottom')
+          setGrid(current => ({
+            rows: edge === 'top' || edge === 'bottom' ? Math.min(CORE.GRID_MAX, current.rows + 1) : current.rows,
+            cols: edge === 'top' || edge === 'bottom' ? current.cols : Math.min(CORE.GRID_MAX, current.cols + 1),
+          }))
           setPanes(result.list)
           if (result.list.length !== panes.length || weights.length !== result.list.length) {
             setWeights(evenWeights(result.list.length))
@@ -13636,7 +13700,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const paneMode = modes[pane.active] || pane.mode
           if (paneIndex > 0) nodes.push(h('div', {
             key: `sp-${pane.key}`,
-            className: `dsh-cli-pane-splitter${stacked ? ' dsh-cli-pane-splitter-column' : ''}`,
+            className: `dsh-cli-pane-splitter${grid.rows > 1 && grid.cols === 1 ? ' dsh-cli-pane-splitter-column' : ''}`,
             onMouseDown: event => beginResize(event, paneIndex - 1),
           }))
           nodes.push(h('div', {
@@ -13755,7 +13819,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           nodes.push(h('div', { key: 'cap-notice', className: 'dsh-cli-panes-notice', role: 'status' }, capNotice))
         }
         return h('div', {
-          className: `dsh-cli-panes${stacked ? ' dsh-cli-panes-column' : ''}${panes.length === 1 ? ' dsh-cli-panes-single' : ''}${panes.length >= 3 ? ' dsh-cli-panes-three' : ''}`,
+          className: `dsh-cli-panes${grid.cols === 1 && grid.rows > 1 ? ' dsh-cli-panes-column' : ''} dsh-cli-panes-grid${panes.length === 1 ? ' dsh-cli-panes-single' : ''}${panes.length >= 3 ? ' dsh-cli-panes-three' : ''}`,
+          'data-grid-rows': String(grid.rows),
+          'data-grid-cols': String(grid.cols),
+          style: { '--dsh-grid-rows': String(grid.rows), '--dsh-grid-cols': String(grid.cols) },
         }, nodes)
       }
 

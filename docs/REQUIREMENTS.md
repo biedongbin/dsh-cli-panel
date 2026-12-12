@@ -22,7 +22,7 @@
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
 | L1 | **满屏**：CLI 占满可用区，四周无额外留白，底部不留透明带 | `.dsh-cli-root` 的 `bottom` 等于视口底部；computed 背景 alpha=1；无 8px 透明带 |
-| L2 | **分屏模型：网格**（grid） | 行数 1–3、列数 1–3，窗格合计 ≤9；拖到右边缘 = 加列（≤3），拖到下边缘 = 加行（≤3），拖到 TAB 条 = 合并；第 10 个被拒绝并提示；判据：行列可分别读到 1–3 的整数，超限无新窗格且有提示 |
+| L2 | 分屏网格 | 部分 | `CORE.GRID_MAX=3` / `CORE.canAddCell(rows,cols,side)`（`client.js:1824-1834`）；`loadPanes` 兼容旧形状并夹取（`:6870-6905`）；渲染 `grid-template-columns/rows`（`:5487-5491`、容器 `:13770`）；`splitAt` 边缘拖放改为 `rows+1`/`cols+1` 并走上限提示（`:13585-13607`）；断言为既有 split/seed/M3 组（已同步类名断言） | **未完成**：空格子 `＋` 占位、拖到 TAB 条 merge 的真机回归、9 格真机不重叠读数、`scripts/verify-render.mjs` seed 新形状、分割条改 weights；真机未验证 |
 | L3 | 每窗格会话数 1–5 | 已实现 | `CORE.PANE_TABS_MAX=5`（`client.js:1802`）；`paneMoveToPane` 上限判断（`:1893-1899`）；`claim`/`mergeInto` 显示提示（`:13590/:13612`）；断言 `L3: a sixth session is refused in one pane`；真机 5→第 6 次被拒、tabs=5、提示出现 | — |
 | L4 | 全局会话总数 ≤20 | 已实现 | `CORE.TABS_MAX=20`；`CORE.tabsAppend`（`:1867-1877`）；`addTab` 拒第 21 个（`:6625-6635`）；断言 `L4: the global cap refuses a new session from an empty pane too`；真机 20→新增被拒、`dsh-cli.tabs` 长度仍 20 | — |
 | L4b | 全局上限 20 且禁止静默淘汰 | 已实现 | `addTab` 无 `shift()`（原淘汰路径已删除）；`touchTabs` 全量写入；`TABS_NOTICE.refusal` → `panel.tabsCapped` 提示（`:13565-13574`）；断言 `L4b: the 21st session is refused and none of the 20 is evicted`；真机前 20 个 id 原样保留 | — |
@@ -179,7 +179,7 @@
 | Ac2 | 双入口各验一次 | 部分 | 审计只跑侧栏入口；顶部入口不可达 | 未验证 |
 | Ac3 | 断言同批同步 | 已实现 | 1.0.30/1.0.31 同批改 `test/**` + `scripts/verify-render.mjs` | — |
 
-**统计：已实现 39 条；部分 8 条（A3、L1、L5、L6、L9、V1、V3、I5）；未实现 7 条（L2、L7、L8、V4、N1、N2、Ac2）；未验证 1 条（I8）。合计 55 条。**
+**统计：已实现 38 条；部分 8 条（A3、L1、L5、L6、L9、V1、V3、I5）；未实现 7 条（L2、L7、L8、V4、N1、N2、Ac2）；未验证 1 条（I8）。合计 55 条。**
 
 ## 11. 与现有文档的对照表
 

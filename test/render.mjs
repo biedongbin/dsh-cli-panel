@@ -1019,7 +1019,7 @@ const rowRun = build('log', {
   stacked: false,
 })
 const rowHtml = rowRun.rerender()
-expect('a row split must not carry the column class', !/class="dsh-cli-panes dsh-cli-panes-column"/.test(rowHtml))
+expect('a row split must not carry the column class', !/class="dsh-cli-panes [^"]*dsh-cli-panes-column/.test(rowHtml))
 const rowPanes = rowRun.getElements().filter(node => node.type === 'div' && node.props.className === 'dsh-cli-pane')
 expect('the row split must render two panes', rowPanes.length === 2)
 if (rowPanes.length === 2) {
@@ -1056,7 +1056,7 @@ const dropOnPane = (built, id, side, at = { clientX: 900, clientY: 300 }) => {
 const rightRun = build('log', { tabs: ['s1', 's2'], extraSessions: ['s2'] })
 dropOnPane(rightRun, 's2', 'right')
 const rightHtml = rightRun.getHtml()
-expect('a right-edge drop must stay side-by-side', !/class="dsh-cli-panes dsh-cli-panes-column"/.test(rightHtml))
+expect('a right-edge drop must stay side-by-side', !/class="dsh-cli-panes [^"]*dsh-cli-panes-column/.test(rightHtml))
 expect('a right-edge drop must create one pane', (rightHtml.match(/class="dsh-cli-pane"/g) || []).length === 2)
 expect('a right-edge drop must append the new pane', (rightHtml.indexOf('title="s1"') < rightHtml.indexOf('title="s2"')))
 const rightPanes = rightRun.getElements().filter(node => node.type === 'div' && node.props.className === 'dsh-cli-pane')
@@ -1067,7 +1067,7 @@ if (rightPanes.length === 2) {
 const bottomRun = build('log', { tabs: ['s1', 's2'], extraSessions: ['s2'] })
 dropOnPane(bottomRun, 's2', 'bottom')
 const bottomHtml = bottomRun.getHtml()
-expect('a bottom-edge drop must stack the panes', /class="dsh-cli-panes dsh-cli-panes-column"/.test(bottomHtml))
+expect('a bottom-edge drop must stack the panes', /class="dsh-cli-panes [^"]*dsh-cli-panes-column/.test(bottomHtml))
 expect('a bottom-edge drop must create one pane', (bottomHtml.match(/class="dsh-cli-pane"/g) || []).length === 2)
 
 // Split ratios survive a reload: the persisted weights drive the flex factors,

@@ -415,7 +415,7 @@ check('the four tables are file-scope', SRC.includes('var MODES = {')
   && SRC.includes('var KEY_SPECS = ['))
 check('the panel has a single textarea dispatcher', SRC.includes("dispatchKeys(KEY_SPECS, keyContext, event, 'textarea')"))
 check('shortcuts are registered from the table', SRC.includes('for (const spec of KEY_SPECS)') && SRC.includes('if (!spec.shortcut) continue'))
-check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 82)
+check('core exposes the shared cells plus the three view models', Object.keys(CORE).length === 84)
 
 // ---------------------------------------------- native host embed (1.0.21)
 const embedKit = { renderFactorySlot: () => null, SessionProvider: () => null }

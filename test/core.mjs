@@ -93,11 +93,11 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'imagePreviewSrc', 'imageNameOf', 'imageDataOf', 'imagePartOf',
   'imageRecordOf', 'imageRecordsForStorage', 'draftRecordOf', 'parseDraftRecord',
   'normalizePromptEntry', 'embedFallbackReason', 'createEmbedReferenceRegistry',
-  'PANE_MAX', 'PANE_TABS_MAX', 'TABS_MAX', 'tabsAppend', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
+  'PANE_MAX', 'GRID_MAX', 'canAddCell', 'PANE_TABS_MAX', 'TABS_MAX', 'tabsAppend', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
   'paneSplit', 'paneDropAction', 'submitText', 'parseBang', 'shellCell',
   'sidebarRowTitle', 'sidebarModeOf', 'sidebarTimeLabel', 'sidebarSections',
 ].sort())
-check('countLines stays a normal function beside the 82 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 82)
+check('countLines stays a normal function beside the 84 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 84)
 
 // ---------------------------------------------------- optional sidebar list
 // The three-layer projection is pure: pinned / Workspace groups / archived.

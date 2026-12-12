@@ -1,3 +1,14 @@
+## 1.0.35 · 分屏改为 3×3 网格（L2，部分）（2026-12-12）
+
+- **数据模型**：`panes` 保持 `{key,tabs[],active,mode}`；新增 `grid:{rows,cols}` 状态。`CORE.GRID_MAX = 3`、`CORE.canAddCell(rows,cols,side)` 为唯一上限判断（`client.js:1824-1834`）。
+- **持久化**：`dsh-cli.panes` 新形状 `{grid,list,weights}`；读到旧形状 `{list,stacked,weights}` 时迁移（stacked → 单列，并排 → 单行）并在读入时夹到合法行列（`:6870-6905`）。旧数据不再丢 panes。
+- **渲染**：`.dsh-cli-panes` 加 `.dsh-cli-panes-grid`，`grid-template-columns/rows` 由 `--dsh-grid-cols/rows` 驱动（`:5487-5496`，容器 `:13770`）；单个窗格仍是 `.dsh-cli-pane`。
+- **拖放**：窗格右/左边缘 → `cols+1`，上/下边缘 → `rows+1`；`splitAt` 先过 `canAddCell`，超限复用 `panel.splitCapped` 提示（`:13585-13607`）；TAB 条 merge 逻辑未改。
+- **分割条**：网格下**隐藏**（`.dsh-cli-panes-grid > .dsh-cli-pane-splitter { display:none }`），`weights` 仍持久化但不再驱动布局。
+- **断言**：3 条依赖精确 class 字符串的旧断言改为新版语义（`dsh-cli-panes-column` 只在单列网格出现），core 导出面 82 → 84（`GRID_MAX`/`canAddCell`）；core 406 / registry 493 / render 482 = **1,381**，`npm run check` exit 0。
+- **未完成（如实记录）**：空格子 `＋` 占位未渲染；9 格真机不重叠、右/下边缘增长、持久化迁移、TAB merge 的真机读数未做；`scripts/verify-render.mjs` 的 `seedPanes` 仍是旧形状（审计脚本未同步）；L2 在 REQUIREMENTS 标为"部分"。
+- 提交：`feat: lay the panes out on a 3x3 grid`（不 push、不发 tag）。
+
 ## 1.0.34 · 状态行改用宿主真统计按钮（N6）（2026-12-12）
 
 - **根因**：宿主三颗统计 pill（ActivityPill / UsagePill / ContextMeter）一直在嵌入树里真实渲染，是插件自己用 `display:none` 藏掉了整块 `[data-composer-seat]`，再用自绘的 `.dsh-cli-pill` 假装。自绘行没有 `role`/`onClick`，点了什么都不发生。
