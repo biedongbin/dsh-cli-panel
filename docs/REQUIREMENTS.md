@@ -1,0 +1,234 @@
+# 需求单一事实来源（REQUIREMENTS）
+
+> 基线：`client.js` @ `fdd8b27`（v1.0.31），2026-12-12。本文件只记录**需求与验收判据**，不记录实现过程；行号以该基线为准，代码移动后需同步。
+> 英文关键词在括号内标出，便于与宿主 API 对照。
+
+## 0. 使用方式
+
+本文件是需求（requirements）的**唯一来源**：每条需求有编号（A/L/V/I/H/K/N/E/Ac）、期望行为与可测判据（measurable criteria）。
+**判定规则：任一判据不成立 = 该需求未达成**；不允许用"大致可以""看起来对"代替读数。实现现状见 §10，与现有文档的差异见 §11，图片出现位置全集见 §12。
+
+## 1. 平台约束（A-xx）
+
+| 编号 | 需求 | 判据 |
+| --- | --- | --- |
+| A1 | 客户端插件**单文件、无依赖、无构建**（single file, no deps, no build）；React 由宿主注入 `window.__ModuleLoader__.load({ id, factory(require) })` | 仓库无构建脚本产物；`client.js` 直接以该入口注册；`npm run check` 的 smoke 在 stub loader 下能跑通 |
+| A2 | 改完必须**完全退出应用**重启才生效，刷新页面无效 | 文档记录一致（AGENTS/README），不以页面刷新作为验证手段 |
+| A3 | **两个入口必须行为与样式一致**：侧栏 CLI（`main` 槽，`CliPanel`/`CliMulti`）与顶部 CLI（`conversation.view` 的 `CliView`） | 每条需求两个入口各验一次；同一份判据读数一致 |
+| A4 | **引用宿主能力，不复制 UI**（reference, don't clone）；DSH 升级后不改代码仍可用 | 实现只调用公开服务；不触碰宿主私有 store/组件；右栏/菜单/文件 tab 都由宿主渲染 |
+
+## 2. 布局（L-xx）
+
+| 编号 | 需求 | 判据 |
+| --- | --- | --- |
+| L1 | **满屏**：CLI 占满可用区，四周无额外留白，底部不留透明带 | `.dsh-cli-root` 的 `bottom` 等于视口底部；computed 背景 alpha=1；无 8px 透明带 |
+| L2 | **分屏模型：网格**（grid） | 行数 1–3、列数 1–3，窗格合计 ≤9；拖到右边缘 = 加列（≤3），拖到下边缘 = 加行（≤3），拖到 TAB 条 = 合并；第 10 个被拒绝并提示；判据：行列可分别读到 1–3 的整数，超限无新窗格且有提示 |
+| L3 | **每窗格会话数 1–5** | 第 6 个被拒绝并提示；pane 的 tabs 计数可读 |
+| L4 | **全局会话总数 ≤20** | 第 21 个被拒绝并提示 |
+| L4b | **全局上限 20 且禁止静默淘汰**（no silent eviction） | 开满 20 个后再开会话 → 提示出现；20 个会话 id 全部仍在持久化数据里；不允许把最早的会话 shift 掉 |
+| L5 | **TAB 条（核心视觉规范）**：TAB 从窗格顶边凸出 | 上边贴顶无留白；`border-radius` 仅上两角（如 `9px 9px 0 0`）；`border-bottom:none`；未选中 `translateY(2px)` 下沉且更淡；选中纯白、`z-index` 压住内容边线 |
+| L6 | TAB 内容**只有会话标题**（title only），超长省略号 | 不放状态点/轮步/速率/项目名；`text-overflow: ellipsis` |
+| L7 | TAB 溢出：横向滚动 + 右端渐隐、选中自动滚入、不换行不变形；滚轮横滑；`Ctrl+Tab`/`Ctrl+Shift+Tab` 本窗格内切换 | 第 5 个 tab 仍可见/可滚到；选中项始终在可视区；`Ctrl+Tab` 有响应 |
+| L8 | **2 个原生按钮（`…` / `▯`）全局只有一份，固定在整个 CLI 视图右上角**，作用于当前聚焦窗格的当前会话 | DOM 里各恰好 1 个；点击对象 = 聚焦窗格当前会话；不随窗格数量复制 |
+| L9 | **原生右栏的打开方式（受宿主约束）** | 见下方说明 |
+| L10 | 输入区：单行 textarea + 控件行（`+` / 权限 chip / 模型 chip）+ 状态行（版本号 + 模式切换） | DOM 结构与实测尺寸；单行不换行 |
+| L11 | 模式切换（native/cards/log）在状态行**最右端、版本号右侧**；窄窗收成 `▾` 菜单；`Ctrl+Shift+M` 循环 | 顺序读数；窄窗为菜单；快捷键生效 |
+
+**L9 说明（宿主能力边界，不是实现缺陷）**
+
+- 宿主 `RightbarRoot` 仅在 `layout.panelInfo.activePanelId === null` 时渲染右栏内容；CLI 面板作为 `main` 面板必须处于选中态才存在 → **两者互斥**（1.0.29/1.0.30 实测：让出焦点才能出内容）。
+- 因此 `▯` 的**唯一可行行为**是：把焦点交还宿主会话（`uiWorkspace.openSession`）→ 打开右栏（`layout.openRightbar`）→ 在右栏呈现当前会话的文件（`sidebarRight.openResourceIn`）；用户点侧栏 CLI 回到面板，面板显示一条提示。
+- **明确记录**：这是宿主能力边界，不是实现缺陷；**不得用"自绘右栏"来假装满足**（违反 A4/N5）。
+- 判据：点 `▯` 后 `[data-rightbar-col]` 的 `visibleDesc > 20`，且不出现 `no session surface is mounted` / `no registered tab type claims`。
+
+## 3. 视觉（V-xx）
+
+| 编号 | 需求 | 判据 |
+| --- | --- | --- |
+| V1 | 所有面板表面 `background-color` **alpha = 1** | 宿主窗口是 vibrancy 透明窗口（`vibrancy:"sidebar"` + `backgroundColor:"#00000000"`），任何未铺满处会透出桌面材质 = "黑雾"；逐表面 computed alpha 读数 |
+| V2 | **禁止**用 `background:` 简写承载渐变（会重置 `background-color` 为透明） | 含渐变的元素必须 `background-color` + `background-image` 分开写；静态断言存在 |
+| V3 | 窗格 = 圆角卡片浮在浅灰画布上，窗格间距 8–12px | computed `border-radius`、`gap`/`padding`、画布背景色读数 |
+| V4 | 聚焦窗格：蓝色描边 + 淡蓝外发光 | 聚焦态 computed `outline`/`box-shadow` 含 brand 色 |
+| V5 | 权限/模型 chip 与宿主原生一致 | 13px / `rgb(97,102,107)` / 透明底 / 圆角 8 / 高 28 / 图标 14 / weight 500 |
+| V6 | `+` 按钮 28×28 圆形、底色 `var(--dsw-specific-selector)`、点击打开命令列表（与 `/` 同一份） | 尺寸/底色读数；打开的列表与 `/` 一致 |
+
+## 4. 图片与附件（I-xx）—— 重点
+
+| 编号 | 需求 | 判据 |
+| --- | --- | --- |
+| I1 | 输入行内**每张图 = 一个可见字符 `▣`（U+25A3）**，一张一个；光标移动/删除按单字符处理 | textarea `value` 含 `▣` 且可见；1 张=`▣`、2 张=`▣▣`；删除只少一个 |
+| I2 | 输入框上方**缩略图 chip**：每张一个 54×54 chip，可删除；**chip 数 == `▣` 数** | chip 尺寸读数；计数相等 |
+| I3 | 发送后 transcript 三模式：native=真缩略图；cards=真缩略图；log=文字 `[图片 N 张]`（次要色，紧跟正文） | 三模式各读一次 DOM |
+| I4 | 历史浮层条目：带图条目显示 `N 张图片` 徽标 | Ctrl+R 里读 badge 文本 |
+| I5 | 待发送/排队态：图片不得丢失（pending 路径必须携带 images） | 排队条目的 images 非空；重启后仍在 |
+| I6 | `agent/inbox/spliced`：其他 agent 拼接进来的消息，图片保留并渲染 | 构造 spliced 消息后图片可见 |
+| I7 | 加载失败：显示占位框，不塌陷、不撑破布局 | 坏图渲染 fallback，尺寸稳定 |
+| I8 | 上传：原样上传，不本地压缩（no local recompression） | 上传字节与源文件一致（或标注未验证） |
+
+> **判定规则（必须显眼）**：**I1–I8 任一不成立 = 整个图片需求 FAIL**。禁止"修好了"式汇报——必须逐条给读数。
+
+## 5. 历史浮层（H-xx）
+
+| 编号 | 需求 | 判据 |
+| --- | --- | --- |
+| H1 | **单一扁平列表**，无独立预览块 | DOM 里 `.dsh-cli-hist-preview` 数量 = 0 |
+| H2 | 行格式 `[MM-DD HH:MM] 单行文本`；无项目名、无 hash | 行首时间戳正则；无项目名 |
+| H3 | 选中行**行内换行**显示全文（`white-space:pre-wrap`）；非选中行单行省略 | computed `white-space`；选中行多行时高度增长 |
+| H4 | 按全文去重；丢弃纯 slash 命令条目（`/^\//`） | 重复文本只出现一次；纯命令条目 0 条 |
+| H5 | 顶部计数 `反向搜索历史 · Ctrl+R · N/N` | 标题文本读数 |
+| H6 | 键位：`↑↓` 选择、`Enter` 只回填不发送、`Esc` 取消、`Ctrl-Y` 复制 | Enter 后输入框有值且 host user 行数不变 |
+| H7 | 选中行视觉：背景 `rgb(246,247,249)`、圆角 6px、`outline:none` | computed 读数 |
+| H8 | 连按 `↓` 不得把选中行滚出可视区 | 连按 25 次 `outside=0` |
+
+## 6. 键盘（K-xx）
+
+| 编号 | 需求 | 判据 |
+| --- | --- | --- |
+| K1 | `Opt+P` 打开强度菜单后 `←/→` 切换强度**不受草稿影响** | 空输入与有草稿两组：强度值变化、caret 不动 |
+| K2 | `Ctrl+Tab` / `Ctrl+Shift+Tab` 在本窗格内切会话 | 按键后 active tab 变化，其他窗格不动 |
+| K3 | `!` 前缀走本地 shell（Host 执行，需 `/shell on`，fail-closed） | 未开启时有提示且不产生模型回合；开启后一行输出 |
+| K4 | `Ctrl+R` / `/` / `Esc` / `Enter` / `Shift+Enter` 行为固定 | 各自回归断言 |
+
+## 7. 原生能力引用（N-xx）
+
+| 编号 | 需求 | 判据 |
+| --- | --- | --- |
+| N1 | `…` = 宿主**同一份**菜单（复制 Markdown / 下载 Session 日志 / 在应用中打开 / 反馈） | 菜单项与宿主一致；非自绘 |
+| N2 | `▯` = 打开宿主原生右栏（`layout.openRightbar`） | 点击后右栏 `visibleDesc > 20` |
+| N3 | 文件卡片点击 = 在原生右栏打开文件；地址走 `CORE.rightbarAddress`（session 作用域；cwd 外保留绝对拼写并在 sessionId 后补 `/`） | cwd 外路径地址为 `dsh-resource://file/session/<sid>//tmp/x.html`；右栏读到文件 |
+| N4 | 右栏内能力（分栏/单栏/换行/代码视图）全部由宿主提供 | 右栏 chrome 里有宿主按钮；插件无相关 UI |
+| N5 | 不得修改宿主私有状态；只用公开服务（`uiWorkspace.openSession` / `layout.openRightbar` / `sidebarRight.openResourceIn` 等） | 代码审查：不触碰宿主 store 内部字段 |
+
+## 8. 边界与提示（E-xx）
+
+| 编号 | 需求 | 判据 |
+| --- | --- | --- |
+| E1 | 超限提示三套文案：3×3 / 每格 5 / 全局 20 | 三种超限各自提示一次 |
+| E2 | 路径无效提示：`路径无效，无法在右栏打开：<basename>` | 文本命中，含 basename |
+| E3 | 侧栏列表可切回宿主原生（`/sidebar host`） | 切换后宿主列表回来 |
+| E4 | 明确不做（宿主无通道）：删除会话、跨项目移动会话、`/compact`、`Shift+Tab` 权限轮换、后台任务面板 | 文档化，不当作缺陷 |
+
+## 9. 验收纪律（Ac-xx）
+
+| 编号 | 需求 | 判据 |
+| --- | --- | --- |
+| Ac1 | 每条需求必须可测（px / 计数 / computed 值），不接受"看起来对" | 报告里每条都有读数 |
+| Ac2 | 两个入口各验一次（A3） | 两个入口各一份读数 |
+| Ac3 | 改 DOM 结构或改字符常量时，`scripts/verify-render.mjs` / `test/**` 的断言必须**同批同步** | 同一提交里包含断言更新 |
+
+## 10. 实现现状表
+
+> 状态三档：**已实现 / 部分 / 未实现**；无法核实的写 **未验证**。"证据"以当前基线 `fdd8b27` 为准。
+
+| 编号 | 需求名 | 状态 | 证据 | 备注 |
+| --- | --- | --- | --- | --- |
+| A1 | 单文件无构建 | 已实现 | `client.js:5196-5214`（module loader factory）；`package.json` 无 build | — |
+| A2 | 重启才生效 | 已实现 | `AGENTS.md` 平台约束；无 HMR 注册 | 契约 |
+| A3 | 双入口一致 | 部分 | `client.js:13954-13961` 注册 `conversation.view`/`main`；CliView 见 `:13890` | 顶部入口在本 shell 无可达切换器，未真机验证 |
+| A4 | 只引用不复制 | 已实现 | 右栏：`:10633` 起只用 `uiWorkspace/layout/sidebarRight`；`:13860` 同 | 其余路径为公开服务 |
+| L1 | 满屏无透明带 | 部分 | `.dsh-cli-view-host` 背景 `:5301-5306`；兜底测量 `:13980` 去掉 `-8` | 实测 root bottom 889 vs 视口 900（宿主 shell 底部 11px） |
+| L2 | 分屏网格 | 未实现 | `panes` 为一维 flex：`:5485`；`stacked` 布尔：`:13715`；`PANE_MAX=9` 只在 split 判断 `:1893`，merge 路径 `:1842` 无上限 | 网格化需重写 pane 数组与 weights |
+| L3 | 每格 1–5 会话 | 部分 | pane 结构 `:13491` `:13521` `:1857` 已有 `tabs[]`；无 5 上限 | 上限缺失 |
+| L4 | 全局 ≤20 | 未实现 | `TAB_LIST_MAX = PANE_MAX+1`（10）：`:6579` | 见 L4b |
+| L4b | 上限 20 且不静默淘汰 | 未实现 | 超出 `shift()` 淘汰最早：`:6595` | 用户可见会话凭空消失 |
+| L5 | TAB 突出视觉 | 部分 | `.dsh-cli-pane-tab`：`:5456-5462`；渲染 `:13664-13683` | 现为浮起小卡片：radius 走变量、active `top:1px`，无 `translateY(2px)`、无 9px 上两角 |
+| L6 | TAB 只有标题 | 部分 | tab 内 label + 关闭 `×`：`:13670` 附近 | 关闭按钮常驻（可接受但非规范） |
+| L7 | TAB 溢出 | 未实现 | `.dsh-cli-pane-tabs { overflow:hidden }` + `max-width:200px`：`:5457-5458` | 第 5 个被裁掉；无渐隐、无滚轮横滑、无 Ctrl+Tab |
+| L8 | 全局右上角 2 按钮 | 未实现 | 无 `…`/`▯` 全局按钮容器；`.dsh-cli-top` 是 per-pane 且可 `hideTabs` 关空：`:13702`、`:11402`、`:11413` | 需新建全局容器 |
+| L9 | 右栏打开方式 | 部分 | 文件卡片让出+右栏：`:10633-10690`；`openResourceIn` 调用 `:10684` | 机制已实现；`▯` 入口不存在，CLI 必须让出 |
+| L10 | 输入区结构 | 已实现 | `InputBar`：`:8418`；控件行/状态行 CSS `:6290` 起 | — |
+| L11 | 模式切换位置 | 已实现 | 状态行最右：`:6486`；窄窗菜单 CSS `:5964-5973`；`Ctrl+Shift+M` `:4690` | — |
+| V1 | 表面 alpha=1 | 部分 | `.dsh-cli-root/.dsh-cli-pane`：`:5481`；root 实测 `rgb(255,255,255)` | `.dsh-cli-view-host` 只有 CSS 静态证据 |
+| V2 | 禁用 background 简写渐变 | 已实现 | composer 用 `background-color` + `background-image` | 有静态断言 |
+| V3 | 窗格圆角卡片/8–12px | 部分 | `.dsh-cli-pane` radius 6px、`.dsh-cli-panes` gap 4px：`:5514-5518`、`:5485` | 间距与圆角偏小 |
+| V4 | 聚焦窗格描边+发光 | 未实现 | 只有 drop-mode outline：`:5500-5502` | 无 focus 样式 |
+| V5 | chip 与宿主一致 | 已实现 | 实测 13px / `rgb(97,102,107)` / 透明 / r8 / h28 / icon14 / w500 | 历史读数 |
+| V6 | `+` 按钮 | 已实现 | 28×28 圆形、`--dsw-specific-selector`、打开同一命令列表 | — |
+| I1 | 可见 `▣` 占位 | 已实现 | `IMAGE_SENTINEL='\u25A3'`：`:4065`；`stampImageSlots`：`:4119`；真机 1=`▣`、2=`▣ ▣` | — |
+| I2 | 54×54 chip 且计数相等 | 部分 | chip 容器 `.dsh-cli-pastes`：`:5749`；渲染 `:8524-8534`；`paste-img` 高 48px `:5753` | 尺寸 48 高非 54×54；计数逻辑已有 |
+| I3 | 发送后三模式 | 部分 | native `renderThumbs`：`:7763`；cards `:7974` `:8145`；log `[图片 N 张]`：`:7674` | 三模式都处理图片，但 log 是文字非缩略图（符合新规范） |
+| I4 | 历史徽标 `N 张图片` | 已实现 | `imageBadge`：`:3627`；`history.imageCount` 词典 | G2 读数 `2 张图片` |
+| I5 | pending/排队携带 images | 部分 | 队列持久化带 `images`：`:11006-11010`；提交取 `activePastes.slice()` | pending 路径未逐条验证 |
+| I6 | spliced 消息图片 | 未实现 | 全文件 grep `spliced` 仅命中 chip 注释 `:8628`；inbox 只读队列提示 `:8936-8946` | 无渲染路径 |
+| I7 | 加载失败占位 | 已实现 | `.dsh-cli-thumb-fallback`：`:6044-6050`；`onError`：`:7071`、`:7118`；`image.broken` 词典 | — |
+| I8 | 原样上传不压缩 | 未验证 | `client.js` 无本地压缩；上传由宿主 attachment 通道（`index.js:32`） | 未核对宿主压缩策略 |
+| H1 | 单一列表无预览 | 已实现 | `:3595` 单列表；无 `.dsh-cli-hist-preview`（1.0.30 删除） | 静态断言 |
+| H2 | 时间戳行格式 | 已实现 | `historyStamp`：`:3452`；渲染 `:3610` | — |
+| H3 | 选中行内联全文 | 已实现 | active 走原始文本 `:3612-3614`；CSS `:5925` | `pre-wrap` 实测 |
+| H4 | 去重 + 丢纯命令 | 已实现 | `:9941` `:10006-10012`；slash 过滤 | — |
+| H5 | 顶部计数 | 已实现 | `title()`：`:3570-3576` | — |
+| H6 | 键位 | 已实现 | keys 块 `:3634-3680`；提示 `:12072/12457` | Enter 只回填 |
+| H7 | 选中行视觉 | 已实现 | CSS `:5918-5922`（`--dcli-surface-2` = `#f6f7f9`） | 实测 `rgb(246,247,249)` |
+| H8 | 连按 ↓ 不出界 | 已实现 | `revealActiveRow`：`:3318`；审计 `outside=0` | — |
+| K1 | 强度菜单方向键 | 已实现 | `effortKeysFree` 提前返回：`:11360` | 两组真机读数 |
+| K2 | Ctrl+Tab 切会话 | 未实现 | 全文件 `Ctrl+Tab` 0 命中 | — |
+| K3 | `!` shell | 已实现 | `/shell on|off|status`；fail-closed | N1–N3 审计 |
+| K4 | 固定键位 | 已实现 | `KEY_SPECS` 21 行 | — |
+| N1 | `…` 宿主同一菜单 | 未实现 | 无 `…` 按钮/菜单 | — |
+| N2 | `▯` 打开右栏 | 部分 | 无 `▯` 按钮；右栏调用见 `:10684` | 入口缺失 |
+| N3 | 文件卡片走 rightbarAddress | 已实现 | `CORE.rightbarAddress`：`:4096`；卡片 `:10643`；OPEN.file `:13857` | 真机 `/tmp` 文件右栏可见 |
+| N4 | 右栏能力宿主提供 | 已实现 | 右栏 buttons=11、texts 含宿主 chrome；插件零绘制 | — |
+| N5 | 不碰私有状态 | 已实现 | 只用 `serviceOf(ctx, ...)` 公开服务 | — |
+| E1 | 三套超限文案 | 部分 | 仅 `panel.splitCapped`：`:11972`；无每格 5 / 全局 20 文案 | — |
+| E2 | 路径无效提示 | 已实现 | `preview.outsideCwd`：`:12100/12485` | 带 basename |
+| E3 | 可切回宿主侧栏 | 已实现 | `/sidebar host`：`:13306` 起 | — |
+| E4 | 明确不做清单 | 已实现 | README limits 表 | 文档化 |
+| Ac1 | 可测判据 | 已实现 | 本文件 §1–§9 每条都有判据 | — |
+| Ac2 | 双入口各验一次 | 部分 | 审计只跑侧栏入口；顶部入口不可达 | 未验证 |
+| Ac3 | 断言同批同步 | 已实现 | 1.0.30/1.0.31 同批改 `test/**` + `scripts/verify-render.mjs` | — |
+
+**统计：已实现 30 条；部分 14 条（A3、L1、L3、L5、L6、L9、V1、V3、I2、I3、I5、N2、E1、Ac2）；未实现 9 条（L2、L4、L4b、L7、L8、V4、I6、K2、N1）；未验证 1 条（I8）。合计 54 条。**
+
+## 11. 与现有文档的对照表
+
+现有文档：`docs/RENDER-SPEC.md`（95 条 D-xx，v1.0.11 基线）、`docs/DETAIL.md`、`README.md`、`README.zh-CN.md`、`docs/CHANGELOG.md`。
+
+| 本文件编号 | 现有文档对应条目 | 关系 | 冲突说明与建议 |
+| --- | --- | --- | --- |
+| H1 | README.md:76（"with relative timestamps and a preview pane"）；README.zh-CN.md 对应行 | **冲突** | 1.0.30 已删预览块；建议改为 "the highlighted row wraps the full prompt"。 |
+| I1 | README.md:94 / README.zh-CN.md:94 / DETAIL.md:94（"zero-width sentinel / 零宽哨兵，人眼看不到"） | **冲突** | 1.0.30 改为可见 `▣`；建议改为 "one visible `▣` placeholder per image"。 |
+| N3 | DETAIL.md:25 / :42 / :50（`dsh-resource://file/absolute/…`） | **冲突** | 宿主 absolute 作用域无 tab type 认领；1.0.31 改为 session 作用域 + 绝对拼写（双斜杠）。建议整体替换。 |
+| L11 | DETAIL.md:9（"switched from the pane header"） | **冲突** | 模式切换已移到状态行最右（版本号右侧）；建议更新。 |
+| L1 | README.md:241 "A path click does not open the right rail … preview happens in-panel" | **冲突** | 文件卡片点击现在走"让出 + 原生右栏"；面板内预览只保留给行内路径链接；建议区分两条路径。 |
+| L9 | CHANGELOG 1.0.29 条目（让出焦点才能出右栏） | 已覆盖 | 与本文件一致，可互引。 |
+| L2/L4b | AGENTS.md「已知限制：窗格拖拽重排」 | **冲突** | AGENTS 把它列为"宿主无通道、别去修"；本文件 L2 要求网格化。AGENTS 由主线程维护，需主线程裁决。 |
+| I3 | RENDER-SPEC.md 图片章节（三模式均为 120px 缩略图） | **冲突** | log 模式 1.0.30 起是文字 `[图片 N 张]`；建议在 SPEC 中注明 log 例外。 |
+| V5/V6 | RENDER-SPEC.md D-xx 视觉条目 | 已覆盖 | 数值一致（13px/28px/8 圆角）。 |
+| L5/L6/L7/L8 | RENDER-SPEC.md 无对应（v1.0.11 基线早于多窗格 TAB） | 新增 | 建议 SPEC 增补一节。 |
+| I5/I6 | RENDER-SPEC.md 无对应 | 新增 | 排队与 spliced 图片路径此前未定义。 |
+| L3/L4 | README.md 图片注（"each bound to a different session"） | 部分冲突 | README 仍暗示"一窗格一会话"；实际 pane 已支持多 tab。 |
+| RENDER-SPEC.md:4 | 基线（`client.js` 8923 行、v1.0.11、1142 会话） | 过期 | 当前 13,990 行 / v1.0.31；建议随下一次 SPEC 更新刷新。 |
+| H5/H6 | RENDER-SPEC.md D-65（注入不污染 Ctrl+R） | 已覆盖 | 注入过滤已实现，与本文件 H4 一致。 |
+
+## 12. 图片出现位置全量清单（image surface inventory）
+
+> 目的：回答"还有没有漏掉的图片出现位置"。行号基线 `fdd8b27`。
+
+| # | 位置（组件/函数 + 行号） | 当前是否显示图片 | 对应需求 | 是否缺口 |
+| --- | --- | --- | --- | --- |
+| 1 | 输入行 textarea（`INPUT`/`InputBar`，`:8418`；`stampImageSlots` `:4119`，sentinel `:4065`） | 是：每图一个可见 `▣` | I1 | 否 |
+| 2 | 输入框上方 chip 条（`.dsh-cli-pastes` `:8524-8534`；CSS `:5749-5753`） | 是：`dsh-cli-paste-chip` + 图片预览 | I2 | 是（48px 高，非 54×54） |
+| 3 | 草稿恢复（`draftRecordOf` / `parseDraftRecord` `:4290-4302`；恢复 `:9158` `:9224`） | 是：恢复 images 与 `▣` | I1/I5 | 否 |
+| 4 | 提交路径（`submit` 取 `activePastes`）：`:9824` 附近 | 是：images 随消息发送 | I3/I5 | 否 |
+| 5 | 排队/待发送（localStorage `dsh-cli.queue.*`，恢复 `:11006-11010`） | 是：队列项携带 images | I5 | 未逐条验证 |
+| 6 | 失败重发/回填（`setDraftEntry` 路径 `:3583` `:3667`） | 是：文本 + images | I5 | 否 |
+| 7 | transcript native（`renderThumbs` `:7763`；`ImageThumb` `:7046`） | 是：真缩略图（宿主嵌入时由宿主图库渲染，`:11680 expectImages`） | I3 | 否 |
+| 8 | transcript cards 用户卡（`:7974`） | 是：真缩略图 | I3 | 否 |
+| 9 | cards 分组摘要（`:8145`） | 是：组内图片合并缩略图 | I3 | 否 |
+| 10 | transcript log 用户行（`renderLogLine` user 分支，`:7660-7680`） | 是：文字 `[图片 N 张]` | I3 | 否（1.0.30 新增） |
+| 11 | 多图角标（`.dsh-cli-thumbs-count` `:6051`；渲染 `:7180`） | 是：`N` 角标 | I3 | 否 |
+| 12 | 历史浮层行（`imageBadge` `:3627`） | 是：`N 张图片` 徽标 | I4 | 否 |
+| 13 | 历史浮层回填（`adopt` `:3586` `:3667`） | 是：回填后 chip + `▣` | I1/H6 | 否 |
+| 14 | 图片灯箱（`LightboxView` `:7080`；打开 `:11563`） | 是：大图预览 + 左右切换 | I7 | 否 |
+| 15 | 缩略图加载失败（fallback `:6044-6050`；`onError` `:7071` `:7118`） | 是：占位框 + `图片无法加载` | I7 | 否 |
+| 16 | 拖拽区（`handleDroppedFiles` `:9656`；drop 绑定 `:11655`） | 是：拖入图片走同一 chip/`▣` 通道 | I1/I2 | 否 |
+| 17 | 卡片模式工具结果图（`recent images`/`imageRecordsForStorage`） | 是：工具结果图沿用缩略图 | I3 | 否 |
+| 18 | `agent/inbox/spliced` 消息（无渲染点；grep 仅 `:8628` 注释与 `:8936-8946` 队列读取） | **否** | I6 | **是（未实现）** |
+| 19 | 附件面板 | **不存在**（无附件面板组件） | — | 无此需求 |
+| 20 | 宿主原生会话嵌入（`EmbeddedConversation`，`:11650-11690`） | 是：由宿主图库渲染；0 图且有图片行时回落 | I3 | 否 |
+
+**结论**：现有界面共 20 处可能的图片呈现点，其中 **18 处已覆盖、1 处尺寸不符（#2）、1 处完全缺失（#18 spliced）**；无附件面板这一形态。
+
+---
+
+_本文件由实现侧按 `fdd8b27` 逐条核对生成；标注"未验证/部分"的条目在达成前不得计入完成。_

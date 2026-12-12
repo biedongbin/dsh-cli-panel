@@ -1,7 +1,7 @@
 # RENDER-SPEC · 三模式渲染规格（原生 / 卡片 / 日志）
 
 > 状态：**规格（spec）**，不是提案。本文件是后续实现与审计的唯一依据；实现必须逐条对齐 §3，审计按 §6 的 D-xx 判定。
-> 测量基线：`client.js`（8923 行，v1.0.11）、`~/.dsh/sessions/**/session.v4.jsonl.zstd` + `/tmp/dsh-audit/sessions` 共 **1142 个会话文件、696594 行、510454 条可解析 entry**（2026-12-10 实测）。
+> 测量基线：`client.js`（13,990 行，v1.0.31，测试断言 1,368：core 401 / registry 493 / render 474）、`~/.dsh/sessions/**/session.v4.jsonl.zstd` + `/tmp/dsh-audit/sessions` 共 **1142 个会话文件、696594 行、510454 条可解析 entry**（2026-12-10 实测）。
 > 尺寸单位一律 px；颜色优先 `--dsw-alias-*`，本插件自有 token 写 `--dcli-*`，都没有的写具体色值。
 
 ---
@@ -163,10 +163,10 @@
 ```
 原生   气泡内： [img 120px 高] [img 120px 高]      ②
 卡片   卡片内： [img 120px 高] [img 120px 高]      ②
-日志   [img] ②（缩略图直接跟在 ❯ 行下方，左侧不缩进）
+日志   [图片 N 张]（次要色文字，紧跟 ❯ 行正文；不渲染缩略图）
 ```
 
-- 三模式共用 `renderThumbs` + `ImageThumb`：`.dsh-cli-thumb-img` `max-height:120px; max-width:100%; border-radius:8px; border:1px solid --dsw-alias-border-l1; object-fit:contain`；多图 `.dsh-cli-thumbs` `display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 0`；数量角标 `.dsh-cli-thumbs-count` 18×18、圆角 9px、底色 `--dsw-alias-label-primary`、字 `--dcli-surface` 11px，**仅当图片数 > 1 时**出现在右上角 `top:-6px; right:-6px`。
+- 原生 / 卡片共用 `renderThumbs` + `ImageThumb`（日志模式不渲染缩略图，只在正文后追加 `[图片 N 张]`，`.dsh-cli-log-images` 11.5px、`--dsw-alias-label-secondary`）：`.dsh-cli-thumb-img` `max-height:120px; max-width:100%; border-radius:8px; border:1px solid --dsw-alias-border-l1; object-fit:contain`；多图 `.dsh-cli-thumbs` `display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 0`；数量角标 `.dsh-cli-thumbs-count` 18×18、圆角 9px、底色 `--dsw-alias-label-primary`、字 `--dcli-surface` 11px，**仅当图片数 > 1 时**出现在右上角 `top:-6px; right:-6px`。
 - **原生**：图在气泡内、文字下方（`order` 由 DOM 决定：文字在前、图在后）。
 - **卡片**：图在卡片内、正文之后；`group.rows` 的 `images` 数组拼接后统一渲染。
 - **日志**：图渲染在该 user 行**之后**的同一父节点内，`margin: 8px 0 0`，无额外缩进。
@@ -521,7 +521,7 @@
 | 信息类型 | native | cards | log | 判据（现状） |
 | --- | --- | --- | --- | --- |
 | INFO-01 用户消息 | ✅ | ✅ | ✅ | `renderNative` 气泡 / 卡片 / `❯` 行 |
-| INFO-02 图片 | ✅ | ✅ | ✅ | 三模式均走 `renderThumbs` |
+| INFO-02 图片 | ✅ | ✅ | ⚠️ | native/cards 走 `renderThumbs`；log 为文字 `[图片 N 张]`（`renderLogLine`） |
 | INFO-03 assistant 正文 | ✅ | ✅ | ❌ | 日志模式**完全不解析 markdown**（反引号/围栏/表格裸奔，缺陷 L1） |
 | INFO-04 思考 | ✅ | ⚠️ | ⚠️ | 日志是 `▸ ⋯ 思考 · 203` 双标记 + 字符数；无 `✻ 思考 · 12s` |
 | INFO-05 Bash | ✅ | ⚠️ | ⚠️ | 工具行涂 warn 黄；无 `  ⎿ ` 前缀；结果缩进 10px 而非第 5 列 |

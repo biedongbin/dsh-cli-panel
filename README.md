@@ -73,7 +73,7 @@ Cards and log are projections of one row model (`buildRows`); native is the host
 
 | Binding | What it does |
 | --- | --- |
-| `Ctrl+R` (macOS) / `Ctrl+Shift+R` | Reverse history search across sessions, with relative timestamps and a preview pane; `Ctrl+S` cycles the scope *everywhere → session → project* while the search is open |
+| `Ctrl+R` (macOS) / `Ctrl+Shift+R` | Reverse history search across sessions, with relative timestamps; the highlighted row shows the whole prompt inline (wrapped over lines) instead of opening a separate preview block. `Ctrl+S` cycles the scope *everywhere → session → project* while the search is open |
 | `Opt+P` / `Alt+P` | Model picker (the handler also accepts the `π` some macOS layouts emit) |
 | `Esc` / `Esc Esc` | A single `Esc` opens a 500 ms window and nothing else; the second press cancels a running turn, or clears an idle draft |
 | `Ctrl+C` / `Esc` | While a `!command` runs: interrupt the local shell job (`Esc` only when no overlay is open) |
@@ -91,7 +91,7 @@ The full table is under [Usage](#usage).
 ### One input row
 
 - **Drafts persist.** A draft is stored per pane and per session; closing the panel, switching sessions, opening an overlay or splitting a pane does not lose it, and `↑`/`↓` walk prompt history while keeping the unsent draft aside.
-- **Images paste.** `Ctrl+V` attaches images as thumbnail chips; the textarea carries one zero-width sentinel per image, so the token is never visible but `Backspace` on a chip position still removes the whole attachment. Drafts and prompt history store `{text, images}`; a legacy string still reads back.
+- **Images paste.** `Ctrl+V` attaches images as thumbnail chips; the textarea carries one **visible** `▣` character (U+25A3) per image — one image, one character — so `Backspace` at a placeholder removes exactly that attachment. Drafts and prompt history store `{text, images}`; a legacy string still reads back.
 - **Long pastes fold.** A long paste collapses to `[pasted #N]` in the composer and expands back on send. The original text lives in memory only — after a page reload the panel asks you to paste again instead of sending the placeholder.
 - **`/` opens the command palette** (built-in commands plus host commands and skills); `Tab` completes the highlighted entry, `Enter` runs a full `/command` immediately.
 - **`@` completes file paths** through the host's workspace directory service (when the host does not expose it, the overlay says so instead of failing silently), and a clicked path is previewed inside the panel with line and byte counts — directories and missing paths say so.
@@ -238,7 +238,7 @@ These are host boundaries, not open bugs. They are listed so nobody promises oth
 | Limit | Why |
 | --- | --- |
 | Cross-session search is a file scan | DSH exposes no global index; `/api/dsh-cli/search` walks the last 30 days of session files and flags `truncated` |
-| A path click does not open the right rail | The right rail is bound per session; opening it from the panel would evict the CLI surface, so preview happens in-panel |
+| A file-card click hands the session to the native right sidebar | The host renders rightbar content only while no `main` panel owns focus, so a changed-file card returns focus to the host session and opens the file there; the CLI panel comes back from the sidebar and says where the file went. Inline path links inside the transcript still use the in-panel preview (`/api/dsh-cli/file`) |
 | `/compact` and `Shift+Tab` permission cycling are unavailable | The host exposes no write channel for them |
 | `/usage` shows tokens, not money | The host exposes a token projection only |
 | Reasoning blocks report characters, not durations | The event stream carries no reasoning start/end timestamps |
@@ -274,6 +274,7 @@ search.js   host-side cross-session search (8 MB cap per file)
 - **`useAlive`** — one lifecycle gate; async paths (`openResource`, model catalog, session create/fork, `/commands`, `/catalog`) check it before `setState`, so an unmounted pane cannot write.
 - **`rowsOfEntry` / `buildRows`** — the shared data layer: neutral cells plus a stable `rowId`. Cards and log build their own rows (`buildCardRows` / `buildLogRows`) and render them; expansion state is one Set per mode. Native embeds the host Conversation (`renderFactorySlot('conversation.content', { variant: 'embedded' })` under a pane-owned `SessionProvider`) and keeps `renderNative` as the fallback.
 - **Single file, no dependencies, no build step** — the manifest contract; React is injected by the host. The module has dual exits so the same file serves the browser and Node tests.
+- **Requirements** — [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) is the single source of truth for every requirement and its acceptance criteria (Chinese).
 
 ## Project stats
 

@@ -73,7 +73,7 @@
 
 | 键位 | 作用 |
 | --- | --- |
-| `Ctrl+R`（macOS）／`Ctrl+Shift+R` | 跨会话反向历史搜索，带相对时间与预览面板；`Ctrl+S` 在搜索打开时循环范围 *所有会话 → 本会话 → 本项目* |
+| `Ctrl+R`（macOS）／`Ctrl+Shift+R` | 跨会话反向历史搜索，带相对时间；选中行**行内换行显示全文**，不再有独立预览块。`Ctrl+S` 在搜索打开时循环范围 *所有会话 → 本会话 → 本项目* |
 | `Opt+P`／`Alt+P` | 模型选择（macOS 某些键盘布局会发出 `π`，处理器同样接受） |
 | `Esc`／`Esc Esc` | 单按 `Esc` 只开一个 500 ms 窗口，别的什么都不做；第二按才取消正在跑的回合，空闲时清空草稿 |
 | `Ctrl+C`／`Esc` | 本地 `!命令` 运行时中断它（`Esc` 仅在浮层未打开时生效） |
@@ -91,7 +91,7 @@
 ### 一行输入框
 
 - **草稿会保留。** 草稿按窗格、按会话存；关面板、切会话、开浮层、拆分窗格都不会丢；`↑`／`↓` 在光标边界上翻历史，并把没发出去的草稿放在一边。
-- **图片可粘贴。** `Ctrl+V` 把图片挂成缩略图 chip；textarea 里每张图只占一个零宽哨兵，人眼看不到 token，但 `Backspace` 落在 chip 位置仍会整张删除。草稿与历史输入按 `{text, images}` 结构化存储，旧字符串仍能读出。
+- **图片可粘贴。** `Ctrl+V` 把图片挂成缩略图 chip；textarea 里每张图占一个**可见**字符 `▣`（U+25A3）——一张图一个字符，`Backspace` 落在占位符上就删掉对应的那一张。草稿与历史输入按 `{text, images}` 结构化存储，旧字符串仍能读出。
 - **长文本折叠。** 长粘贴在输入框里折叠成 `[pasted #N]`，发送时展开还原。原文只在内存里——页面重载后会提示重新粘贴，而不是把占位符发给模型。
 - **`/` 打开命令面板**（内置命令 + 宿主命令 + 技能）；`Tab` 补全高亮项，输入完整 `/命令` 按一次 `Enter` 立即执行。
 - **`@` 补全文件路径**，走宿主的 workspace 目录服务（宿主没暴露时浮层会直说，而不是静默失败）；点击路径在面板内预览，带行数与字节数——目录与不存在的路径会明确提示。
@@ -238,7 +238,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | 限制 | 原因 |
 | --- | --- |
 | 跨会话搜索只有文件扫描 | DSH 没有全局索引接口；`/api/dsh-cli/search` 扫最近 30 天的会话文件，触顶返回 `truncated` |
-| 点路径不会打开右栏 | 右栏按会话绑定，从面板打开会把 CLI 面挤掉；所以改为面板内预览 |
+| 文件卡片点击会把会话交给原生右栏 | 宿主只在没有 `main` 面板占用焦点时才渲染右栏，所以「已编辑 N 个文件」里的文件会让出焦点、在宿主右栏打开；面板从侧栏重新进入时会提示去向。transcript 行内的路径链接仍走面板内预览（`/api/dsh-cli/file`） |
 | `/compact` 与 `Shift+Tab` 权限轮换不可用 | 宿主没有对应写接口 |
 | `/usage` 只有 token，没有金额 | 宿主只暴露 token 投影，没有计费投影 |
 | 思考块只有字数，没有时长 | 事件流里没有 reasoning 起止时间 |
@@ -274,6 +274,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 - **`useAlive`**——一个生命周期门；异步路径（`openResource`、模型目录、会话创建／分叉、`/commands`、`/catalog`）在 `setState` 前先过这道门，卸载后的窗格写不进状态。
 - **`rowsOfEntry` / `buildRows`**——共享数据层：只产出中性 cell 与稳定 `rowId`；卡片与日志各自 `buildCardRows` / `buildLogRows` 建行、各自渲染，展开状态每种模式一份 Set。native 改为嵌入宿主 Conversation（`renderFactorySlot('conversation.content', { variant: 'embedded' })`，由 pane 持有的 `SessionProvider` 包裹），`renderNative` 保留为回落。
 - **单文件、无依赖、无构建步骤**——这是 manifest 的契约；React 由宿主注入。模块有两个出口，同一个文件既服务浏览器也服务 Node 测试。
+- **需求清单**——[docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) 是需求与验收判据的唯一事实来源。
 
 ## 项目数据
 
