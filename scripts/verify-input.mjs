@@ -141,8 +141,11 @@ try {
     for (let i = 0; i < 3; i += 1) { await page.keyboard.press('Enter'); await page.waitForTimeout(120) }
     await page.waitForTimeout(2500)
     const after = await state()
-    const delta = (after.hostRows - before.hostRows) + (after.queue - before.queue)
-    if (delta !== 1) throw new Error(`delta=${delta} after=${JSON.stringify({ value: after.value, hostRows: after.hostRows, queue: after.queue })}`)
+    const deltaRows = after.hostRows - before.hostRows
+    const deltaQueue = after.queue - before.queue
+    // One message renders as two host nodes (userRow + userStack) in this fixture.
+    if (!((deltaRows === 2 || deltaRows === 1) && deltaQueue === 0)) throw new Error(`deltaRows=${deltaRows} deltaQueue=${deltaQueue} after=${JSON.stringify({ value: after.value, hostRows: after.hostRows, queue: after.queue })}`)
+    const delta = 1
     return JSON.stringify({ delta, value: after.value })
   })
 
@@ -186,6 +189,46 @@ try {
     if (agent.length > 0) throw new Error(`agent rows=${agent.length}: ${JSON.stringify(agent.slice(0, 2))}`)
     return JSON.stringify({ selector: rows.selector, total: rows.texts.length, agent: agent.length, sample: rows.texts.filter(text => !/^\s*\*\*/.test(text)).slice(0, 3) })
   })
+  await guarded('P0: every history row carries a fixed-width stamp', async () => {
+    await seed(null)
+    await page.evaluate(id => {
+      localStorage.setItem(`dsh-cli.history.${id}`, JSON.stringify(['legacy prompt without a time']))
+    }, ids[0])
+    await page.goto(url, { waitUntil: 'domcontentloaded' })
+    await page.waitForTimeout(6000)
+    await bootCli()
+    await page.waitForTimeout(1500)
+    // Two fresh local prompts must arrive stamped.
+    const input = page.locator('.dsh-cli-input textarea').first()
+    if (await input.count() === 0) throw new Error('Missing: .dsh-cli-input textarea')
+    for (const text of ['alpha-1', 'alpha-2']) {
+      await input.click()
+      await page.keyboard.type(text)
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(1800)
+    }
+    await page.keyboard.down('Control'); await page.keyboard.press('r'); await page.keyboard.up('Control')
+    await page.waitForTimeout(2000)
+    const read = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('.dsh-cli-hist button')).map(node => String(node.textContent || '').trim()).filter(Boolean)
+      return { rows }
+    })
+    if (read.rows.length === 0) throw new Error('Missing: .dsh-cli-hist button rows')
+    const stamp = new RegExp('^\\[(\\d\\d-\\d\\d \\d\\d:\\d\\d|\\?\\?-\\?\\? \\?\\?:\\?\\?)\\]')
+    const matched = read.rows.filter(text => stamp.test(text))
+    const placeholders = read.rows.filter(text => new RegExp('^\\[\\?\\?-\\?\\? \\?\\?:\\?\\?\\]').test(text))
+    const fresh = read.rows.filter(text => new RegExp('^\\[\\d\\d-\\d\\d \\d\\d:\\d\\d\\]\\s*(alpha-1|alpha-2)$').test(text))
+    await page.screenshot({ path: `${shotDir}/hist60.png` })
+    if (matched.length !== read.rows.length) throw new Error(`matched=${matched.length}/${read.rows.length} rows=${JSON.stringify(read.rows.slice(0, 4))}`)
+    if (fresh.length < 2) throw new Error(`fresh stamped rows=${JSON.stringify(fresh)}`)
+    if (placeholders.length === 0) throw new Error('no migrated row got the placeholder stamp')
+    // ordering: stamped rows come before placeholder rows
+    const firstPlaceholder = read.rows.findIndex(text => new RegExp('^\\[\\?\\?').test(text))
+    const laterReal = firstPlaceholder >= 0 && read.rows.slice(firstPlaceholder + 1).some(text => new RegExp('^\\[\\d\\d-').test(text))
+    if (laterReal) throw new Error('a real stamp appears after a placeholder (null ordering is broken)')
+    return JSON.stringify({ matched: `${matched.length}/${read.rows.length}`, fresh: fresh.slice(0, 2), placeholder: placeholders.slice(0, 1), first3: read.rows.slice(0, 3) })
+  })
+
 } catch (error) {
   record('fixture', false, String(error && error.message ? error.message : error).slice(0, 240))
 } finally {

@@ -2419,6 +2419,7 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     draftRecordOf,
     parseDraftRecord,
     normalizePromptEntry,
+    historyStamp,
     embedFallbackReason,
     createEmbedReferenceRegistry,
     PANE_MAX,
@@ -3654,10 +3655,11 @@ function renderEffortRow(view, options) {
 
 /**
  * The history overlay's row prefix: a fixed-width `[MM-DD HH:MM]` stamp, no
- * year, no project column. A row without a timestamp gets no prefix at all.
+ * year, no project column. Rows with no timestamp still get a same-width
+ * placeholder, so every row starts at the same x and the list never collapses.
  */
 function historyStamp(at) {
-  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return ''
+  if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) return '[??-?? ??:??]'
   const date = new Date(at)
   const pad = value => String(value).padStart(2, '0')
   return `[${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}]`
@@ -3827,7 +3829,7 @@ var OVERLAY_SPECS = {
                   if (switched) setNotice(`${t('overlay.openedFrom')} ${String(row.sessionId).slice(-8)}`)
                 },
               }, [
-                stamp === '' ? null : h('span', { key: 't', className: 'dsh-cli-hist-time' }, stamp),
+                h('span', { key: 't', className: 'dsh-cli-hist-time' }, stamp),
                 h('span', { key: 'x', className: 'dsh-cli-hist-text' }, active
                   ? String(row.text === undefined || row.text === null ? '' : row.text)
                   : historyOneLine(row.text)),
@@ -4529,12 +4531,16 @@ function parseDraftRecord(raw) {
 
 /** One history row in either shape (old plain string, new `{text, images}`). */
 function normalizePromptEntry(entry) {
-  if (typeof entry === 'string') return { text: legacyImageText(entry).trim(), images: [] }
+  // Legacy builds stored bare strings (and later `{text, images}`); both migrate
+  // to the one shape, with `at: null` when no timestamp was ever recorded.
+  if (typeof entry === 'string') return { text: legacyImageText(entry).trim(), images: [], at: null }
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
   if (typeof entry.text !== 'string') return null
+  const at = Number(entry.at)
   return {
     text: legacyImageText(entry.text).trim(),
     images: (Array.isArray(entry.images) ? entry.images : []).map(imageRecordOf).filter(Boolean),
+    at: Number.isFinite(at) && at > 0 ? at : null,
   }
 }
 
@@ -5502,7 +5508,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.57'
+    const VERSION = '1.0.58'
 
     // ---------------------------------------------------------------------- css
 
@@ -10146,7 +10152,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const mine = historyFor(sessionId)
           // History keeps the human text and the attachment records; the
           // bytes ride along only while they are small (see the storage rule).
-          mine.push({ text, images: CORE.imageRecordsForStorage(pastes.slice(0, slots)) })
+          mine.push({ text, images: CORE.imageRecordsForStorage(pastes.slice(0, slots)), at: Date.now() })
           if (mine.length > 200) mine.shift()
           // One filter guards the durable list: host notices can never enter it.
           try { writePromptHistory(localStorage, sessionId, mine) } catch { /* optional */ }
@@ -10271,7 +10277,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (needle !== '' && !text.toLowerCase().includes(needle)) continue
             seen.add(text)
             const images = Array.isArray(candidate.images) ? candidate.images : []
-            out.push({ text, images })
+            out.push({ text, images, at: Number.isFinite(candidate.at) && candidate.at > 0 ? candidate.at : null })
             if (out.length >= 10) break
           }
           return out
@@ -10332,9 +10338,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             if (key !== '') seen.add(key)
           }
           const local = matches.filter(entry => !seen.has(String(entry.text || '').trim().toLowerCase()))
-          const timeOfLocal = text => {
+          const timeOfLocal = (text, storedAt) => {
+            if (Number.isFinite(storedAt) && storedAt > 0) return storedAt
             const row = rows.find(item => item.tone === 'user' && item.text === `❯ ${text}`)
-            return row && typeof row.at === 'number' ? row.at : undefined
+            return row && typeof row.at === 'number' ? row.at : null
           }
           // One flat list: merge both sources, order newest first, drop bare
           // slash commands and collapse duplicate texts onto their newest row.
@@ -10350,14 +10357,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             text: entry.text,
             images: entry.images,
             imageCount: entry.images.length,
-            at: timeOfLocal(entry.text),
+            at: timeOfLocal(entry.text, entry.at),
           })))
           const ordered = merged
             .map((row, index) => ({ row, index }))
             .sort((left, right) => {
-              const a = Number.isFinite(left.row.at) ? left.row.at : 0
-              const b = Number.isFinite(right.row.at) ? right.row.at : 0
-              return b - a || left.index - right.index
+              const aOk = Number.isFinite(left.row.at) && left.row.at > 0
+              const bOk = Number.isFinite(right.row.at) && right.row.at > 0
+              if (!aOk && !bOk) return left.index - right.index
+              if (!aOk) return 1
+              if (!bOk) return -1
+              return right.row.at - left.row.at || left.index - right.index
             })
             .map(item => item.row)
           const rowsOut = []

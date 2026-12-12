@@ -1,3 +1,11 @@
+## 1.0.58 · Ctrl+R 每一行都有固定宽度时间戳（H2）（2026-12-12）
+
+- **local 历史存储形状**：`dsh-cli.history.<sessionId>` 里旧版是**纯字符串**，1.0.17 起是 `{text, images}`，**两者都没有 `at`**；`historyEntries()` 里 `kind:'local'` 的 `at` 来自 `timeOfLocal()` 在 transcript rows 里按文本查 `row.at`，本会话新消息常查不到 → `undefined` → `historyStamp()` 返回 `''` → 行首塌陷。
+- **修法**：① `submit()` 写入 local 历史时带 `at: Date.now()`（`client.js:10152` 附近）；② `normalizePromptEntry` 保留 `at`（有限正数）否则 `null`，纯字符串迁移成 `{text, images:[], at:null}`；③ `historyStamp(at)` 对空值返回**等宽占位** `[??-?? ??:??]`（与 `[MM-DD HH:MM]` 同为 13 字符）；④ 行渲染**总是**输出 `.dsh-cli-hist-time`；⑤ 排序把无时间戳行放最后，不再当 epoch 0 混入。
+- **真机（audit60 / 53561）**：`verify-input.mjs` **6/6 passed**。行首戳匹配 **7/7**；新发两条 `[12-12 22:41]alpha-1`、`[12-12 22:41]alpha-2`；迁移旧条目 `[??-?? ??:??]legacy prompt without a time`；首 3 行是新条目在前；`Ctrl+R` 中 agent 条目 0。截图 `/tmp/hist60.png`。
+- **断言**：core +4（占位戳、等宽、旧字符串迁移、`at` 保留）、render +2（行永远带戳、写入带 `at`）；core 421→**425**、render 509→**511**，合计 **1,440**。
+- 提交：`fix: stamp every history row so the list stops collapsing`（不 push、不发 tag）。
+
 ## 1.0.57 · v1 模式切换去重 + 设置页序列收尾（2026-12-12）
 
 - **v1 模式切换器重复**：`StatusRow` 增加 `modeSwitch` 开关（默认 true）；v1 卡片内状态行传 `modeSwitch: false`，只渲染版本号；v1 的切换器只保留在 chip 行内，v2 保持状态行内。真机：v2 `count=1 @statline`、v1 `count=1 @cbar`、切回 v2 `count=1 @statline`。

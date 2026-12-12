@@ -2948,6 +2948,13 @@ expect('S11: exactly one mode switcher in either preset',
   && SRC.includes("const showMode = props.modeSwitch !== false")
   && (SRC.match(/dsh-cli-composer-mode/g) || []).length >= 1)
 
+expect('H2: history rows always render a fixed-width stamp',
+  SRC.includes("return '[??-?? ??:??]'")
+  && SRC.includes("h('span', { key: 't', className: 'dsh-cli-hist-time' }, stamp)")
+  && !SRC.includes("stamp === '' ? null : h('span'"))
+expect('H2: the submit writer records the prompt time',
+  SRC.includes('at: Date.now() })') && SRC.includes('at: timeOfLocal(entry.text, entry.at)'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

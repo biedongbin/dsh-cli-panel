@@ -97,8 +97,9 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'paneSplit', 'paneDropAction', 'submitText', 'parseBang', 'shellCell',
   'sidebarRowTitle', 'sidebarModeOf', 'sidebarTimeLabel', 'sidebarSections',
   'settingsSchema', 'readSettings',
+  'historyStamp',
 ].sort())
-check('countLines stays a normal function beside the 87 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 87)
+check('countLines stays a normal function beside the 88 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 88)
 
 // ---------------------------------------------------- optional sidebar list
 // The three-layer projection is pure: pinned / Workspace groups / archived.
@@ -661,17 +662,17 @@ const realText = realPrompt.data.content[0].text
 const store = fakeStorage()
 store.setItem('dsh-cli.history.s1', JSON.stringify([jobText, realText, subText, '/compact', relayText]))
 equal('readPromptHistory drops the host notices', CORE.readPromptHistory(store, 's1'), [
-  { text: realText, images: [] },
-  { text: '/compact', images: [] },
+  { text: realText, images: [], at: null },
+  { text: '/compact', images: [], at: null },
 ])
 const written = CORE.writePromptHistory(store, 's1', [jobText, realText, subText, '/compact', relayText])
 equal('writePromptHistory keeps only human lines', written, [
-  { text: realText, images: [] },
-  { text: '/compact', images: [] },
+  { text: realText, images: [], at: null },
+  { text: '/compact', images: [], at: null },
 ])
 equal('localStorage holds only human lines', JSON.parse(store.getItem('dsh-cli.history.s1')), [
-  { text: realText, images: [] },
-  { text: '/compact', images: [] },
+  { text: realText, images: [], at: null },
+  { text: '/compact', images: [], at: null },
 ])
 equal('a corrupt stored list reads as empty', CORE.readPromptHistory(fakeStorage(), 'none'), [])
 // 1.0.17: history is a structured array; a bare string from an older build
@@ -679,8 +680,8 @@ equal('a corrupt stored list reads as empty', CORE.readPromptHistory(fakeStorage
 const legacyStore = fakeStorage()
 legacyStore.setItem('dsh-cli.history.s1', JSON.stringify(['[img#img-old-1] 看看这两张图', '/compact']))
 equal('a legacy string history migrates without losing text', CORE.readPromptHistory(legacyStore, 's1'), [
-  { text: '看看这两张图', images: [] },
-  { text: '/compact', images: [] },
+  { text: '看看这两张图', images: [], at: null },
+  { text: '/compact', images: [], at: null },
 ])
 const structuredStore = fakeStorage()
 const structuredEntry = {
@@ -688,7 +689,7 @@ const structuredEntry = {
   images: [{ attachmentId: `sha256:${'a'.repeat(64)}`, mediaType: 'image/png', width: 320, height: 200, bytes: 956, name: 'shot.png' }],
 }
 structuredStore.setItem('dsh-cli.history.s1', JSON.stringify([structuredEntry]))
-equal('a structured history round-trips its images', CORE.readPromptHistory(structuredStore, 's1'), [structuredEntry])
+equal('a structured history round-trips its images', CORE.readPromptHistory(structuredStore, 's1'), [{ ...structuredEntry, at: null }])
 check('the stored history never carries an [img# token',
   !JSON.stringify(CORE.writePromptHistory(fakeStorage(), 's1', ['[img#img-1] hi'])).includes('[img#'))
 
@@ -1291,6 +1292,14 @@ const cappedSplit = CORE.paneSplit(twoPanes, 'a', 's2', 'right', 1)
 equal('S4: paneSplit refuses a new pane past a lowered cap and keeps the layout', [cappedSplit.capped, cappedSplit.changed, cappedSplit.list === twoPanes], [true, false, true])
 const cappedCell = CORE.canAddCell(2, 1, 'right', { columns: 3, rows: 1, panes: 1 })
 equal('S4: canAddCell refuses growth past a lowered pane cap', cappedCell, false)
+
+// H2: every history row gets a stamp, even without a timestamp.
+equal('H2: historyStamp keeps a fixed-width placeholder for a missing time', CORE.historyStamp(null), '[??-?? ??:??]')
+equal('H2: the placeholder is as wide as a real stamp',
+  CORE.historyStamp(null).length, CORE.historyStamp(Date.UTC(2026, 11, 12, 22, 31)).length)
+equal('H2: a legacy bare-string entry migrates with no timestamp', CORE.normalizePromptEntry('old prompt'), { text: 'old prompt', images: [], at: null })
+check('H2: a stored timestamp survives normalization',
+  CORE.normalizePromptEntry({ text: 'x', images: [], at: 1765540000000 }).at === 1765540000000)
 
 console.log(`core assertions: ${passed} passed`)
 
