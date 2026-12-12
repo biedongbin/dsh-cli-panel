@@ -2587,6 +2587,14 @@ expect('L8: the chrome renders one more-button and one rightbar-button at any pa
   && SRC.includes("key: 'rightbar'")
   && SRC.includes("dsh-cli-chrome-rightbar")
   && SRC.includes("'aria-pressed': rightbarOpen ? 'true' : 'false'"))
+expect('N2: the rightbar button hands the session over and retries the open',
+  SRC.includes('const toggleRightbar = () =>')
+  && SRC.includes('ui.openSession(chromeSession)')
+  && SRC.includes('setTimeout(reveal, 500)')
+  && SRC.includes('setTimeout(reveal, 1500)')
+  && SRC.includes("console.warn('[dsh-cli-panel] rightbar:'")
+  && SRC.includes("t('chrome.rightbarFailed')"))
+
 expect('N1: the more button renders the host context menu factory',
   SRC.includes("renderFactorySlot('contextMenu.button'")
   && SRC.includes("kind: 'sessionHeader'")

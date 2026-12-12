@@ -1,3 +1,13 @@
+## 1.0.40 · `▯` 按钮接通宿主右栏（N2/L8/L9）（2026-12-12）
+
+- **修法**：`▯` 复用 `openCardInRightbar` 的 handover 序列——`uiWorkspace.openSession(sid)` 交还焦点，随后 `setTimeout(reveal,500)` / `setTimeout(reveal,1500)` 两次 `layout.openRightbar(true,false)`（`client.js:13979-14015`）；关闭直接 `layout.closeRightbar()`。删掉了原来的静默 try/catch：异常走 `console.warn('[dsh-cli-panel] rightbar:', err)` + `setCapNotice(t('chrome.rightbarFailed'))`。
+- **状态**：宿主右栏在 main 面板占焦点时宽度为 0，DOM 宽度不是可靠的"已打开"标志；改为模块级 `CHROME_RIGHTBAR`（`:6833`），remount 后 `aria-pressed` 仍为 true（实测 `back` 状态 `pressed=true`），关闭后 false。
+- **真机（53321 / `/tmp/dsh-rb40`）**：开 → `cliRoots 1→0`、`colWidth=648`、`visibleDesc=4`、文本「空面板」；回 CLI → `pressed=true`；再点 → `colWidth=0`、`pressed=false`；再开 → 648。截图 `/tmp/rb40-open.png`、`/tmp/rb40-closed.png`。
+- **只读结论**：① 本 profile **未加载** `@deepseek-ai/dsh-client-ui-open-in-app`（`cordis.yml` 与实例启动日志中 `open-in-app` 命中均为 **0**）→ 菜单只有 3 项（复制会话为 Markdown / 下载 Session 日志 / 反馈）；② 菜单 portal 计数本轮两次开/关均为 bodyChildren 4→4→4（未复现上一轮 6→5），但本轮菜单未成功弹出（无 session 态），**无法判定泄漏**。
+- **断言**：新增 `N2: the rightbar button hands the session over and retries the open`；core 408 / registry 493 / render **489** = **1,390**。
+- **未完成**：三项回归（merge/加列、`Ctrl+Tab`、宿主统计 pill）本轮未测；连点 3 次开/关未重测；右栏内容为空面板（未指定文件，属宿主 tab 语义）。
+- 提交：`fix: hand the session over before opening the right sidebar from the chrome`（不 push、不发 tag）。
+
 ## 1.0.39 · 视图级 chrome：宿主 `…` 菜单 + 右栏按钮（L8/N1/N2，部分）（2026-12-12）
 
 - **挂载点**：新增 `.dsh-cli-view` 包裹层 + `.dsh-cli-chrome`（`client.js:5607-5614`），在 `CliMulti` 的 pane map **之外**渲染一次（`:13933-13990`），保证任何窗格数下只有一份；kit 通过 `readEmbedKit()` 取得，`sessionId` 取 `PANEL_CTX.get(activePanelId)` 的当前会话，回落首个有 active 的 pane。

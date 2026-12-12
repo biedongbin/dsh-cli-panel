@@ -5389,7 +5389,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.39'
+    const VERSION = '1.0.40'
 
     // ---------------------------------------------------------------------- css
 
@@ -6706,6 +6706,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      */
     /** Open CLI sessions, kept across panel unmounts so tabs survive navigation. */
     const TABS = { list: [], listeners: new Set() }
+    /** N2: the rightbar toggle's own on/off. The host column is 0px wide while a
+     *  main panel owns the focus, so DOM width is not a reliable open flag; this
+     *  lives at module scope so it survives the handover remount. */
+    const CHROME_RIGHTBAR = { open: false }
     const TABS_KEY = 'dsh-cli.tabs'
     /* L4/L4b: 20 sessions across the CLI, and a 21st is refused with a notice.
        `TABS.refusal` carries "why" to the mounted panes so the refusal is
@@ -12079,6 +12083,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.splitCapped': 'at most 3 rows x 3 columns (9 panes) — this drop was refused',
         'chrome.more': 'More actions',
         'chrome.rightbar': 'Right sidebar',
+        'chrome.rightbarFailed': 'the right sidebar could not open',
+        'chrome.rightbarNoSession': 'open a session before using the right sidebar',
         'panel.paneTabsCapped': 'at most 5 sessions per pane — open another pane or close one first',
         'panel.tabsCapped': 'session limit reached (20) — close some sessions before opening new ones',
         'panel.pickSession': '＋ choose a session',
@@ -12469,6 +12475,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.splitCapped': '最多 3 行 × 3 列（9 个窗格），本次拖放已拒绝',
         'chrome.more': '更多操作',
         'chrome.rightbar': '右栏',
+        'chrome.rightbarFailed': '右栏打开失败',
+        'chrome.rightbarNoSession': '先打开一个会话再用右栏',
         'panel.paneTabsCapped': '每个窗格最多 5 个会话，换个窗格开，或先关掉一个',
         'panel.tabsCapped': '会话总数已达 20 个上限，先关掉一些会话再开新的',
         'panel.pickSession': '＋ 选择一个会话',
@@ -13638,13 +13646,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return CORE.recyclePanes(next)
         })
         /** A cap refusal is a visible one-liner, never a silent no-op. */
-        const [rightbarOpen, setRightbarOpen] = React.useState(false)
+        const rightbarVisible = () => {
+          try {
+            const col = document.querySelector('[data-rightbar-col]')
+            return Boolean(col && col.getBoundingClientRect().width > 0)
+          } catch { return false }
+        }
+        const [rightbarOpen, setRightbarOpen] = React.useState(() => CHROME_RIGHTBAR.open === true)
         const [capNotice, setCapNotice] = React.useState('')
         React.useEffect(() => {
           if (capNotice === '') return undefined
           const timer = setTimeout(() => setCapNotice(''), 2600)
           return () => clearTimeout(timer)
         }, [capNotice])
+        // N2: the button reflects the real rightbar, not just a local flag: the
+        // panel remounts after the handover and must still read aria-pressed.
+        React.useEffect(() => { setRightbarOpen(CHROME_RIGHTBAR.open === true) }, [])
         // L4b: every mounted pane hears a refused 21st session, so the limit is
         // never a silent no-op.
         React.useEffect(() => {
@@ -13968,9 +13985,55 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           })
           : null
         const chromeNodes = [moreNode]
-        // N2: the rightbar toggle. Opening needs both the layout call and the
-        // session handover (the host only paints rightbar content while no main
-        // panel owns the focus); closing is layout.closeRightbar() alone.
+        // N2: the rightbar toggle. Opening reuses the file-card handover that
+        // 1.0.29 verified: return the session to the host, then open the column
+        // after it settles (the host navigation resets it in the same tick).
+        // Closing is layout.closeRightbar() alone. Nothing is swallowed: a
+        // failure is warned and surfaced through the pane notice line.
+        const toggleRightbar = () => {
+          if (CHROME_RIGHTBAR.open === true) {
+            try {
+              const layoutNow = serviceOf(ctx, 'layout')
+              if (layoutNow && typeof layoutNow.closeRightbar === 'function') layoutNow.closeRightbar()
+              CHROME_RIGHTBAR.open = false
+              setRightbarOpen(false)
+            } catch (error) {
+              console.warn('[dsh-cli-panel] rightbar:', error)
+              setCapNotice(t('chrome.rightbarFailed'))
+            }
+            return
+          }
+          if (chromeSession === null) {
+            setCapNotice(t('chrome.rightbarNoSession'))
+            return
+          }
+          try {
+            const ui = serviceOf(ctx, 'uiWorkspace')
+            const layout = serviceOf(ctx, 'layout')
+            if (!layout || typeof layout.openRightbar !== 'function') {
+              console.warn('[dsh-cli-panel] rightbar: layout.openRightbar is not available')
+              setCapNotice(t('chrome.rightbarFailed'))
+              return
+            }
+            if (ui && typeof ui.openSession === 'function') ui.openSession(chromeSession)
+            const reveal = () => {
+              try {
+                const layoutNow = serviceOf(ctx, 'layout')
+                if (layoutNow && typeof layoutNow.openRightbar === 'function') layoutNow.openRightbar(true, false)
+              } catch (error) {
+                console.warn('[dsh-cli-panel] rightbar:', error)
+                setCapNotice(t('chrome.rightbarFailed'))
+              }
+            }
+            setTimeout(reveal, 500)
+            setTimeout(reveal, 1500)
+            CHROME_RIGHTBAR.open = true
+            setRightbarOpen(true)
+          } catch (error) {
+            console.warn('[dsh-cli-panel] rightbar:', error)
+            setCapNotice(t('chrome.rightbarFailed'))
+          }
+        }
         chromeNodes.push(h('button', {
           key: 'rightbar',
           type: 'button',
@@ -13978,23 +14041,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           title: t('chrome.rightbar'),
           'aria-label': t('chrome.rightbar'),
           'aria-pressed': rightbarOpen ? 'true' : 'false',
-          onClick: () => {
-            try {
-              const layout = serviceOf(ctx, 'layout')
-              if (!layout) return
-              if (rightbarOpen === true) {
-                if (typeof layout.closeRightbar === 'function') layout.closeRightbar()
-                setRightbarOpen(false)
-                return
-              }
-              if (chromeSession !== null) {
-                const ui = serviceOf(ctx, 'uiWorkspace')
-                if (ui && typeof ui.openSession === 'function') ui.openSession(chromeSession)
-              }
-              if (typeof layout.openRightbar === 'function') layout.openRightbar(true, false)
-              setRightbarOpen(true)
-            } catch { /* the host may not expose the rightbar in this build */ }
-          },
+          onClick: toggleRightbar,
         }, '▯'))
         return h('div', { className: 'dsh-cli-view' }, [
           h('div', { key: 'chrome', className: 'dsh-cli-chrome' }, chromeNodes),
