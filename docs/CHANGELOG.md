@@ -1,3 +1,11 @@
+## 1.0.43 · V4 审计分组 + 需求定性收尾（2026-12-12）
+
+- **V4 审计分组**：`scripts/verify-render.mjs` 新增 `check('V4', 'the focused pane carries the brand outline')`——2 pane 时恰好 1 个 `data-focused="true"`、`border-top-color = rgb(47, 111, 235)`、`box-shadow` 含 `rgba(47, 111, 235, 0.1) 0px 0px 0px 3px`；点击另一 pane 后焦点键转移且两侧 computed 值互换。`--only V4` → **1/1 pass**，`--only D,K,M,V4` → **12/12 pass**。
+- **需求定性**：`A3`/`Ac2` 标 **本环境不可达**（`conversation.view` 入口在当前 shell 无可达切换器，两路径共用组件但无运行时证据）；`V1` 标 **部分**（5 个表面 alpha=1 有真机读数，`view-host` 表面本环境不可达）；`I5` 维持 **未验证**——真机尝试（53361：真实会话提交 `sleep 20` 回合后粘贴 1×1 PNG 并提交第二条）中回合未启动，`stop` 按钮 0、`dsh-cli.queue.<sid>` 无 key、DOM 排队条 0，未取得排队 images 读数。§0 补充状态取值定义（五档）。
+- **Release notes 拼写**：`v1.0.42` 的 `Openening` → `Opening`，已 `gh release edit` 原地修正（复查 `Openening` 0 命中、`Opening` 1 命中），不改仓库文件、不重新发版。
+- **断言**：core 408 / registry 493 / render 490 = **1,391**（未新增静态断言；V4 由真机审计覆盖）。
+- 提交：`test: cover the focused pane outline and settle the remaining statuses`（不 push、不发 tag）。
+
 ## 1.0.42 · 窗格间距与圆角（V3）+ L1 读数（2026-12-12）
 
 - **V3 达标**：`.dsh-cli-panes` `gap: 4px → 8px`（`:5599`）、`.dsh-cli-pane` `border-radius: 6px → 10px`（`:5648`）；画布底色本就是 `--dcli-surface-2 = #f6f7f9`（浅灰），pane 为白。真机 2 pane：`gap=8px`、相邻 pane 实测间隔 **8px**、圆角 **10px**、画布 `rgb(246,247,249)`、pane `rgb(255,255,255)`。

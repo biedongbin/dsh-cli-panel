@@ -2929,6 +2929,56 @@ check('M3', 'opaque panel surfaces, composer inside its pane', async ctx => {
   }
 })
 
+/* -------------------- V4: focused pane outline (1.0.41) ------------------- */
+
+const readPaneFocus = page => page.evaluate(() => Array.from(document.querySelectorAll('.dsh-cli-pane')).map(pane => ({
+  key: pane.getAttribute('data-pane-key'),
+  focused: pane.getAttribute('data-focused') === 'true',
+  border: String(getComputedStyle(pane).borderTopColor),
+  shadow: String(getComputedStyle(pane).boxShadow),
+})))
+
+/** V4 · the focused pane alone carries the brand outline; the click moves it. */
+check('V4', 'the focused pane carries the brand outline', async ctx => {
+  const page = ctx.page
+  const ids = ctx.paneIds && ctx.paneIds.length >= 2 ? ctx.paneIds : ['v-a', 'v-b']
+  const seeded = await paneFixture(page, ids)
+  if (seeded.panes !== 2) throw new Missing(`seeded layout has ${seeded.panes} panes (want 2)`)
+  const focusPane = index => page.evaluate(index => {
+    const pane = document.querySelectorAll('.dsh-cli-pane')[index]
+    if (!pane) return false
+    const rect = pane.getBoundingClientRect()
+    pane.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: rect.x + 24, clientY: rect.y + 60 }))
+    const input = pane.querySelector('textarea')
+    if (input) input.focus()
+    return true
+  }, index)
+  const blue = 'rgb(47, 111, 235)'
+  const before = await readPaneFocus(page)
+  const focusedBefore = before.filter(pane => pane.focused)
+  if (focusedBefore.length !== 1) throw new Missing(`expected exactly 1 focused pane, got ${focusedBefore.length}`)
+  const firstOk = focusedBefore[0].border === blue
+    && focusedBefore[0].shadow.includes('rgba(47, 111, 235, 0.1)')
+    && focusedBefore[0].shadow.includes('0px 0px 0px 3px')
+  const targetIndex = before.findIndex(pane => pane.focused !== true)
+  await focusPane(targetIndex)
+  await page.waitForTimeout(600)
+  const after = await readPaneFocus(page)
+  const focusedAfter = after.filter(pane => pane.focused)
+  const moved = focusedAfter.length === 1 && focusedAfter[0].key === after[targetIndex].key
+    && focusedAfter[0].key !== focusedBefore[0].key
+  const afterOk = focusedAfter.length === 1 && focusedAfter[0].border === blue
+    && focusedAfter[0].shadow.includes('rgba(47, 111, 235, 0.1)')
+  await page.screenshot({ path: '/tmp/focus-pane.png' })
+  return {
+    ok: firstOk && moved && afterOk,
+    measured: `panes=${after.length} focusedBefore=${JSON.stringify(focusedBefore.map(pane => pane.key))}`
+      + ` borderBefore=${focusedBefore[0].border} shadowBefore=${focusedBefore[0].shadow}`
+      + ` focusedAfter=${JSON.stringify(focusedAfter.map(pane => pane.key))}`
+      + ` borderAfter=${focusedAfter.length === 1 ? focusedAfter[0].border : 'n/a'} moved=${moved}`,
+  }
+})
+
 /* -------------------- N1–N3: local shell `!command` (1.0.25) --------------- */
 
 const SHELL_INPUT = '.dsh-cli-input textarea'
