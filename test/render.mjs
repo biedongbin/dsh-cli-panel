@@ -800,6 +800,16 @@ expect('I6: agent/inbox/spliced renders the inserted messages\' images',
 expect('I7: a broken image keeps a sized fallback',
   SRC.includes('.dsh-cli-thumb-fallback')
   && SRC.includes("brokenLabel: t('image.broken')"))
+// 1.0.33: data-layer caps (L3/L4/L4b), Ctrl+Tab (K2) and the three notices (E1).
+expect('K2: Ctrl+Tab cycles the focused pane only',
+  SRC.includes("if (event.key !== 'Tab' && event.code !== 'Tab') return")
+  && SRC.includes('const step = event.shiftKey === true ? -1 : 1')
+  && SRC.includes('pane.tabs[(at + step + pane.tabs.length) % pane.tabs.length]'))
+expect('E1: three cap notices exist in both languages',
+  SRC.includes("'panel.splitCapped': 'at most 3 rows x 3 columns (9 panes)")
+  && SRC.includes("'panel.tabsCapped': 'session limit reached (20)")
+  && SRC.includes("'panel.paneTabsCapped': '每个窗格最多 5 个会话")
+  && SRC.includes("'panel.tabsCapped': '会话总数已达 20 个上限"))
 expect('I8: the client never recompresses an image on the way out',
   !SRC.includes('toBlob(')
   && !SRC.includes('createImageBitmap')

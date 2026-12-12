@@ -1,3 +1,14 @@
+## 1.0.33 · 数据层上限：20 全局 / 5 每格 / Ctrl+Tab（2026-12-12）
+
+- **L4b 禁静默淘汰**：`TAB_LIST_MAX = CORE.PANE_MAX + 1`（10，超限 `shift()` 淘汰）改为 **`CORE.TABS_MAX = 20` 且无淘汰路径**；`addTab` 走纯函数 `CORE.tabsAppend`，第 21 个被拒并置 `TABS_NOTICE.refusal`，挂载中的 pane 通过 `TABS.listeners` 显示 `panel.tabsCapped`；`touchTabs` 全量写入，持久化读回保留全部 20 个。
+- **L3 每格 5**：`CORE.PANE_TABS_MAX = 5`；`CORE.paneMoveToPane(list, key, id, maxTabs)` 在"目标 pane 已有 5 个且要移入的不在其中"时返回 `{capped:true}`；`claim`/`mergeInto` 显示 `panel.paneTabsCapped`。
+- **K2 Ctrl+Tab**：在 pane 的 `onKeyDown` 里处理 `Ctrl+Tab`/`Ctrl+Shift+Tab`（只在焦点位于该 pane 时触发），只改本 pane 的 `active`。宿主实测：页面能收到 `Ctrl+Tab`/`Ctrl+Shift+Tab` 的 keydown 且 `defaultPrevented=false`，故直接采用该键，无需替代键。
+- **E1 三套文案**：`panel.splitCapped`（3 行 × 3 列 / 9 窗格）、`panel.paneTabsCapped`（每格 5）、`panel.tabsCapped`（全局 20），中英双份写入 `client.js` 词典与 `locale/{en,zh}.json`。
+- **一致性**：`PaneTabs` 不再 `slice(-8)`（与 20 上限一致）；drop 前的 `TABS.list.includes` 守卫保留（上限拒绝只发生在新增，不影响已有 id 的拖动）。
+- **测试**：core 403 → **406**（`L4b:` / `L4:` / `L3:` 三条纯函数断言），render 480 → **482**（`K2:` / `E1:`），合计 **1,381**。
+- **真机（53211 / `/tmp/dsh-lim33`）**：`dsh-cli.tabs` 预置 20 个 → 新增被拒、列表长度仍 20、前 3 个 id 未变、提示 `会话总数已达 20 个上限…`；单 pane 2 tabs 按 Ctrl+Tab → `active 1→0`、panes=1；截图 `/tmp/lim33-notice.png`。
+- 提交：`feat: cap panes and sessions without silent eviction`（不 push、不发 tag）。
+
 ## 1.0.32 · 关闭图片表面缺口（I1–I8）（2026-12-12）
 
 - **I2 chip 尺寸**：输入框上方缩略图 chip 统一 **54×54**（`client.js:5749-5757`，`box-sizing:border-box`、`object-fit:cover`、圆角 8）；粘贴 2 张真机 rect **[[54,54],[54,54]]**、chip 数 2。

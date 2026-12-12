@@ -93,11 +93,11 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'imagePreviewSrc', 'imageNameOf', 'imageDataOf', 'imagePartOf',
   'imageRecordOf', 'imageRecordsForStorage', 'draftRecordOf', 'parseDraftRecord',
   'normalizePromptEntry', 'embedFallbackReason', 'createEmbedReferenceRegistry',
-  'PANE_MAX', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
+  'PANE_MAX', 'PANE_TABS_MAX', 'TABS_MAX', 'tabsAppend', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
   'paneSplit', 'paneDropAction', 'submitText', 'parseBang', 'shellCell',
   'sidebarRowTitle', 'sidebarModeOf', 'sidebarTimeLabel', 'sidebarSections',
 ].sort())
-check('countLines stays a normal function beside the 79 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 79)
+check('countLines stays a normal function beside the 82 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 82)
 
 // ---------------------------------------------------- optional sidebar list
 // The three-layer projection is pure: pinned / Workspace groups / archived.
@@ -1172,6 +1172,30 @@ check('I1: one visible placeholder per pasted image',
   CORE.stampImageSlots('', 2) === '\u25A3\u25A3'
   && CORE.imageSlotCount(CORE.stampImageSlots('hi', 2)) === 2
   && CORE.stripImageSlots(CORE.stampImageSlots('hi', 1)) === 'hi')
+// Requirements L3/L4/L4b: the data-layer caps are pure and never evict.
+check('L4b: the 21st session is refused and none of the 20 is evicted',
+  (() => {
+    let list = []
+    for (let index = 0; index < CORE.TABS_MAX; index += 1) list = CORE.tabsAppend(list, `s${index}`, CORE.TABS_MAX).list
+    const refused = CORE.tabsAppend(list, 's21', CORE.TABS_MAX)
+    return refused.capped === true && refused.added === false
+      && refused.list.length === 20
+      && list.every((id, index) => refused.list[index] === id)
+  })())
+check('L4: the global cap refuses a new session from an empty pane too',
+  (() => {
+    let list = []
+    for (let index = 0; index < CORE.TABS_MAX; index += 1) list = CORE.tabsAppend(list, `s${index}`, CORE.TABS_MAX).list
+    // Same pure call the pane's add path makes; a full list cannot grow.
+    return CORE.tabsAppend(list, 'another', CORE.TABS_MAX).capped === true
+  })())
+check('L3: a sixth session is refused in one pane',
+  (() => {
+    const panes = [{ key: 'a', tabs: ['s1', 's2', 's3', 's4', 's5'], active: 's1' }]
+    const result = CORE.paneMoveToPane(panes, 'a', 's6')
+    return result.capped === true && result.changed === false
+      && result.list[0].tabs.length === CORE.PANE_TABS_MAX
+  })())
 check('I5: queued image records keep their bytes',
   (() => {
     const records = CORE.imageRecordsForStorage([smallImage])

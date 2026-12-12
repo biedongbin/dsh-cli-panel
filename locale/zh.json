@@ -9,6 +9,9 @@
     "overlay.effort": "思考强度",
     "overlay.effortDefault": "默认",
     "overlay.effortLower": "降低思考强度",
-    "overlay.effortRaise": "提高思考强度"
+    "overlay.effortRaise": "提高思考强度",
+    "panel.splitCapped": "最多 3 行 × 3 列（9 个窗格），本次拖放已拒绝",
+    "panel.paneTabsCapped": "每个窗格最多 5 个会话，换个窗格开，或先关掉一个",
+    "panel.tabsCapped": "会话总数已达 20 个上限，先关掉一些会话再开新的"
   }
 }

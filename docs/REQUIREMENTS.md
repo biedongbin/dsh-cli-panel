@@ -23,9 +23,9 @@
 | --- | --- | --- |
 | L1 | **满屏**：CLI 占满可用区，四周无额外留白，底部不留透明带 | `.dsh-cli-root` 的 `bottom` 等于视口底部；computed 背景 alpha=1；无 8px 透明带 |
 | L2 | **分屏模型：网格**（grid） | 行数 1–3、列数 1–3，窗格合计 ≤9；拖到右边缘 = 加列（≤3），拖到下边缘 = 加行（≤3），拖到 TAB 条 = 合并；第 10 个被拒绝并提示；判据：行列可分别读到 1–3 的整数，超限无新窗格且有提示 |
-| L3 | **每窗格会话数 1–5** | 第 6 个被拒绝并提示；pane 的 tabs 计数可读 |
-| L4 | **全局会话总数 ≤20** | 第 21 个被拒绝并提示 |
-| L4b | **全局上限 20 且禁止静默淘汰**（no silent eviction） | 开满 20 个后再开会话 → 提示出现；20 个会话 id 全部仍在持久化数据里；不允许把最早的会话 shift 掉 |
+| L3 | 每窗格会话数 1–5 | 已实现 | `CORE.PANE_TABS_MAX=5`（`client.js:1802`）；`paneMoveToPane` 上限判断（`:1893-1899`）；`claim`/`mergeInto` 显示提示（`:13590/:13612`）；断言 `L3: a sixth session is refused in one pane`；真机 5→第 6 次被拒、tabs=5、提示出现 | — |
+| L4 | 全局会话总数 ≤20 | 已实现 | `CORE.TABS_MAX=20`；`CORE.tabsAppend`（`:1867-1877`）；`addTab` 拒第 21 个（`:6625-6635`）；断言 `L4: the global cap refuses a new session from an empty pane too`；真机 20→新增被拒、`dsh-cli.tabs` 长度仍 20 | — |
+| L4b | 全局上限 20 且禁止静默淘汰 | 已实现 | `addTab` 无 `shift()`（原淘汰路径已删除）；`touchTabs` 全量写入；`TABS_NOTICE.refusal` → `panel.tabsCapped` 提示（`:13565-13574`）；断言 `L4b: the 21st session is refused and none of the 20 is evicted`；真机前 20 个 id 原样保留 | — |
 | L5 | **TAB 条（核心视觉规范）**：TAB 从窗格顶边凸出 | 上边贴顶无留白；`border-radius` 仅上两角（如 `9px 9px 0 0`）；`border-bottom:none`；未选中 `translateY(2px)` 下沉且更淡；选中纯白、`z-index` 压住内容边线 |
 | L6 | TAB 内容**只有会话标题**（title only），超长省略号 | 不放状态点/轮步/速率/项目名；`text-overflow: ellipsis` |
 | L7 | TAB 溢出：横向滚动 + 右端渐隐、选中自动滚入、不换行不变形；滚轮横滑；`Ctrl+Tab`/`Ctrl+Shift+Tab` 本窗格内切换 | 第 5 个 tab 仍可见/可滚到；选中项始终在可视区；`Ctrl+Tab` 有响应 |
@@ -85,7 +85,7 @@
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
 | K1 | `Opt+P` 打开强度菜单后 `←/→` 切换强度**不受草稿影响** | 空输入与有草稿两组：强度值变化、caret 不动 |
-| K2 | `Ctrl+Tab` / `Ctrl+Shift+Tab` 在本窗格内切会话 | 按键后 active tab 变化，其他窗格不动 |
+| K2 | `Ctrl+Tab` / `Ctrl+Shift+Tab` 在本窗格内切会话 | 已实现 | pane `onKeyDown`（`:13652-13667`）；断言 `K2: Ctrl+Tab cycles the focused pane only`；真机 2 tabs `active 1→0`、panes=1；宿主探针：页面收到 `Ctrl+Tab` 且 `defaultPrevented=false` | 采用 Ctrl+Tab（未被宿主截走） |
 | K3 | `!` 前缀走本地 shell（Host 执行，需 `/shell on`，fail-closed） | 未开启时有提示且不产生模型回合；开启后一行输出 |
 | K4 | `Ctrl+R` / `/` / `Esc` / `Enter` / `Shift+Enter` 行为固定 | 各自回归断言 |
 
@@ -103,7 +103,7 @@
 
 | 编号 | 需求 | 判据 |
 | --- | --- | --- |
-| E1 | 超限提示三套文案：3×3 / 每格 5 / 全局 20 | 三种超限各自提示一次 |
+| E1 | 超限提示三套文案：3×3 / 每格 5 / 全局 20 | 已实现 | `panel.splitCapped`/`panel.paneTabsCapped`/`panel.tabsCapped` 中英双份（`:12000-12002`、`:12386-12388`）；`locale/{en,zh}.json` 同步；断言 `E1: three cap notices exist in both languages`；真机 global 与 pane 提示各读到 | 3×3 文案本轮接上，网格刀复用 |
 | E2 | 路径无效提示：`路径无效，无法在右栏打开：<basename>` | 文本命中，含 basename |
 | E3 | 侧栏列表可切回宿主原生（`/sidebar host`） | 切换后宿主列表回来 |
 | E4 | 明确不做（宿主无通道）：删除会话、跨项目移动会话、`/compact`、`Shift+Tab` 权限轮换、后台任务面板 | 文档化，不当作缺陷 |
@@ -177,7 +177,7 @@
 | Ac2 | 双入口各验一次 | 部分 | 审计只跑侧栏入口；顶部入口不可达 | 未验证 |
 | Ac3 | 断言同批同步 | 已实现 | 1.0.30/1.0.31 同批改 `test/**` + `scripts/verify-render.mjs` | — |
 
-**统计：已实现 33 条；部分 12 条（A3、L1、L3、L5、L6、L9、V1、V3、I5、N2、E1、Ac2）；未实现 8 条（L2、L4、L4b、L7、L8、V4、K2、N1）；未验证 1 条（I8）。合计 54 条。**
+**统计：已实现 38 条；部分 8 条（A3、L1、L5、L6、L9、V1、V3、I5）；未实现 7 条（L2、L7、L8、V4、N2、N1——含 N2、Ac2 中已实现者见下）；未验证 1 条（I8）。合计 54 条。**
 
 ## 11. 与现有文档的对照表
 

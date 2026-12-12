@@ -9,6 +9,9 @@
     "overlay.effort": "effort",
     "overlay.effortDefault": "Default",
     "overlay.effortLower": "lower reasoning effort",
-    "overlay.effortRaise": "raise reasoning effort"
+    "overlay.effortRaise": "raise reasoning effort",
+    "panel.splitCapped": "at most 3 rows x 3 columns (9 panes) — this drop was refused",
+    "panel.paneTabsCapped": "at most 5 sessions per pane — open another pane or close one first",
+    "panel.tabsCapped": "session limit reached (20) — close some sessions before opening new ones"
   }
 }

@@ -1820,6 +1820,10 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
 
     /** Hard cap on panes, one number for both orientations. */
     const PANE_MAX = 9
+    /** Sessions per pane (L3). */
+    const PANE_TABS_MAX = 5
+    /** Sessions across the whole CLI (L4/L4b): a 21st is refused, never swapped in. */
+    const TABS_MAX = 20
     /** The edge band of a pane that splits instead of doing nothing (25%). */
     const PANE_EDGE_RATIO = 0.25
     /** New pane keys are unique even when two splits land in the same ms. */
@@ -1827,6 +1831,22 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     function nextPaneKey() {
       paneKeySeq += 1
       return `k${Date.now().toString(36)}${paneKeySeq.toString(36)}`
+    }
+
+    /**
+     * Append one session id to the global session list.
+     *
+     * Requirement L4/L4b: at the cap the new id is refused and every older id
+     * stays — there is deliberately no eviction path here.
+     * @returns `{ list, added, capped }`; capped means "refused at the limit".
+     */
+    function tabsAppend(list, id, max) {
+      const ids = Array.isArray(list) ? list.filter(value => typeof value === 'string') : []
+      const limit = Number.isFinite(max) ? Math.max(1, Math.floor(max)) : TABS_MAX
+      if (typeof id !== 'string' || id === '') return { list: ids, added: false, capped: false }
+      if (ids.includes(id)) return { list: ids, added: false, capped: false }
+      if (ids.length >= limit) return { list: ids, added: false, capped: true }
+      return { list: ids.concat(id), added: true, capped: false }
     }
 
     /** Every session id that appears in more than one pane (dedupe audit). */
@@ -1862,17 +1882,24 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
 
     /** Move `id` into `targetKey`'s tab strip (merge), never copy it: the id is
         stripped from every pane first, so one session lives in one pane. */
-    function paneMoveToPane(list, targetKey, id) {
+    function paneMoveToPane(list, targetKey, id, maxTabs) {
       const panesIn = Array.isArray(list) ? list : []
+      const limit = Number.isFinite(maxTabs) ? Math.max(1, Math.floor(maxTabs)) : PANE_TABS_MAX
       const targetIndex = panesIn.findIndex(pane => pane && pane.key === targetKey)
-      if (targetIndex < 0 || id === null || id === undefined) return { list: panesIn, changed: false }
+      if (targetIndex < 0 || id === null || id === undefined) return { list: panesIn, changed: false, capped: false }
       const target = panesIn[targetIndex]
+      const targetTabs = Array.isArray(target.tabs) ? target.tabs : []
+      // L3: refuse a sixth session in one pane. A session already there is not
+      // an addition (it only changes `active`), so it stays allowed.
+      if (!targetTabs.includes(id) && targetTabs.length >= limit) {
+        return { list: panesIn, changed: false, capped: true }
+      }
       const elsewhere = panesIn.some((pane, index) => index !== targetIndex
         && Array.isArray(pane.tabs) && pane.tabs.includes(id))
       const alreadyHere = Array.isArray(target.tabs) && target.tabs.includes(id)
       if (alreadyHere && !elsewhere) {
-        if (target.active === id) return { list: panesIn, changed: false }
-        return { list: panesIn.map((pane, index) => (index === targetIndex ? { ...pane, active: id } : pane)), changed: true }
+        if (target.active === id) return { list: panesIn, changed: false, capped: false }
+        return { list: panesIn.map((pane, index) => (index === targetIndex ? { ...pane, active: id } : pane)), changed: true, capped: false }
       }
       const next = panesIn
         .map((pane, index) => {
@@ -1885,7 +1912,7 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
           return { ...pane, tabs, active: paneActiveOf(pane, tabs) }
         })
         .filter((pane, index) => index === targetIndex || (Array.isArray(pane.tabs) ? pane.tabs.length > 0 : true))
-      return { list: next, changed: true }
+      return { list: next, changed: true, capped: false }
     }
 
     /** Split `id` out of its pane onto `side` of `targetKey`. Returns
@@ -2295,6 +2322,9 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     embedFallbackReason,
     createEmbedReferenceRegistry,
     PANE_MAX,
+    PANE_TABS_MAX,
+    TABS_MAX,
+    tabsAppend,
     PANE_EDGE_RATIO,
     paneDuplicates,
     recyclePanes,
@@ -5313,7 +5343,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.32'
+    const VERSION = '1.0.33'
 
     // ---------------------------------------------------------------------- css
 
@@ -6598,11 +6628,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     /** Open CLI sessions, kept across panel unmounts so tabs survive navigation. */
     const TABS = { list: [], listeners: new Set() }
     const TABS_KEY = 'dsh-cli.tabs'
-    /* One more session than the pane cap: a full 9-pane layout must still be
-       able to keep a second tab in one pane, otherwise the 10th-pane refusal
-       can never be reached and the cap is dead code. The tab strip itself
-       still paints the most recent eight. */
-    const TAB_LIST_MAX = CORE.PANE_MAX + 1
+    /* L4/L4b: 20 sessions across the CLI, and a 21st is refused with a notice.
+       `TABS.refusal` carries "why" to the mounted panes so the refusal is
+       never silent. There is no shift()/eviction path. */
+    const TAB_LIST_MAX = CORE.TABS_MAX
+    const TABS_NOTICE = { refusal: '' }
     try {
       const saved = JSON.parse(localStorage.getItem(TABS_KEY) || '[]')
       if (Array.isArray(saved)) TABS.list.push(...saved.filter(id => typeof id === 'string').slice(-TAB_LIST_MAX))
@@ -6610,16 +6640,20 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       // Storage is optional.
     }
     function touchTabs() {
-      try { localStorage.setItem(TABS_KEY, JSON.stringify(TABS.list.slice(-TAB_LIST_MAX))) } catch { /* optional */ }
+      try { localStorage.setItem(TABS_KEY, JSON.stringify(TABS.list)) } catch { /* optional */ }
       for (const listener of TABS.listeners) listener()
     }
     function addTab(id) {
-      if (typeof id !== 'string' || id === '' || TABS.list.includes(id)) return
-      TABS.list.push(id)
-      // Keep the list itself bounded, otherwise closing a tab appears to do nothing
-      // while the render still slices the last eight.
-      while (TABS.list.length > TAB_LIST_MAX) TABS.list.shift()
+      const result = CORE.tabsAppend(TABS.list, id, TAB_LIST_MAX)
+      if (result.capped === true) {
+        TABS_NOTICE.refusal = 'global'
+        for (const listener of TABS.listeners) listener()
+        return false
+      }
+      if (result.added !== true) return false
+      TABS.list = result.list
       touchTabs()
+      return true
     }
     function dropTab(id) {
       const index = TABS.list.indexOf(id)
@@ -8370,7 +8404,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       return h(
         'div',
         { className: 'dsh-cli-tabs' },
-        TABS.list.slice(-8).map(id => h(
+        TABS.list.map(id => h(
           'span',
           { key: id, className: `dsh-cli-tab${id === sessionId ? ' active' : ''}`, 'data-session': id, draggable: true, onDragStart: event => { event.dataTransfer.setData('text/dsh-session', id) } },
           h('button', {
@@ -11995,7 +12029,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'panel.notReady': 'session is still opening — the draft is kept, press Enter again',
         'panel.split': 'split this session into a new pane',
         'panel.addSession': 'add a session to this pane',
-        'panel.splitCapped': 'at most {max} panes — this drop was refused',
+        'panel.splitCapped': 'at most 3 rows x 3 columns (9 panes) — this drop was refused',
+        'panel.paneTabsCapped': 'at most 5 sessions per pane — open another pane or close one first',
+        'panel.tabsCapped': 'session limit reached (20) — close some sessions before opening new ones',
         'panel.pickSession': '＋ choose a session',
         'panel.modeHint': 'switch this session between native, cards and log',
         'panel.embedFailed': 'host conversation view unavailable — showing the built-in native renderer',
@@ -12381,7 +12417,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'overlay.openedFrom': '来自',
         'panel.direction': '在并排与上下叠放之间切换',
         'panel.addSession': '把会话加入这一格',
-        'panel.splitCapped': '最多 {max} 个窗格，本次拖放已拒绝',
+        'panel.splitCapped': '最多 3 行 × 3 列（9 个窗格），本次拖放已拒绝',
+        'panel.paneTabsCapped': '每个窗格最多 5 个会话，换个窗格开，或先关掉一个',
+        'panel.tabsCapped': '会话总数已达 20 个上限，先关掉一些会话再开新的',
         'panel.pickSession': '＋ 选择一个会话',
         'panel.modeHint': '切换该会话的原生/卡片/日志显示',
         'panel.embedFailed': '宿主会话视图不可用 — 已回落到内置 native 渲染',
@@ -13532,11 +13570,26 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const timer = setTimeout(() => setCapNotice(''), 2600)
           return () => clearTimeout(timer)
         }, [capNotice])
+        // L4b: every mounted pane hears a refused 21st session, so the limit is
+        // never a silent no-op.
+        React.useEffect(() => {
+          const listener = () => {
+            if (TABS_NOTICE.refusal !== 'global') return
+            TABS_NOTICE.refusal = ''
+            setCapNotice(t('panel.tabsCapped', { max: CORE.TABS_MAX }))
+          }
+          TABS.listeners.add(listener)
+          return () => { TABS.listeners.delete(listener) }
+        }, [t])
         const evenWeights = count => Array.from({ length: count }, () => 1)
         /** Put `id` in `key` and activate it; the session leaves any other pane
             first, so it can never sit in two panes at once. */
         const claim = (key, id) => {
           const result = CORE.paneMoveToPane(panes, key, id)
+          if (result.capped === true) {
+            setCapNotice(t('panel.paneTabsCapped', { max: CORE.PANE_TABS_MAX }))
+            return
+          }
           if (result.changed !== true) return
           setTouched(true)
           setPanes(result.list)
@@ -13554,6 +13607,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const mergeInto = (targetKey, id) => {
           if (!TABS.list.includes(id)) return
           const result = CORE.paneMoveToPane(panes, targetKey, id)
+          if (result.capped === true) {
+            setCapNotice(t('panel.paneTabsCapped', { max: CORE.PANE_TABS_MAX }))
+            return
+          }
           if (result.changed !== true) return
           setTouched(true)
           setPanes(result.list)
@@ -13644,6 +13701,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           style: panes.length > 1
             ? { flex: `${weights.length === panes.length ? weights[panes.indexOf(pane)] : 1 / panes.length} 1 0px` }
             : undefined,
+          onKeyDown: event => {
+            // K2: Ctrl+Tab / Ctrl+Shift+Tab cycle this pane's own tabs. The
+            // handler sits on the pane, so a focused pane only ever hears its
+            // own keys and other panes stay untouched. Host probe: the page
+            // receives Ctrl+Tab with defaultPrevented=false.
+            if (event.ctrlKey !== true || event.altKey === true) return
+            if (event.key !== 'Tab' && event.code !== 'Tab') return
+            if (pane.tabs.length < 2) return
+            event.preventDefault()
+            event.stopPropagation()
+            const at = Math.max(0, pane.tabs.indexOf(pane.active))
+            const step = event.shiftKey === true ? -1 : 1
+            const next = pane.tabs[(at + step + pane.tabs.length) % pane.tabs.length]
+            if (next !== pane.active) update(pane.key, () => ({ active: next }))
+            return
+          },
           onDragOver: event => {
             if (!isSessionDrag(event)) return
             const action = dropActionOf(event.currentTarget, event)
