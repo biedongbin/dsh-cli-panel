@@ -56,11 +56,11 @@
 | INFO-13 | diff | 由 INFO-07 的 `arguments` 推导（`editSummaryOf`） | `added`/`removed`（行数）、`diff[]`（≤200 行） | **部分**：不是宿主权威 diff，无 hunk 上下文 | 同 INFO-07 |
 | INFO-14 | 错误 | `tool/result`（`message.isError` / `data.error={code,name}`）、`turn/end`（`reason.kind ∈ {error, aborted, interrupted}`） | `code`、`name`、`reason.kind` | 拿到 | 1247 / 4436+226+123+35 |
 | INFO-15 | 命令输出 | `tool/result.text`（Bash 实际输出，含 ANSI） | 正文、行数 | 拿到（ANSI 由 `ansiSegments` 解析） | 106077 |
-| INFO-16 | 子智能体卡片（运行中/耗时） | `job/registered` + `job/settled`（`owner=subagent`）+ `user/message`(`source.kind='subagent-settled'`) | `jobId`、`label`、`kind`、`status`、`startedAt`、`finishedAt`、`detail`、`producerReported` | **部分**：状态与耗时拿到；子会话输出/工具数拿不到 | 28749 + 28731 + 1804 |
-| INFO-17 | 后台任务通知 | `job/registered`、`job/settled`（`owner=job`）、`user/message`(`source.kind='tool-jobs'`) | 同上 + `toolCall.callId/rootCallId`、`cause` | 拿到（通知文本） | 57480 / 2144 |
+| INFO-16 | 子智能体卡片（运行中/耗时） | `job/registered`（已消费） + `job/settled`（已消费）（`owner=subagent`）+ `user/message`(`source.kind='subagent-settled'`) | `jobId`、`label`、`kind`、`status`、`startedAt`、`finishedAt`、`detail`、`producerReported` | **部分**：状态与耗时拿到；子会话输出/工具数拿不到 | 28749 + 28731 + 1804 |
+| INFO-17 | 后台任务通知 | `job/registered`（已消费）、`job/settled`（已消费）（`owner=job`）、`user/message`(`source.kind='tool-jobs'`) | 同上 + `toolCall.callId/rootCallId`、`cause` | 拿到（通知文本） | 57480 / 2144 |
 | INFO-18 | 宿主注入通知 | `user/message` 且 `source.kind ∉ {user, agent-message}`：`time-context`、`runtime-context`、`skill-catalog`、`schedule`、`goal`、`agent-instructions`、`plugin*`、`model-selection`、`tool-goal`、`repeat-tool-reminder`、`compact-checkpoint`、`working-directory`、`user-approval`、`skill-invocation`；以及 `system/message`、`developer/message` | `source.kind`、`content[].text`、`data.headerSeq` | 拿到 | 共约 13000 |
 | INFO-19 | 文件引用 | `editSummaryOf.file`（工具行）、`deliverables/presented.files[]`、`workspace/changes`（只有 `turn`） | `path`、`description` | **部分**：`workspace/changes` 无文件清单 | 1357 / 253 |
-| INFO-20 | 计划/待办 | `todo/write`（`todos[]`）、`/plan` 的 `plan` projection、`update_goal`/`goal/change` | `todos[].content`、`todos[].status`、`goal.objective`、`phase` | 拿到 | 1947 / 784 |
+| INFO-20 | 计划/待办 | `todo/write`（已消费）（`todos[]`）、`/plan` 的 `plan` projection、`update_goal`/`goal/change` | `todos[].content`、`todos[].status`、`goal.objective`、`phase` | 拿到 | 1947 / 784 |
 | INFO-21 | 命令（`/xxx`）调用与结果 | `command/run`（`name`、`args`、`source.kind`）、`command/done`（`kind`、`text`） | `name`、`args`、`text` | 拿到（`command/done.text` 常为空，见 §5.7） | 726 + 726 |
 | INFO-22 | 系统提示 | `system/message`、`developer/message`、`request/header`（`header.tools[]`、`config`）、`request/context`（`systemPromptUpdate`） | `content[].text`、`header.tools[].name` | **部分**：完整 system prompt 拿不到（只有增量与工具清单） | 1474 + 770 + 2950 + 1127 |
 | INFO-23 | 运行中活动状态 | **客户端状态**（非事件）：`activityText(elapsed, steps, stalled)`；`session.getSnapshot().running` | 运行时长、步数、卡住标志 | 拿到（客户端计算） | 每次运行 |
@@ -376,7 +376,7 @@
   - **原生**：工具卡头右侧徽标（`margin-left:auto`，11.5px）；不新增卡片容器。
   - **卡片**：**必须**升级为真卡片（现状退回日志行）：1px `--dsw-alias-border-l1`、`border-radius:8px`、`padding:6px 10px`、`margin:6px 0`；标题行 `Task · <label>` + 右侧徽标；第二行 11.5px dim：`运行中 · 已用 01:24`；可点击 → 展开该子智能体的 job 详情（`jobId`、`owner`、`cause`、`detail`）。
   - **日志**：工具行尾追加徽标（同行）；`⎿` 行显示 `子智能体运行中 · 01:24`，完成后变为 `子智能体完成 · 2m14s`，失败加 `· <reason>`。
-- **数据缺失降级**：只有 `job/registered`（无 settled）→ 显示运行中且耗时持续累加；只有 settled（窗口从中间开始）→ 只显示完成态与时长；`label` 缺失 → 显示 `childId` 前 8 位。
+- **数据缺失降级**：只有 `job/registered`（已消费）（无 settled）→ 显示运行中且耗时持续累加；只有 settled（窗口从中间开始）→ 只显示完成态与时长；`label` 缺失 → 显示 `childId` 前 8 位。
 
 ### INFO-17 后台任务通知
 
@@ -388,7 +388,7 @@
 日志   ⏵ job-3 · npm run check · 00:42
 ```
 
-- 语义：`job/registered` 开始、`job/settled` 结束（`status`、`cause`、`finishedAt`、`producerReported`）。`owner` 为 `job` 的进本节；`owner` 为 `subagent` 的进 INFO-16。
+- 语义：`job/registered`（已消费） 开始、`job/settled`（已消费） 结束（`status`、`cause`、`finishedAt`、`producerReported`）。`owner` 为 `job` 的进本节；`owner` 为 `subagent` 的进 INFO-16。
 - **原生**：`.dsh-cli-native-note`（中性边框 `--dsw-alias-border-l1`、`background:--dsw-alias-bg-layer-1`、12px/1.55），左侧 `⏵`；运行中用 warn 色边框，完成回中性，失败用 `.error`。
 - **卡片**：`meta` 行，13px / 行高 1.6，`⏵ job-3 · <label> · 00:42`，`--dsw-alias-label-secondary`。
 - **日志**：同卡片，不加缩进（顶层行）；`⎿` 行显示 `cause`/`status`（若有）。
@@ -549,7 +549,7 @@
 
 **统计**：26 类型 × 3 模式 = **78 格** → ✅ **24** / ⚠️ **34** / ❌ **20**。整行三项全 ❌ 的有 **6 类**：INFO-10、16、17、18、20、22。
 
-### 4.4 日志模式当前缺陷清单（对照 Claude Code 实测，逐条可验证）
+### 4.4（历史快照，1.0.31 基线，已全部修复） 日志模式当前缺陷清单（对照 Claude Code 实测，逐条可验证）
 
 | 编号 | 缺陷（现状） | 正确形态 | 关联检查项 |
 | --- | --- | --- | --- |
@@ -570,12 +570,12 @@
 | 事件 type | 频次 | 影响 |
 | --- | --- | --- |
 | `agent/inbox/spliced` | 31976 | 子智能体消息入队/出队不可见 |
-| `job/registered` | 28749 | 子智能体/后台任务"开始"不可见 |
-| `job/settled` | 28731 | 结束状态、耗时、失败原因全丢 |
+| `job/registered`（已消费） | 28749 | 子智能体/后台任务"开始"不可见 |
+| `job/settled`（已消费） | 28731 | 结束状态、耗时、失败原因全丢 |
 | `assistant/chunk` | 25972 | 只有 `transient assistant/live-chunk` 路径部分覆盖；durable chunk 未消费 |
 | `compaction/prune` | 3147 | 剪枝不可见（可接受，但需在 /status 计数） |
 | `request/header` | 2950 | 工具清单/模型切换不可见 |
-| `todo/write` | 1947 | 待办变化不进 transcript |
+| `todo/write`（已消费） | 1947 | 待办变化不进 transcript |
 | `system/message` | 1474 | 系统提示不可见 |
 | `workspace/changes` | 1357 | 变更文件数不可见（且数据只有 `turn`） |
 | `session/title` | 1225 | 标题变化不可见（可接受） |
@@ -738,7 +738,7 @@
 | D-61 | 全部 | 工具耗时精度 | 显示 `X.Ys`，且 `|显示−真实| ≤ 0.05s` | 注入已知 time 的 call/result，读文本 |
 | D-62 | 全部 | 回合耗时 | `dim` 行 `· 用时 Xs` 出现 1 次/回合 | 计数 + 正则 |
 | D-63 | 全部 | 无效事件静默 | `step/start|step/end` 不产生行；`compaction/prune` 不产生行 | 数 DOM 行数增量 = 0 |
-| D-64 | 全部 | 子智能体徽标（目标） | `job/registered` + settled 后，行内出现 `✓ 完成` 与 `\d+(\.\d+)?s` | 正则 + 文本 |
+| D-64 | 全部 | 子智能体徽标（目标） | `job/registered`（已消费） + settled 后，行内出现 `✓ 完成` 与 `\d+(\.\d+)?s` | 正则 + 文本 |
 | D-65 | 全部 | 注入不污染历史 | Ctrl+R 不含注入文本 | 打开历史浮层，匹配注入首 12 字符为 0 命中 |
 | D-66 | 全部 | 模式切换保位 | 切换三模式后滚动位置偏差 ≤ 32px | 切前/切后 `scrollTop` 差 |
 | D-67 | 全部 | 失败用例可复现 | 用 test/render.mjs 的同一 fixture，三模式均不抛异常 | 断言渲染函数返回节点数 > 0 |

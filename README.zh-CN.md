@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.63" src="https://img.shields.io/badge/release-v1.0.63-blue?style=flat-square">
+  <img alt="release v1.0.64" src="https://img.shields.io/badge/release-v1.0.64-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="1,444 条测试断言" src="https://img.shields.io/badge/tests-1444%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
@@ -36,7 +36,7 @@
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel 演示：发提示词、markdown 表格与代码复制、Ctrl+R 历史搜索、/ 命令面板、? 快捷键表、卡片／日志／原生三种模式" width="900">
 </p>
 
-一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.63`。
+一次提示词得到 markdown 表格与带复制按钮的代码块，`Ctrl+R` 反向历史搜索并按 `sleep` 过滤，`/` 命令面板，`?` 快捷键表，最后在卡片、日志、原生三种 transcript 模式之间切换。录制自隔离 DSH 实例，1440×900，已裁到面板区域，**由真实截图按约 10 fps 采样而成——这是截图串，不是录屏**；发送到回复之间的模型等待被剪掉。片段里状态行显示 `v6.15.4`，因为录制发生在 6.15.4 内部迭代期间；本次发布打的是 `v1.0.64`。
 
 | 卡片模式 | 日志模式 |
 | --- | --- |
@@ -58,7 +58,7 @@
 - **`cards`**——每条消息或工具调用是一张卡片；ANSI 颜色、diff 行号与锚点都保留。
 - **`log`**——经典终端日志：`❯` 提示前缀、ANSI 颜色、连续工具调用折叠成一行。
 
-卡片与日志是同一份共享数据层（`rowsOfEntry`/`buildRows` 的中性 cell）的投影；native 由宿主的 Conversation 接管。切换不丢会话，用户提示词只出现一次。模式切换器在 composer 底栏、输入右侧与模型芯片左侧（`原生 / 卡片 / 日志`）；窄窗（< 700px）收成 `▾` 菜单，`Ctrl+Shift+M` 在输入框内或页面上循环三种模式。
+模式切换器：默认 v2 预设下位于**状态行最右端、版本号右边**（`.dsh-cli-statline`）；v1 预设收在 chip 行内（`+` 之后、权限 chip 之前）；窄窗（<700px）收成 `▾`；`Ctrl+Shift+M` 循环。
 
 ### 面板与分屏：最多 3×3
 
@@ -149,7 +149,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **刷新页面没有用。** 客户端插件只在应用启动时读一次，所以改完 `client.js` 必须完全退出应用再开才会生效。如果改代码看起来毫无反应，原因就是这个。
 
-**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.63`。
+**验证：** 侧边栏出现 `CLI` 一行；面板状态行显示构建版本——本发布里是 `v1.0.64`。
 
 ## 用法
 
@@ -183,7 +183,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 ### 斜杠命令
 
-25 条内置命令，分组与 `/help` 一致。其他 `/` 开头的内容交给宿主的命令表。
+28 条内置命令，分组与 `/help` 一致。其他 `/` 开头的内容交给宿主的命令表。
 
 **会话（7）**
 
@@ -229,6 +229,8 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 | `/probe` | 列出会话方法与快照字段 |
 | `/init` | 起草项目说明提示词 |
 | `/shell` | `!命令` 的本地 shell 开关：`status`、`on`、`off` |
+| `/settings` | 打开全屏设置页 | 是 |
+| `/home conversation\|panel` | 切换 CLI 落位（刷新生效） | 是 |
 | `/sidebar` | 可选的侧栏三层会话列表：`cli`、`host`、`status` |
 
 ## 兼容性与限制
@@ -259,7 +261,7 @@ scripts/audit.sh 52050                                     # 起隔离实例，�
 node scripts/verify-history.mjs --port 52050 --token <tok>  # 真浏览器：Ctrl+R 保留真人输入、滤掉宿主通知
 node scripts/verify-settings.mjs --port 52050 --token <token>   # 设置页 10 项验收（S1–S10，含真实鼠标开通配方）
 node scripts/verify-input.mjs --port 52050 --token <token>   # 输入与历史：Enter 排队/连按/换行、Ctrl+R 隐藏子会话（P0）
-node scripts/verify-render.mjs --port 52050 --token <tok>   # 真浏览器：57 条，含侧栏开关的 O1–O3 与 /status 的 P1
+node scripts/verify-render.mjs --port 52050 --token <tok>   # 真浏览器：58 条，含侧栏开关的 O1–O3 与 /status 的 P1
 ```
 
 ## 架构
@@ -282,7 +284,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 
 | 指标 | 数值 | 出处 |
 | --- | --- | --- |
-| 版本 | 1.0.63 | 本次发布 |
+| 版本 | 1.0.64 | 本次发布 |
 | 测试断言 | **1,444** —— core 425、registry 504、render 515 | `npm run check`；render 条数见 `test/render.mjs` |
 | Claude Code 对齐度（斜杠命令） | **65.7 %**（35 条可对齐中 23 条） | 6.9.5 → 6.10.3 的对齐度测量 |
 | Claude Code 对齐度（快捷键） | **84.6 %**（13 条可对齐中 11 条） | 6.9.5 → 6.10.3 的对齐度测量 |
@@ -293,7 +295,7 @@ search.js   Host 侧跨会话搜索（每文件 8 MB 上限）
 | 浮层 | 11 | `OVERLAY_SPECS` |
 | 键盘绑定 | 21 | `KEY_SPECS` |
 | `client.js` | 15,050 行 | `wc -l` |
-| 翻译键 | 268 | `test/smoke.mjs` |
+| 翻译键 | 302 | `test/smoke.mjs` |
 
 上表数字随每次发版手工更新，并由 CI 校验；当前 checkout 的实际读数请跑 `npm run check`。
 

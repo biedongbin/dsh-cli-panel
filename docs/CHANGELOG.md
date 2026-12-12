@@ -147,6 +147,11 @@
 - **未完成**：右栏内容为空面板（`visibleDesc=4`，页面内无法调用 `sidebarRight.openResourceIn`）；文件卡片点击路径未真机点击；panel 模式 `activePanelId` 未采集；L7/V4/Esc/`+` 回归本轮未重跑。
 - 提交：`feat: run the cli in the conversation slot behind a flag`（不 push、不发 tag）。
 
+
+## 1.0.46
+
+未发布（版本号跳过）。
+
 ## 1.0.47 · 隐藏宿主 composer 卡片（全路径）（2026-12-12）
 
 - **根因**：1.0.34 只隐藏 `[data-slot="conversation.composer.bar"] > div:has(textarea)`，但宿主输入是 **contenteditable 卡片**（`div.uV2eYG_card > … > div[contenteditable]`），选择器一直没命中 → 宿主原生 composer 与 CLI composer 同时显示（用户 v1.0.45 截图：两个输入框）。

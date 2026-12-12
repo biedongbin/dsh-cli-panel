@@ -8,7 +8,7 @@
 dsh-cli-panel/
 ├── package.json        dsh.bundle.patch + dsh.client（web、immediately）
 ├── cordis.patch.yml    插入 Host 插件行
-├── index.js            Host：探测命令、5 条 exact 路由、/file 白名单
+├── index.js            Host：探测命令、10 条 exact 路由、/file 白名单
 ├── client.js           Client：纯核心（顶层 CORE）+ 插槽、面板、输入、状态行
 ├── test/               语法、冒烟、纯核心、渲染台
 └── docs/
@@ -127,9 +127,9 @@ const sinks = {
 
 `OPEN.file` 只查 `PANEL_SINKS.get(activePanelId)`，fetch 用 `AbortController` 并从 sink 的 `track` 登记；卸载后 `.then` 先查 `sinks.isAlive()`。其余异步（modelCatalog、selectModel、session.create、sessions.fork、listDirectory、/commands、/catalog、/doctor、/effort、/probe、/branch、/clear、/compact、/rename、submit、sendQueuedNow、rewindTo）统一查 `useAlive()` 的 gate。`activePanelId` 是 `PANEL_STACK` 栈顶，`PANEL_CTX`/`CURRENT.cwd` 只在 effect 里写。
 
-`CliPanel` 现在 590 行，由 `useSessionBinding` / `useDraftAndHistory` / `useOverlayHost` / `useHud` / `usePanelActions` 和 `Transcript` / `InputBar` / `HudBar` / `PaneTabs` / `PaneBar` / `SessionPicker` 组合。三模式、命令、键位仍分别走 `MODES[id].project`、`COMMAND_SPECS`、`KEY_SPECS`，没有为拆分复制逻辑。
+`CliPanel` 行数以 `wc -l client.js` 为准，由 `useSessionBinding` / `useDraftAndHistory` / `useOverlayHost` / `useHud` / `usePanelActions` 和 `Transcript` / `InputBar` / `HudBar` / `PaneTabs` / `PaneBar` / `SessionPicker` 组合。三模式、命令、键位仍分别走 `MODES[id].project`、`COMMAND_SPECS`、`KEY_SPECS`，没有为拆分复制逻辑。
 
-`npm run check` = 两端语法 + 客户端冒烟（模块加载、`apply` 注册两条快捷键 × 平台、四个插槽、195 个翻译键）+ Host 冒烟（命令、5 条路由、/file 403/413/400、搜索 truncated）+ 纯核心（Node 直接 import，96 条断言）+ 注册表（24 命令 / 10 浮层 / 18 键位 / 3 模式 + 所有权/HUD/缓存/键位归属/输入队列，440 条断言）+ 渲染台（假会话挂载，断言行/卡片/表格/iframe/链接路由/双击 Esc，134 条断言）。真机验证另起隔离的 `dsh` 实例，用浏览器读 DOM。
+`npm run check` = 两端语法 + 客户端冒烟（模块加载、`apply` 注册快捷键、四个插槽、**302 个翻译键**）+ Host 冒烟（命令、**10 条路由**、/file 403/413/400、搜索 truncated）+ 纯核心（Node 直接 import，**425 条断言**）+ 注册表（**28 命令 / 11 浮层 / 21 键位 / 3 模式**，**504 条断言**）+ 渲染台（**515 条断言**）。真机验证另起隔离的 `dsh` 实例，用浏览器读 DOM。
 
 ## 已知约束
 

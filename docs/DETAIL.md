@@ -1,3 +1,5 @@
+> **本文档冻结于 v1.0.14，现状以 README / REQUIREMENTS 为准。**
+
 # CLI panel
 
 A full-window, terminal-styled view of one Session. The sidebar gains a `>_` entry that selects a central panel occupying the whole middle column instead of the chat column.
