@@ -2543,6 +2543,22 @@ expect('M3: the refused drop leaves the session in its pane exactly once', sessi
 expect('M3: a refused drop shows one visible notice', (capHtml.match(/class="dsh-cli-panes-notice"/g) || []).length === 1)
 expect('M3: the notice is the cap message', capHtml.includes('panel.splitCapped'))
 
+// L2 (1.0.36): empty grid cells are placeholders with their own add button.
+const emptyCellRun = build('log', {
+  storage: {
+    'dsh-cli.panes': JSON.stringify({
+      grid: { rows: 2, cols: 2 },
+      list: [{ key: 'main', tabs: ['s1'], active: 's1' }],
+      weights: [],
+    }),
+  },
+})
+emptyCellRun.rerender()
+const emptyCellHtml = emptyCellRun.getHtml()
+expect('L2: empty cells render an add button',
+  (emptyCellHtml.match(/class="dsh-cli-grid-empty"/g) || []).length === 3
+  && emptyCellHtml.includes('dsh-cli-pane-pick'))
+
 // M4: the pure core decides cap/move/dedupe, so the same rules are falsifiable
 // without a DOM at all.
 const nineForCore = [

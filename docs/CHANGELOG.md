@@ -1,3 +1,12 @@
+## 1.0.36 · 3×3 网格收尾：空格子 + 收缩（L2）（2026-12-12）
+
+- **空格子占位**（A）：`rows*cols > panes.length` 时，每个空格子渲染 `.dsh-cli-grid-empty` + `.dsh-cli-pane-pick`（`client.js:13816-13833`）；点 `＋` 打开 pane 级 `forcePicker`，选中后 `addPaneAt(index,id)` 在该格插入新 pane（`:13590-13602`）。占位格不是 pane：不占 `TABS`、不渲染 composer、不 retain、不参与拖放判定。
+- **网格收缩**（B）：新增纯函数 `CORE.fitGrid(rows,cols,count)`（`:1836-1876`）——在能容纳 pane 的前提下取面积最小、列数最少的行列（6→3×1、9→4→2×2、9→1→1×1、4→5→3×2）。仅在 `panes.length` **减少**时触发收缩 effect（`:13540-13552`），恢复出来带空格的 2×2 不会被误缩。
+- **真机（53281 / `/tmp/dsh-grid36`，1440×900）**：初始 `1×1 panes=1`；右边缘 → `1×2/2 panes`、`1×3/3 panes`、第 3 次**拒绝**并提示「最多 3 行 × 3 列（9 个窗格），本次拖放已拒绝」（cols 仍 3）；下边缘 → `2×1/2 panes`、`3×1/3 panes`；9 格（3×3）36 对 pane 矩形相交**最大值 0**；旧形状 `{list:[a,b],stacked:true}` 刷新后 `grid={rows:2,cols:1}`、DOM `data-grid-rows=2 data-grid-cols=1`、panes=2（读入即写回新形状）；merge 后 panes 2→1、grid 1×2→1×1；2×2+1 pane → 3 个占位、`＋` 点击后 picker 出现（`.dsh-cli-pick`=1）。截图 `/tmp/grid36-1x1.png`、`/tmp/grid36-2x2.png`、`/tmp/grid36-3x3.png`、`/tmp/grid36-capped.png`、`/tmp/grid36-emptycell.png`。
+- **审计**：`scripts/verify-render.mjs --only D,M` → **6/6 pass**（D1/D2/D3/M1/M2/M3）；core 406 → **408**（fitGrid 4 用例、canAddCell 上限），render 482 → **483**（空格子占位），合计 **1,384**。
+- **未复验**：9 格满后第 10 次拖放真机（同一 `canAddCell` 路径，单测覆盖）、多窗格各自输入、网格下 `Ctrl+Tab`、600px `/status`（P1 探针未打开）；`L2` 在 REQUIREMENTS 仍标"部分"。
+- 提交：`feat: finish the 3x3 grid with empty cells and shrink`（不 push、不发 tag）。
+
 ## 1.0.35 · 分屏改为 3×3 网格（L2，部分）（2026-12-12）
 
 - **数据模型**：`panes` 保持 `{key,tabs[],active,mode}`；新增 `grid:{rows,cols}` 状态。`CORE.GRID_MAX = 3`、`CORE.canAddCell(rows,cols,side)` 为唯一上限判断（`client.js:1824-1834`）。

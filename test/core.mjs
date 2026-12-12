@@ -93,11 +93,11 @@ equal('core export surface', Object.keys(CORE).sort(), [
   'imagePreviewSrc', 'imageNameOf', 'imageDataOf', 'imagePartOf',
   'imageRecordOf', 'imageRecordsForStorage', 'draftRecordOf', 'parseDraftRecord',
   'normalizePromptEntry', 'embedFallbackReason', 'createEmbedReferenceRegistry',
-  'PANE_MAX', 'GRID_MAX', 'canAddCell', 'PANE_TABS_MAX', 'TABS_MAX', 'tabsAppend', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
+  'PANE_MAX', 'GRID_MAX', 'canAddCell', 'fitGrid', 'PANE_TABS_MAX', 'TABS_MAX', 'tabsAppend', 'PANE_EDGE_RATIO', 'paneDuplicates', 'recyclePanes', 'paneMoveToPane',
   'paneSplit', 'paneDropAction', 'submitText', 'parseBang', 'shellCell',
   'sidebarRowTitle', 'sidebarModeOf', 'sidebarTimeLabel', 'sidebarSections',
 ].sort())
-check('countLines stays a normal function beside the 84 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 84)
+check('countLines stays a normal function beside the 85 total', typeof CORE.countLines === 'function' && Object.keys(CORE).length === 85)
 
 // ---------------------------------------------------- optional sidebar list
 // The three-layer projection is pure: pinned / Workspace groups / archived.
@@ -1196,6 +1196,18 @@ check('L3: a sixth session is refused in one pane',
     return result.capped === true && result.changed === false
       && result.list[0].tabs.length === CORE.PANE_TABS_MAX
   })())
+// L2 (1.0.36): the grid fit is pure, and the tenth cell is refused.
+const gridKey = grid => `${grid.rows}x${grid.cols}`
+check('L2: fitGrid shrinks columns before rows',
+  gridKey(CORE.fitGrid(3, 2, 3)) === '3x1'
+  && gridKey(CORE.fitGrid(3, 3, 4)) === '2x2'
+  && gridKey(CORE.fitGrid(3, 3, 1)) === '1x1'
+  && gridKey(CORE.fitGrid(2, 2, 5)) === '3x2')
+check('L2: a 3x3 grid rejects the tenth cell',
+  CORE.canAddCell(3, 3, 'right') === false
+  && CORE.canAddCell(3, 3, 'bottom') === false
+  && CORE.canAddCell(2, 3, 'bottom') === true
+  && CORE.canAddCell(2, 2, 'right') === true)
 check('I5: queued image records keep their bytes',
   (() => {
     const records = CORE.imageRecordsForStorage([smallImage])

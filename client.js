@@ -1822,6 +1822,39 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     const PANE_MAX = 9
     /** Grid caps (L2): 3 rows x 3 columns, at most 9 cells. */
     const GRID_MAX = 3
+    /**
+     * Shrink/grow a grid to hold `count` panes with the fewest cells.
+     * Preference order (L2): keep the layout tall rather than wide, i.e. among
+     * candidate row/col pairs with the same area prefer the one with fewer
+     * columns (6 panes -> 3x2, 3 panes -> 3x1, 4 panes -> 2x2).
+     */
+    function fitGrid(rows, cols, count) {
+      const paneCount = Math.max(0, Math.floor(Number(count) || 0))
+      const currentRows = Math.max(1, Math.min(GRID_MAX, Math.floor(Number(rows) || 1)))
+      const currentCols = Math.max(1, Math.min(GRID_MAX, Math.floor(Number(cols) || 1)))
+      if (paneCount <= 1) return { rows: 1, cols: 1 }
+      if (paneCount > PANE_MAX) return { rows: GRID_MAX, cols: GRID_MAX }
+      let best = null
+      for (let r = 1; r <= GRID_MAX; r += 1) {
+        for (let c = 1; c <= GRID_MAX; c += 1) {
+          if (r * c < paneCount) continue
+          const score = [r * c, c]
+          if (best === null || score[0] < best.score[0] || (score[0] === best.score[0] && score[1] < best.score[1])) {
+            best = { rows: r, cols: c, score }
+          }
+        }
+      }
+      // The current grid is a candidate too when it still holds every pane: a
+      // split that just grew a column must not be undone by the shrink effect.
+      if (currentRows * currentCols >= paneCount) {
+        const currentScore = [currentRows * currentCols, currentCols]
+        if (currentScore[0] < best.score[0] || (currentScore[0] === best.score[0] && currentScore[1] <= best.score[1])) {
+          return { rows: currentRows, cols: currentCols }
+        }
+      }
+      return { rows: best.rows, cols: best.cols }
+    }
+
     /** Whether the current grid can take one more cell on `side`. */
     function canAddCell(rows, cols, side) {
       const r = Math.max(1, Math.min(GRID_MAX, Number(rows) || 1))
@@ -2334,6 +2367,7 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
     PANE_MAX,
     GRID_MAX,
     canAddCell,
+    fitGrid,
     PANE_TABS_MAX,
     TABS_MAX,
     tabsAppend,
@@ -5355,7 +5389,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.35'
+    const VERSION = '1.0.36'
 
     // ---------------------------------------------------------------------- css
 
@@ -13556,6 +13590,22 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const payload = { grid, weights, list: panes.map(pane => ({ key: pane.key, tabs: pane.tabs, active: pane.active, mode: pane.mode })) }
           try { localStorage.setItem(PANE_STORE, JSON.stringify(payload)) } catch { /* optional */ }
         }, [panes, grid, weights])
+        // L2: merge / close can leave the grid larger than needed; shrink it to
+        // the tightest fit. Growth is always driven by an explicit split drop,
+        // so this effect never grows the layout under the user.
+        const lastPaneCount = React.useRef(panes.length)
+        React.useEffect(() => {
+          const previous = lastPaneCount.current
+          lastPaneCount.current = panes.length
+          // Only a removal (merge / close) shrinks the grid. A restore that
+          // deliberately seeded empty cells keeps them.
+          if (panes.length >= previous) return
+          setGrid(current => {
+            if (panes.length >= current.rows * current.cols) return current
+            const fit = CORE.fitGrid(current.rows, current.cols, panes.length)
+            return fit.rows === current.rows && fit.cols === current.cols ? current : fit
+          })
+        }, [panes.length])
 
         const update = (key, patch) => setPanes(list => {
           setTouched(true)
@@ -13643,6 +13693,19 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           if (result.list.length !== panes.length || weights.length !== result.list.length) {
             setWeights(evenWeights(result.list.length))
           }
+        }
+        /** Create one new pane in the empty grid cell at `index` (L2). The pane
+            is inserted at that index so the cell keeps its position; the
+            placeholder itself is never a pane and holds no session. */
+        const addPaneAt = (index, id) => {
+          if (!TABS.list.includes(id)) return
+          const key = `e${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`
+          setPanes(list => {
+            const at = Math.max(0, Math.min(index, list.length))
+            return list.slice(0, at).concat([{ key, tabs: [id], active: id }], list.slice(at))
+          })
+          setTouched(true)
+          setMenuFor(null)
         }
         /** The tab strip is the merge target, the 25% edge band splits, and a
             blank area inside the pane does nothing at all. */
@@ -13815,6 +13878,30 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               onSwitch: id => claim(pane.key, id),
             }))]))
         })
+        // L2: every empty grid cell is a placeholder with its own add button.
+        // Placeholders are not panes: no tabs, no composer, no retain, no TABS
+        // entry, and they never react to pane drops.
+        const cells = grid.rows * grid.cols
+        for (let index = panes.length; index < cells; index += 1) {
+          const cellKey = `empty-${index}`
+          if (menuFor === cellKey) {
+            nodes.push(h('div', { key: cellKey, className: 'dsh-cli-grid-empty', 'data-empty-cell': String(index) },
+              h(CliBoundary, { t }, h(CliPanel, {
+                fixedSessionId: null,
+                forcePicker: true,
+                hideTabs: true,
+                paneKey: `${cellKey}#pick`,
+                onPick: id => addPaneAt(index, id),
+              }))))
+            continue
+          }
+          nodes.push(h('div', { key: cellKey, className: 'dsh-cli-grid-empty', 'data-empty-cell': String(index) },
+            h('button', {
+              type: 'button',
+              className: 'dsh-cli-pane-pick',
+              onClick: () => setMenuFor(cellKey),
+            }, t('panel.pickSession'))))
+        }
         if (capNotice !== '') {
           nodes.push(h('div', { key: 'cap-notice', className: 'dsh-cli-panes-notice', role: 'status' }, capNotice))
         }
