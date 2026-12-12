@@ -54,6 +54,7 @@
 | V4 | 聚焦窗格：蓝色描边 + 淡蓝外发光 | 已实现 | 复用 `activatePanel`/`PANEL_STACK`：`PANEL_FOCUS_LISTENERS` + `PANE_OF_PANEL`（`client.js:7030-7050`、`:13900` 附近），pane 渲染 `data-focused`（`:13820`）；CSS `.dsh-cli-pane[data-focused="true"] { border-color:#2f6feb; box-shadow:0 0 0 3px rgba(47,111,235,.10) }`（`:5618`）。真机 2 pane：focused=`b` 时 b 边框 `rgb(47,111,235)` + shadow，a 为 `rgb(223,227,232)`/none；点 a 后 focused=`a`，边框/发光转移 |
 | V5 | 权限/模型 chip 与宿主原生一致 | 13px / `rgb(97,102,107)` / 透明底 / 圆角 8 / 高 28 / 图标 14 / weight 500 |
 | V6 | `+` 按钮 28×28 圆形、底色 `var(--dsw-specific-selector)`、点击打开命令列表（与 `/` 同一份） | 尺寸/底色读数；打开的列表与 `/` 一致 |
+| V7 | **视图级 chrome 的图标必须使用宿主同源 SVG，不得使用 Unicode 字符** | 图标数据取自 asar `dsh-web-frontend/dist/assets/index-Ciz7DZxv.js` 的 `panel-left-outline/regular`（viewBox 0 0 16 16、path `M13.5 1.5H2.5C1.94772…` + `M5.5 1.5V14.5`），按宿主 `ExpandButton.module.css` 以 28×28 按钮 / 15×15 图标 / `scaleX(-1)` 镜像渲染；`…` 不再传 className，保留宿主 Button `size:'sm'` 度量 |
 
 ## 4. 图片与附件（I-xx）—— 重点
 
@@ -150,6 +151,7 @@
 | V4 | 聚焦窗格描边+发光 | 已实现 | 只有 drop-mode outline：`:5500-5502` |
 | V5 | chip 与宿主一致 | 已实现 | 实测 13px / `rgb(97,102,107)` / 透明 / r8 / h28 / icon14 / w500 |
 | V6 | `+` 按钮 | 已实现 | 28×28 圆形、`--dsw-specific-selector`、打开同一命令列表 |
+| V7 | chrome 图标用宿主同源 SVG | 已实现 | `client.js`：`panel-left-outline/regular` 原样内联（viewBox 0 0 16 16、`M13.5 1.5H2.5C1.94772…` + `M5.5 1.5V14.5`）、28×28 按钮 / 15×15 图标 / `scaleX(-1)`；`…` 不传 className、保留宿主 `size:'sm'`。真机：`▯` `textContent=""`、svg 15×15、盒 28×28；`…` 宿主 svg 16×16、盒 36×28 | 未同屏对比宿主原生 expand 按钮（该 seat 不渲染），基准为宿主 CSS + 实测盒 |
 | I1 | 可见 `▣` 占位 | 已实现 | `IMAGE_SENTINEL='\u25A3'`：`:4065`；`stampImageSlots`：`:4119`；真机 1=`▣`、2=`▣ ▣` |
 | I2 | 54×54 chip 且计数相等 | 已实现 | chip 容器 `.dsh-cli-pastes`：`:5749`；渲染 `:8524-8534`；`paste-img` 高 48px `:5753` |
 | I3 | 发送后三模式 | 已实现 | native `renderThumbs`：`:7763`；cards `:7974` `:8145`；log `[图片 N 张]`：`:7674` |
@@ -186,7 +188,7 @@
 | Ac2 | 双入口各验一次 | 本环境不可达 | 审计只跑侧栏入口；顶部入口不可达 |
 | Ac3 | 断言同批同步 | 已实现 | 1.0.30/1.0.31 同批改 `test/**` + `scripts/verify-render.mjs` |
 
-**统计：已实现 51 条；部分 2 条（L2、V1）；未实现 0 条（）；未验证 2 条（I5、I8）；本环境不可达 2 条（A3、Ac2）。合计 57 条。**
+**统计：已实现 52 条；部分 2 条（L2、V1）；未实现 0 条（）；未验证 2 条（I5、I8）；本环境不可达 2 条（A3、Ac2）。合计 58 条。**
 
 ## 11. 与现有文档的对照表
 
@@ -200,7 +202,7 @@
 | L11 | DETAIL.md:9（"switched from the pane header"） | **冲突** | 模式切换已移到状态行最右（版本号右侧）；建议更新。 |
 | L1 | README.md:241 "A path click does not open the right rail … preview happens in-panel" | 已实现 | 文件卡片点击现在走"让出 + 原生右栏"；面板内预览只保留给行内路径链接；建议区分两条路径。 |
 | L9 | CHANGELOG 1.0.29 条目（让出焦点才能出右栏） | 已实现 | 与本文件一致，可互引。 |
-| L9b | home=conversation：`▯` 原地开右栏、CLI 不卸载 | 部分 | `client.js`：`homeRequested()`/`HOME`、`main.conversation` 注册（`priority:-1`）、`HomePanel` 写 `data-cli-active-panel`、`▯` 与文件卡片在 `HOME==='conversation'` 分支直接 `layout.openRightbar`。真机（53421）：`cliRoots 1→1`、`data-cli-active-panel="null"`、`▯` 打开后 `[data-rightbar-col]` 宽 **648**、再点收起为 0、CLI 全程未卸载；默认 panel 模式 `cliRoots 1→0`、右栏 648（handover 未变） | 右栏内容 `visibleDesc=4`（空面板；页面内无法调 `sidebarRight.openResourceIn` 造文件资源）；`data-native-embed=fallback`（conversation 槽无 embed kit，回落 renderNative，无递归）；panel 模式 `activePanelId` 未采集（dataset 仅 conversation 模式写入） |
+| L9b | home=conversation：`▯` 原地开右栏、CLI 不卸载 | 已实现 | `client.js`：`homeRequested()`/`HOME`、`main.conversation` 注册（`priority:-1`）、`HomePanel` 写 `data-cli-active-panel`、`▯` 与文件卡片在 `HOME==='conversation'` 分支直接 `layout.openRightbar`。真机（53421）：`cliRoots 1→1`、`data-cli-active-panel="null"`、`▯` 打开后 `[data-rightbar-col]` 宽 **648**、再点收起为 0、CLI 全程未卸载；默认 panel 模式 `cliRoots 1→0`、右栏 648（handover 未变） | 右栏内容 `visibleDesc=4`（空面板；页面内无法调 `sidebarRight.openResourceIn` 造文件资源）；`data-native-embed=fallback`（conversation 槽无 embed kit，回落 renderNative，无递归）；panel 模式 `activePanelId` 未采集（dataset 仅 conversation 模式写入） |
 | L2/L4b | AGENTS.md「已知限制：窗格拖拽重排」 | **冲突** | AGENTS 把它列为"宿主无通道、别去修"；本文件 L2 要求网格化。AGENTS 由主线程维护，需主线程裁决。 |
 | I3 | RENDER-SPEC.md 图片章节（三模式均为 120px 缩略图） | 已实现 | log 模式 1.0.30 起是文字 `[图片 N 张]`；建议在 SPEC 中注明 log 例外。 |
 | V5/V6 | RENDER-SPEC.md D-xx 视觉条目 | 已覆盖 | 数值一致（13px/28px/8 圆角）。 |

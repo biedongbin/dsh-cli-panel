@@ -1,3 +1,12 @@
+## 1.0.49 · chrome 宿主图标 + conversation 模式嵌入（V7/L9b）（2026-12-12）
+
+- **图标**：`▯` 改为宿主同源 SVG——数据取自 asar `dsh-web-frontend/dist/assets/index-Ciz7DZxv.js` 的 `panel-left-outline/regular`（`viewBox="0 0 16 16"`、`stroke-width 1`、两条 path：`M13.5 1.5H2.5C1.94772…` 矩形 + `M5.5 1.5V14.5` 分隔线），按宿主 `ExpandButton.module.css` 以 **28×28 按钮 / 15×15 图标 / `scaleX(-1)` 镜像**渲染；按钮文本 `textContent === ""`。`…` 去掉我们的 `className`，保留宿主 `size:'sm'`，宿主 Button 自有度量（实测 36×28，svg 16×16）。
+- **conversation 模式嵌入**：根因是 `main.conversation` 注册未声明 session 子槽，slot kit 不注入 `SessionProvider`，嵌入判定失败回落 `renderNative`。补上 `children: { 'cli.embed.scope': { kind:'single', scope:'session' } }` 后，`?cliHome=conversation` 实测 `embed=1`、`data-native-embed="host"`、**无 recursive render**、无 fallback 日志；`▯` 打开右栏后 `cliRoots 1→1`、右栏宽 **648**。
+- **回归**：`Esc` 关 picker 且焦点回 TEXTAREA；宿主 contenteditable 可见数 0、我们的 composer = 1、聚焦窗格 = 1；panel 模式 `▯` 仍是 handover（cliRoots 1→0、右栏 648）。
+- **断言**：新增 `N3: the chrome icons are host svg paths, not text glyphs`；render 494 → **495**，合计 **1,397**。
+- **未完成**：未找到宿主原生头部 `[data-sidebar-right-expand]` 按钮做同屏尺寸对比（conversation 模式下该 seat 不渲染），尺寸基准用的是宿主 CSS 与实测盒；截图 `/tmp/fin49-icons.png`。
+- 提交：`style: draw the chrome icons with the host glyphs`（不 push、不发 tag）。
+
 ## 1.0.48 · home=conversation 探针（L9b）（2026-12-12）
 
 - **开关**：`localStorage['dsh-cli.home'] === 'conversation'` 或 URL `?cliHome=conversation`；默认 off，面板行为与 1.0.47 完全一致。`homeRequested()` / `HOME` / `HOME_STATE` 位于 `client.js:10196-10220` 附近。

@@ -5392,7 +5392,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.48'
+    const VERSION = '1.0.49'
 
     // ---------------------------------------------------------------------- css
 
@@ -5607,13 +5607,17 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 /* L8/N1/N2: one view-level chrome at the top-right corner. It is outside the
    per-pane map, so the host factories get exactly one instance at any pane
    count. The right side of the first row is free (tabs are left-aligned). */
-.dsh-cli-chrome { position: absolute; top: 2px; right: 12px; z-index: 20; display: flex; align-items: center; gap: 6px; pointer-events: none; }
+.dsh-cli-chrome { position: absolute; top: 6px; right: 8px; z-index: 20; display: flex; align-items: center; gap: 2px; pointer-events: none; }
 .dsh-cli-chrome > * { pointer-events: auto; }
-.dsh-cli-chrome-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px;
-  border: 1px solid var(--dcli-border); border-radius: 6px; background: var(--dcli-surface); color: var(--dsw-alias-label-secondary);
-  font: inherit; font-size: 12px; cursor: pointer; }
+/* Host metrics: the compact ghost Button is 28px wide with no padding and no
+   border; the glyph is the host's own 16x16 outline icon drawn at 15x15. */
+.dsh-cli-chrome-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
+  border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; cursor: pointer; }
 .dsh-cli-chrome-btn:hover { background: var(--dsw-alias-bg-layer-1, #f5f6f8); color: var(--dsw-alias-label-primary); }
-.dsh-cli-chrome-btn[aria-pressed="true"] { color: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }
+.dsh-cli-chrome-btn[aria-pressed="true"] { color: var(--dsw-alias-brand-primary); }
+.dsh-cli-chrome-btn svg { width: 15px; height: 15px; }
+/* The host rightbar entry uses the left sidebar's panel icon mirrored. */
+.dsh-cli-chrome-mirror svg { transform: scaleX(-1); }
 .dsh-cli-panes-grid { display: grid; align-content: stretch; grid-template-columns: repeat(var(--dsh-grid-cols, 1), minmax(0, 1fr)); grid-template-rows: repeat(var(--dsh-grid-rows, 1), minmax(0, 1fr)); overflow: hidden; }
 .dsh-cli-panes-grid > .dsh-cli-pane { min-width: 0; min-height: 0; max-width: none; max-height: none; }
 .dsh-cli-panes-grid > .dsh-cli-pane-splitter { display: none !important; }
@@ -14078,7 +14082,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           ? kit.renderFactorySlot('contextMenu.button', {
             target: { kind: 'sessionHeader', value: { sessionId: chromeSession } },
             label: t('chrome.more'),
-            className: 'dsh-cli-chrome-btn',
             size: 'sm',
           })
           : null
@@ -14154,15 +14157,27 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             setCapNotice(t('chrome.rightbarFailed'))
           }
         }
+        // Host glyph, verbatim from the renderer icon table
+        // (`panel-left-outline/regular`, viewBox 0 0 16 16, stroke 1, mirrored
+        // by the host's own ExpandButton CSS).
         chromeNodes.push(h('button', {
           key: 'rightbar',
           type: 'button',
-          className: 'dsh-cli-chrome-btn dsh-cli-chrome-rightbar',
+          className: 'dsh-cli-chrome-btn dsh-cli-chrome-mirror dsh-cli-chrome-rightbar',
           title: t('chrome.rightbar'),
           'aria-label': t('chrome.rightbar'),
           'aria-pressed': rightbarOpen ? 'true' : 'false',
           onClick: toggleRightbar,
-        }, '▯'))
+        }, h('svg', {
+          xmlns: 'http://www.w3.org/2000/svg',
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          strokeWidth: '1',
+          'aria-hidden': true,
+        }, [
+          h('path', { key: 'rect', d: 'M13.5 1.5H2.5C1.94772 1.5 1.5 1.94772 1.5 2.5V13.5C1.5 14.0523 1.94772 14.5 2.5 14.5H13.5C14.0523 14.5 14.5 14.0523 14.5 13.5V2.5C14.5 1.94772 14.0523 1.5 13.5 1.5Z', stroke: 'currentColor' }),
+          h('path', { key: 'divider', d: 'M5.5 1.5V14.5', stroke: 'currentColor' }),
+        ])))
         return h('div', { className: 'dsh-cli-view' }, [
           h('div', { key: 'chrome', className: 'dsh-cli-chrome' }, chromeNodes),
           h('div', {
@@ -14488,7 +14503,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         try {
           const dispose = ctx.slots.inject('main.conversation', () => {
             try {
-              homeConversationDispose = ctx.slots.register({ name: 'main.conversation', priority: -1 }, HomePanel)
+              homeConversationDispose = ctx.slots.register({
+                name: 'main.conversation',
+                priority: -1,
+                // The kit only carries `SessionProvider` when the entry declares a
+                // session-scope child; without it the embed falls back to renderNative.
+                children: { 'cli.embed.scope': { kind: 'single', scope: 'session' } },
+              }, HomePanel)
             } catch (error) {
               homeFallback(error)
               return () => {}

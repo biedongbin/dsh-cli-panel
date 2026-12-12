@@ -2576,10 +2576,19 @@ expect('L2: empty cells render an add button',
   (emptyCellHtml.match(/class="dsh-cli-grid-empty"/g) || []).length === 3
   && emptyCellHtml.includes('dsh-cli-pane-pick'))
 
+// 1.0.49: the chrome draws host glyphs instead of text characters.
+expect('N3: the chrome icons are host svg paths, not text glyphs',
+  !SRC.includes("}, '▯'))")
+  && SRC.includes("viewBox: '0 0 16 16'")
+  && SRC.includes('M13.5 1.5H2.5C1.94772 1.5 1.5 1.94772 1.5 2.5V13.5')
+  && SRC.includes('M5.5 1.5V14.5')
+  && SRC.includes('dsh-cli-chrome-mirror')
+  && SRC.includes("size: 'sm'"))
+
 // 1.0.48: the opt-in conversation seat.
 expect('P1: home=conversation mounts the cli in the host conversation seat',
   SRC.includes("localStorage.getItem('dsh-cli.home')")
-  && SRC.includes("name: 'main.conversation', priority: -1")
+  && SRC.includes("name: 'main.conversation'") && SRC.includes('priority: -1')
   && SRC.includes('[dsh-cli-panel] home: fallback to panel')
   && SRC.includes("if (HOME === 'conversation') {")
   && SRC.includes('data-cli-active-panel'))
@@ -2592,7 +2601,7 @@ expect('P1: Esc closes the pane picker and restores focus',
   && SRC.includes("document.querySelector('.dsh-cli-pane textarea')")
   && SRC.includes('target.focus()'))
 expect('P1: the view chrome never swallows pane clicks',
-  SRC.includes('gap: 6px; pointer-events: none; }')
+  SRC.includes('gap: 2px; pointer-events: none; }')
   && SRC.includes('.dsh-cli-chrome > * { pointer-events: auto; }')
   && SRC.includes('padding: 0 64px 0 8px;'))
 
