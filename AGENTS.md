@@ -74,6 +74,7 @@ npm run check          # 语法 + 冒烟 + Host 冒烟 + 纯核心 + 注册表 +
 scripts/audit.sh 52050 # 隔离实例真机验证，打印带 token 的 URL
 node scripts/verify-history.mjs --port 52050 --token <token>  # 真浏览器验 Ctrl+R 历史过滤（13 项断言，失败非零退出）
 node scripts/verify-settings.mjs --port 53501 --token <token> --sessions <DSH_HOME>/sessions  # 设置页 S1–S10（含遮罩+真实鼠标开通 CLI 的 bootCli）
+node scripts/verify-input.mjs --port 53531 --token <token> --sessions <DSH_HOME>/sessions  # P0：Enter 排队/连按/换行 + Ctrl+R 过滤子会话
 node scripts/verify-render.mjs --port 52050 --token <token>   # 真浏览器验渲染验收 A/B/C/D/E 共 23 条 + F1–F4 共 4 条 + G1–G6 共 6 条 + H1–H3 共 3 条 + I1–I3 共 3 条 + J1–J2 共 2 条 + K1–K5 共 5 条 + L1 共 1 条 + M1–M3 共 3 条 + N1–N3 共 3 条 + O1–O3 共 3 条（侧栏 host/cli/host）+ P1 共 1 条（/status 在 600px 窗口内滚动），合计 57 条（失败非零退出）
 ```
 

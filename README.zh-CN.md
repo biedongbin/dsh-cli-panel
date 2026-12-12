@@ -258,6 +258,7 @@ npm run check                                              # 语法 + 冒烟 + �
 scripts/audit.sh 52050                                     # 起隔离实例，打印带 token 的 URL
 node scripts/verify-history.mjs --port 52050 --token <tok>  # 真浏览器：Ctrl+R 保留真人输入、滤掉宿主通知
 node scripts/verify-settings.mjs --port 52050 --token <token>   # 设置页 10 项验收（S1–S10，含真实鼠标开通配方）
+node scripts/verify-input.mjs --port 52050 --token <token>   # 输入与历史：Enter 排队/连按/换行、Ctrl+R 隐藏子会话（P0）
 node scripts/verify-render.mjs --port 52050 --token <tok>   # 真浏览器：57 条，含侧栏开关的 O1–O3 与 /status 的 P1
 ```
 

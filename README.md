@@ -258,6 +258,7 @@ npm run check                                              # syntax + smoke + ho
 scripts/audit.sh 52050                                     # isolated instance, prints a token URL
 node scripts/verify-history.mjs --port 52050 --token <tok>  # real browser: Ctrl+R keeps human prompts, drops host notices
 node scripts/verify-settings.mjs --port 52050 --token <token>   # 设置页 10 项验收（S1–S10，含真实鼠标开通配方）
+node scripts/verify-input.mjs --port 52050 --token <token>   # 输入与历史：Enter 排队/连按/换行、Ctrl+R 隐藏子会话（P0）
 node scripts/verify-render.mjs --port 52050 --token <tok>   # real browser: 56 checks incl. O1-O3 for the sidebar switch
 ```
 

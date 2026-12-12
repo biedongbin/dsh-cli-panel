@@ -166,13 +166,13 @@
 | H3 | 选中行内联全文 | 已实现 | active 走原始文本 `:3612-3614`；CSS `:5925` |
 | H4 | 去重 + 丢纯命令 | 已实现 | `:9941` `:10006-10012`；slash 过滤 |
 | H5 | 顶部计数 | 已实现 | `title()`：`:3570-3576` |
-| H6 | 键位 | 已实现 | keys 块 `:3634-3680`；提示 `:12072/12457` |
+| H6 | 键位 | 已实现 | keys 块 `:3634-3680`；提示 `:12072/12457`；真机（verify-input，53531）：单次 Enter 后 host user 行 `0→2` 且 textarea 清空；连按 3 次只 `+1`；`newline` 模式 host 行不变且 textarea 含换行 |
 | H7 | 选中行视觉 | 已实现 | CSS `:5918-5922`（`--dcli-surface-2` = `#f6f7f9`） |
 | H8 | 连按 ↓ 不出界 | 已实现 | `revealActiveRow`：`:3318`；审计 `outside=0` |
 | K1 | 强度菜单方向键 | 已实现 | `effortKeysFree` 提前返回：`:11360` |
 | K2 | Ctrl+Tab 切会话 | 已实现 | 全文件 `Ctrl+Tab` 0 命中 |
 | K3 | `!` shell | 已实现 | `/shell on|
-| K4 | 固定键位 | 已实现 | `KEY_SPECS` 21 行 |
+| K4 | 固定键位 | 已实现 | `KEY_SPECS` 21 行；P0：Enter 默认发送（仅显式 `newline` 关闭）、拒发恢复草稿（`setDraft(rawDraft)` ×3 路径） |
 | N1 | `…` 宿主同一菜单 | 已实现 | 无 `…` 按钮/菜单 |
 | N2 | `▯` 打开右栏 | 已实现 | 无 `▯` 按钮；右栏调用见 `:10684` |
 | N3 | 文件卡片走 rightbarAddress | 已实现 | `CORE.rightbarAddress`：`:4096`；卡片 `:10643`；OPEN.file `:13857` |
@@ -264,3 +264,14 @@ _本文件由实现侧按 `fdd8b27` 逐条核对生成；标注"未验证/部分
 | S7 | 即时项：showStats / enterBehavior / showThumbs | 部分 | showStats：false→`.dsh-cli-statline=0`、true→`1`；Enter=newline：textarea 含换行（`hasNewline:true`）；showThumbs：chip 可见数 `2 → 0 → 6`（恢复真值应为 2，实测 6：跨 reload 的草稿粘贴累积，**测量口径需修正**） | showThumbs 恢复态读数待重测 |
 | S8 | 多窗格只让聚焦窗格进设置页 | 已实现 | 真机：2 窗格点第二个 pane 的设置 → `.dsh-cli-settings` 节点数 **1**、panes 2 | — |
 
+
+
+## 13. P0：Enter 发送与 Ctrl+R 过滤（真机）
+
+`scripts/verify-input.mjs`（audit57，端口 53531，`input spec: 5/5 passed`）。
+
+| 编号 | 需求 | 状态 | 证据 | 备注 |
+| --- | --- | --- | --- | --- |
+| P0-1 | Enter 在默认设置下必须发送；连按不得重复入队；`newline` 只换行 | 已实现 | 单次 Enter：host user 行 `0→2`（一条消息渲染成 userRow+userStack）、`textarea=""`；连按 3 次：`delta=1`；`newline`：`unchanged=true`、`hasNewline=true` | 隔离环境未跑模型，按"消息移出 composer + host 行数"计发送 |
+| P0-1b | 拒发（`face.prompt/command` 返回 `ok:false` 或抛错）不得清草稿 | 已实现 | `submit()` 三条失败路径 `setDraft(rawDraft)`（+ `setPastes(activePastes)`）；断言 `P0: a rejected send keeps the draft` | 真机拒发分支难造，未取独立读数（代码+断言） |
+| P0-2 | `Ctrl+R` 不得出现 `origin==='subagent'` 会话的提示词 | 已实现 | 浮层真实行选择器 **`.dsh-cli-hist button`**；`total=4`、`agent=0`；正常条目示例：`[12-12 20:22]hello-one`、`[12-12 20:20]你在修了吗？…`、`[12-12 19:23]帮我彻底卸载9touer…`；过滤在 `historyEntries()` 合并前按 `sessions.list.byId[hit.sessionId].origin` | 过滤前条数未取（同一构建内无法回放旧分支），以"当前条数 + agent 命中数 0"表述 |
