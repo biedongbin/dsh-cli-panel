@@ -1,3 +1,11 @@
+## 1.0.65 · 顶部 CLI 定性为「按设计简化」（2026-12-13）
+
+- **用户决定**：顶部 CLI（`conversation.view`）**有意保持简化**，不做统一、不再规划统一。完整能力（视图级 `…`/`▯`、3×3 网格、拖放分屏、右侧栏）只在侧栏面板入口（`main`→`GuardedPanel`→`CliMulti`）。
+- **REQUIREMENTS**：§0 状态词表新增 `按设计简化`（有意与主入口不同，非缺陷）；`A3` 状态改为 `按设计简化`，判据改为「顶部入口不得出现 `.dsh-cli-chrome` 与 `.dsh-cli-panes-grid`」；`Ac2` 同步改为能力差异是设计选择。
+- **README / README.zh-CN**：入口说明补一句「对话视图里的 CLI 标签是有意简化的视图；多窗格/宿主按钮/右侧栏只在侧边栏面板入口」。
+- **静态核对**：`CliView` 的返回树是 `CliBoundary→CliPanel`（无 chrome/网格）；`className:'dsh-cli-chrome'` 仅出现在 `CliMulti` 视图根，`dsh-cli-panes-grid` 仅由 `CliMulti` 的 panes 容器拼接。
+- 只改文档；提交：`docs: mark the top entry as the simplified view by design`（不 push、不发 tag）。
+
 ## 1.0.63 · 右栏交接定时器可取消 + 样式上提 + 死 CSS + 去掉每窗格轮询（2026-12-12）
 
 - **BUG1 右栏交接定时器**：新增模块级 `RIGHTBAR_REVEAL { gen, handles }` + `cancelRightbarReveal()` + `scheduleRightbarReveal()`（每次交接先 `clearTimeout` 上一批、`gen` 递增，回调里 `if (gen !== RIGHTBAR_REVEAL.gen) return`）；`openCardInRightbar` 与 chrome `toggleRightbar` 的两次 `setTimeout(reveal, 500/1500)` 全部改走它。**有意没有在组件卸载时取消**：panel 模式的交接会先 `uiWorkspace.openSession()` 让 CLI 卸载，卸载 cleanup 会把这次交接自己的 500/1500 定时器清掉（实测右栏宽度停在 0）；改为仅由"下一次交接"取消上一批 + 代际守卫，陈旧回调仍不会串会话。

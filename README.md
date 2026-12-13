@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="release v1.0.64" src="https://img.shields.io/badge/release-v1.0.64-blue?style=flat-square">
+  <img alt="release v1.0.65" src="https://img.shields.io/badge/release-v1.0.65-blue?style=flat-square">
   <img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
   <img alt="1,444 test assertions" src="https://img.shields.io/badge/tests-1444%20assertions-brightgreen?style=flat-square">
   <img alt="platform macOS" src="https://img.shields.io/badge/platform-macOS-lightgrey?style=flat-square">
@@ -36,7 +36,7 @@ It is a real, iterated plugin: 1.0.0 is the first public release and corresponds
   <img src="docs/assets/demo.gif" alt="dsh-cli-panel demo: prompt, markdown table and code copy, Ctrl+R history search, / palette, ? key sheet, cards/log/native modes" width="900">
 </p>
 
-A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.64`.
+A prompt answered with a markdown table and a framed code block, `Ctrl+R` reverse history search filtered to `sleep`, the `/` palette, the `?` shortcut sheet, then a walk through the cards, log and native transcript modes. Captured on an isolated DSH instance at 1440×900 and cropped to the panel, **sampled at ~10 fps from real screenshots — it is a frame sequence, not a screen recording**; the model wait between send and reply is cut out. The status line in the clip reads `v6.15.4` because it was captured during the 6.15.4 internal iteration; this release stamps `v1.0.65`.
 
 | Cards mode | Log mode |
 | --- | --- |
@@ -62,7 +62,7 @@ Cards and log are projections of one row model (`buildRows`); native is the host
 
 ### Panes and splits, up to 3×3
 
-- The panel is a full-window surface reachable from four entries: the sidebar **CLI** row, the `>_` button in a conversation header, the **CLI** tab in a conversation view, and the main panel.
+- The panel is a full-window surface reachable from four entries: the sidebar **CLI** row, the `>_` button in a conversation header, the **CLI** tab in a conversation view, and the main panel. The **CLI tab in a conversation view is a deliberately simplified view**: transcript, input, overlays and settings only; multi-pane layouts, the host chrome buttons (`…`/`▯`) and the right sidebar live in the sidebar panel entry.
 - Drag a session tab to a pane edge to split; drag the splitter to resize. The pane limit is **9** (a 3×3 grid); stacked and side-by-side splits are both supported.
 - Every pane owns its own tab group, active session, transcript mode and draft. Switching, renaming or rewinding a session in one pane does not disturb the others.
 - The `＋` button in the pane bar opens the session picker for that pane; splitting is a drag of a session tab onto a pane edge, and each pane's draft survives page switches, session switches, overlay open/close and splits.
@@ -149,7 +149,7 @@ ln -sfn ~/workspace/dsh-cli-panel ~/.dsh/profiles/desktop/node_modules/dsh-cli-p
 
 > **Reloading the page is not enough.** The client plugin is read once at app start, so a changed `client.js` only appears after a full quit-and-relaunch. If a code change seems to have no effect, this is why.
 
-**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.64` in this release.
+**Verify:** a `CLI` row appears in the sidebar, and the panel's status line shows the build version — `v1.0.65` in this release.
 
 ## Usage
 
@@ -286,7 +286,7 @@ search.js   host-side cross-session search (8 MB cap per file)
 
 | Metric | Value | Source |
 | --- | --- | --- |
-| Release | 1.0.64 | this release |
+| Release | 1.0.65 | this release |
 | Test assertions | **1,444** — core 425, registry 504, render 515 | `npm run check`; render count per `test/render.mjs` |
 | Claude Code parity, slash commands | **65.7 %** (23 of 35 alignable) | parity measurement on 6.9.5 → 6.10.3 |
 | Claude Code parity, shortcuts | **84.6 %** (11 of 13 alignable) | parity measurement on 6.9.5 → 6.10.3 |
