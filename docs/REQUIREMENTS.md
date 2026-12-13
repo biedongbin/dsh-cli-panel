@@ -11,6 +11,10 @@
 
 共 **61** 条需求：A 4 / L 14 / V 7 / I 8 / H 8 / K 5 / N 6 / E 6 / Ac 3。
 
+## 0.1 性能：跨会话搜索（1.0.66）
+
+跨会话搜索（`/api/dsh-cli/search` → `searchSessions`）现在是**时间片化且可取消**的：`decode()` 的帧循环每累计约 6ms `await setImmediate`，进入行扫描前再让出一次；`searchHandler` 用 generation + `shouldAbort` 让新查询取消旧查询，旧响应标记 `x-dsh-cli-stale: 1` 并结束连接。实测（同一查询、`/tmp/dsh-audit91` 会话库、400 文件）：最长连续阻塞 **1409.4ms → 17.6ms**（`''` 路径 284.8 → 18.4ms），总时长 **−5.4% / +2.3% / −5.4%**，三条固定查询（`''`、`the`、`zzxqwv`）的 hits 与 truncated **逐字段一致**。
+
 ## 1. 平台约束（A-xx）
 
 | 编号 | 需求 | 状态 | 判据 |

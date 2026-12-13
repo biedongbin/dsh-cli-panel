@@ -113,7 +113,7 @@ const secondSession = searchHits.filter(hit => hit.sessionId === 'session-2')
 assert(secondSession.length === 3, 'a session is capped at three hits')
 assert(secondSession.map(hit => hit.seq).join(',') === '4,3,2', 'the newest hits come first within a session')
 assert(searchPayload.truncated === false, 'search carries truncated=false')
-const capped = searchSessions('needle', { home: base, maxBytes: 20 })
+const capped = await searchSessions('needle', { home: base, maxBytes: 20 })
 assert(capped.truncated === true, 'search caps bytes and marks truncated')
 
 const tmpFile = path.join(base, 'preview.txt')

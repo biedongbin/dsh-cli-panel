@@ -408,7 +408,10 @@ async function readJsonBody(request, limit = SHELL_BODY_LIMIT) {
 
 // ----------------------------------------------------------------- handlers
 
-function searchHandler(request, response) {
+/** Only the newest search may write: a keystroke invalidates the previous one. */
+let searchGeneration = 0
+
+async function searchHandler(request, response) {
   if (guard(request, response) === true) return
   if (request.method !== 'GET') {
     response.writeHead(405, { allow: 'GET' })
@@ -417,18 +420,49 @@ function searchHandler(request, response) {
   }
   const url = new URL(request.url || '/', 'http://127.0.0.1')
   const query = url.searchParams.get('q') || ''
+  const generation = ++searchGeneration
+  const startedAt = performance.now()
+  let gone = false
+  if (typeof response.on === 'function') {
+    response.on('close', () => {
+      // A normal completion also fires close; only an unfinished response means
+      // the client walked away (the history overlay closes on every keystroke).
+      if (response.writableEnded !== true) gone = true
+    })
+  }
   let hits = []
   let truncated = false
+  let aborted = false
   try {
-    hits = searchSessions(query, { limit: 60, maxFiles: 150 })
+    hits = await searchSessions(query, {
+      limit: 60,
+      maxFiles: 150,
+      shouldAbort: () => gone || generation !== searchGeneration,
+    })
     truncated = hits.truncated === true
+    aborted = generation !== searchGeneration || gone
   } catch (error) {
-    response.writeHead(500, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ ok: false, error: String(error && error.message || error) }))
+    if (gone || generation !== searchGeneration) return
+    if (!response.writableEnded && !response.destroyed) {
+      response.writeHead(500, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ ok: false, error: String(error && error.message || error) }))
+    }
     return
   }
-  response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-  response.end(JSON.stringify({ ok: true, hits, truncated }))
+  if (process.env.DSH_CLI_SEARCH_PROBE === '1') {
+    console.error(`[dsh-cli] search probe ${JSON.stringify({ gen: generation, files: 150, aborts: aborted ? 1 : 0, ms: Math.round(performance.now() - startedAt) })}`)
+  }
+  if (gone) return
+  if (response.writableEnded || response.destroyed) return
+  // A newer search superseded this one: answer it so the HTTP connection does
+  // not stay open, but mark the payload stale so the client can ignore it.
+  const stale = generation !== searchGeneration
+  response.writeHead(200, {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+    ...(stale ? { 'x-dsh-cli-stale': '1' } : {}),
+  })
+  response.end(JSON.stringify({ ok: true, hits, truncated, stale }))
 }
 
 function attachmentHandler(request, response) {

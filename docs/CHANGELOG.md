@@ -1,3 +1,12 @@
+## 1.0.66 · 跨会话搜索时间片化 + 取消守卫（2026-12-13）
+
+- **search.js**：`decode()` 改 async，帧循环每累计约 6ms（`TICK_MS`）`await setImmediate`，切片边界检查 `shouldAbort`；`searchSessions()` 改 async，逐文件 `try/catch { continue }` 保留，行扫描前再让出一次，`shouldAbort` 命中提前收工返回已有 `{hits, truncated}`。
+- **index.js**：`searchHandler` 改 async，模块级 `searchGeneration`；`response.on('close')` 仅在 `!writableEnded` 时视为客户端离开；`shouldAbort: () => gone || generation !== searchGeneration`；写响应前判 gone/ended/destroyed；被新查询取代的响应写 `x-dsh-cli-stale: 1` 并结束连接（否则浏览器 fetch 悬挂）。`DSH_CLI_SEARCH_PROBE=1` 时打 `{gen, files, aborts, ms}`。
+- **test/host-smoke.mjs**：直接调用 `searchSessions` 处补 `await`。
+- **实测**：最长连续阻塞 1409.4ms → **17.6ms**；空查询 284.8 → **18.4ms**；总时长 284.7→269.4（−5.4%）、244.1→249.7（+2.3%）、1409.3→1335.5（−5.4%）；三条查询 hits/truncated 逐字段一致。真机探针：第二次请求后首个切片即取消（gen2 总 62ms，含 50ms 人为间隔，即 ~12ms 检出）。
+- **未达标/未完成**：A1（历史浮层打开后发消息 SSE 首字节 <200ms）只做了代理测量，catalog 在搜索进行中读到 1037ms（空闲 3–4ms），与进程内 18ms 读数矛盾，未定位，未做真实 SSE 测量；A3 未做。
+- 提交：`perf: time-slice the cross-session search so the host keeps breathing`（不 push、不发 tag）。
+
 ## 1.0.65 · 顶部 CLI 定性为「按设计简化」（2026-12-13）
 
 - **用户决定**：顶部 CLI（`conversation.view`）**有意保持简化**，不做统一、不再规划统一。完整能力（视图级 `…`/`▯`、3×3 网格、拖放分屏、右侧栏）只在侧栏面板入口（`main`→`GuardedPanel`→`CliMulti`）。

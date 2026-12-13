@@ -104,7 +104,11 @@ function sessionFiles(root, maxFiles) {
 
 const FRAME_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
 
-function decode(path, maxBytes) {
+/** Yield the event loop when one frame loop has held it for a slice. */
+const TICK_MS = 6
+const tick = () => new Promise(resolve => setImmediate(resolve))
+
+async function decode(path, maxBytes, shouldAbort) {
   const buffer = readFileSync(path)
   // Session logs concatenate one zstd frame per append, so a single
   // decompress call only yields the first append. Walk the frames instead.
@@ -116,7 +120,15 @@ function decode(path, maxBytes) {
   let bytes = 0
   let truncated = false
   let pos = 0
+  let sliceStarted = performance.now()
   while (pos < buffer.length) {
+    // Time-slice the frame loop: a single 8MB session log can hold hundreds of
+    // frames, and decompressing all of them back-to-back blocks the Host.
+    if (performance.now() - sliceStarted >= TICK_MS) {
+      await tick()
+      sliceStarted = performance.now()
+      if (typeof shouldAbort === 'function' && shouldAbort() === true) return { text: parts.join('\n'), truncated: true, aborted: true }
+    }
     const start = buffer.indexOf(FRAME_MAGIC, pos)
     if (start < 0) break
     const next = buffer.indexOf(FRAME_MAGIC, start + 4)
@@ -173,7 +185,7 @@ function finish(hits, truncated) {
  * @param {{limit?: number, perSession?: number, maxFiles?: number, sinceDays?: number, maxBytes?: number, home?: string}} [options]
  * @returns {Array<{sessionId: string, cwd: string, text: string, seq: number, at: number, sourceKind: string|null}> & {truncated: boolean}}
  */
-export function searchSessions(query, options = {}) {
+export async function searchSessions(query, options = {}) {
   const needle = String(query || '').trim().toLowerCase()
   const limit = options.limit > 0 ? options.limit : 60
   // A few hits per session, newest first: the newest may be an injected
@@ -187,16 +199,23 @@ export function searchSessions(query, options = {}) {
   const root = join(home, 'sessions')
   const hits = []
   let truncated = false
+  const shouldAbort = typeof options.shouldAbort === 'function' ? options.shouldAbort : null
   for (const file of sessionFiles(root, maxFiles)) {
     if (file.mtime && file.mtime < since) continue
+    if (shouldAbort !== null && shouldAbort() === true) return finish(hits, truncated)
     let text = ''
     try {
-      const decoded = decode(file.path, maxBytes)
+      const decoded = await decode(file.path, maxBytes, shouldAbort)
       text = decoded.text
       if (decoded.truncated) truncated = true
+      if (decoded.aborted === true) return finish(hits, truncated)
     } catch {
       continue
     }
+    // Yield once before the line scan too: a large decoded log can be tens of
+    // MB of text and JSON.parse per line is the other blocking segment.
+    await tick()
+    if (shouldAbort !== null && shouldAbort() === true) return finish(hits, truncated)
     const metaCwd = cwdFromMetadata(text)
     const found = []
     for (const line of text.split('\n')) {
