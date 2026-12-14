@@ -1,3 +1,11 @@
+## 1.0.71 · 点运行中指示器里的子智能体在 CLI 内打开（L12a）（2026-12-14）
+
+- **根因**：`RunningChip` 行点击调 `uiWorkspace.openSession(id)`（宿主主视图导航），CLI 因此被卸载（`cliRoots 1→0`）。
+- **修法**：`CliMulti` 新增 `openAgentInPane(id, {native})` 经 `ChipPanel.onOpenAgentSession` 下传；默认**不导航**：已在某 pane → `claim(key,id)` 聚焦并激活；未打开 → `ensureGlobalSession(id)`（`CORE.tabsAppend` 全局上限）→ 聚焦 pane `claim` 追加（`caps.paneTabs` 内）→ 已满则 `addPaneAt` 新建窗格（`layout.panes` 与 `CORE.PANE_MAX` 内）→ 否则 `setCapNotice` 复用现有文案。`⌘/Ctrl+点击` 保留 `uiWorkspace.openSession`。popover 点行后收起并 `restoreComposerFocus('agent', pane textarea)`。
+- **真机（53671）**：点第 1 行后 `cliRoots=1`（改前 0）、tabs 1→2、active tab 内容为该子会话「用户请求两项：parent实现开机…」；重复点同行为 tabs 仍 2；`paneTabs=2` 时第二次新会话 pane 1→2；`layout.panes=1` 时 pane 不增且提示「最多 3 行 × 3 列（9 个窗格），本次拖放已拒绝」；popover 收起（0）。
+- **断言**：新增 `L12a: clicking an agent row opens it inside a cli pane`；render 519→**520**（合计 1,449）。
+- 提交：`fix: open a subagent conversation inside the cli panes`（不 push、不发 tag）。
+
 ## 1.0.70 · 运行中 chip 补全子会话 tok/用时（2026-12-14）
 
 - **根因**：历史会话的 `subagentCatalog` 先于子会话投影生成，`projectionsBySession[child].values.tokenUsage/subagentTiming` 为空，popover 行只有 label/name/mode。

@@ -5559,7 +5559,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.70'
+    const VERSION = '1.0.71'
 
     // ---------------------------------------------------------------------- css
 
@@ -8646,6 +8646,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     /** L12: running subagents / background jobs / live shell, one chip. */
     function RunningChip(props) {
       const { t, ctx, sessionId, local } = props
+      const onOpenAgentSession = typeof props.onOpenAgentSession === 'function' ? props.onOpenAgentSession : null
       const life = useAlive()
       const [catalog, setCatalog] = React.useState([])
       const [childValues, setChildValues] = React.useState({})
@@ -8802,7 +8803,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             const label = String(row.label || row.name || row.id)
             const sub = [row.name && row.name !== label ? row.name : '', row.mode || '', msText(child.timing)].filter(Boolean).join(' · ')
             const tokens = tokOf(child.usage)
-            return h('div', { key: row.id, className: 'dsh-cli-runrow', onClick: () => openSession(row.id) }, [
+            return h('div', { key: row.id, className: 'dsh-cli-runrow', onClick: event => {
+              const native = Boolean(event && (event.metaKey === true || event.ctrlKey === true))
+              if (onOpenAgentSession !== null) onOpenAgentSession(row.id, { native })
+              else openSession(row.id)
+              setOpen(false)
+            } }, [
               h('span', { key: 'd', className: `dsh-cli-rundot${child.running ? ' is-live' : ''}` }),
               h('span', { key: 'm', className: 'dsh-cli-runmain' }, [
                 h('div', { key: 'l', className: 'dsh-cli-runlabel' }, label),
@@ -8829,6 +8835,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           catalog.length === 0 && liveJobs.length === 0 && shellRows.length === 0
             ? h('div', { key: 'empty', className: 'dsh-cli-runempty' }, t('run.empty'))
             : null,
+          h('div', { key: 'native-hint', className: 'dsh-cli-runempty' }, t('run.nativeHint')),
         ]) : null,
       ])
     }
@@ -12477,7 +12484,14 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               composerStyle,
               mode,
               onSelectMode: selectMode,
-              runningChip: h(RunningChip, { key: 'run', t, ctx, sessionId, local }),
+              runningChip: h(RunningChip, {
+                key: 'run',
+                t,
+                ctx,
+                sessionId,
+                local,
+                onOpenAgentSession: props.onOpenAgentSession,
+              }),
             }),
             composerStyle === 'v1' && settings['input.showStats'] === true
               ? h(StatusLine, { key: 'statline-in', t, mode, onSelectMode: selectMode, modeSwitch: false })
@@ -12923,6 +12937,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'run.shell': 'shell command',
         'run.title': 'Running work',
         'run.empty': 'No subagents are running',
+        'run.nativeHint': '⌘ click opens the native view',
         'cmd.homeStatus': 'home: {mode} (panel is the default; reload after changing)',
         'cmd.homeSet': 'home set to {mode} — reload to apply',
         'cmd.homeUsage': 'usage: /home conversation|panel',
@@ -13369,6 +13384,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'run.shell': 'shell 命令',
         'run.title': '运行中的工作',
         'run.empty': '没有正在运行的子智能体',
+        'run.nativeHint': '⌘ 点击在原生视图中打开',
         'settings.termKeys': '↑↓ 选择  ←→ 调整  Enter 打开  Esc 返回',
         'settings.searchPlaceholder': '搜索设置…',
         'settings.clamped': '已按上限 {value} 生效',
@@ -14610,6 +14626,56 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }
         }
         const addTab = (key, id) => claim(key, id)
+        /** Ensure the session exists in the global tab list before a pane can
+            take it; returns false (with the global-cap notice) when refused. */
+        const ensureGlobalSession = id => {
+          if (TABS.list.includes(id)) return true
+          const result = CORE.tabsAppend(TABS.list, id, settingsValues()['caps.totalTabs'])
+          if (result.capped === true) {
+            setCapNotice(t('panel.tabsCapped', { max: settingsValues()['caps.totalTabs'] }))
+            return false
+          }
+          if (result.added !== true) return false
+          TABS.list = result.list
+          touchTabs()
+          return true
+        }
+        /** L12a: open a subagent conversation INSIDE the cli panes. A plain
+            click reuses an existing tab, appends to the focused pane, opens a
+            new pane when that pane is full, and only the native shortcut hands
+            over to the host conversation (uiWorkspace.openSession). */
+        const openAgentInPane = (id, options) => {
+          if (typeof id !== 'string' || id === '') return
+          if (options && options.native === true) {
+            try {
+              const ui = serviceOf(ctx, 'uiWorkspace')
+              if (ui && typeof ui.openSession === 'function') ui.openSession(id)
+            } catch { /* host may be disposed */ }
+            return
+          }
+          const existing = panes.find(pane => Array.isArray(pane.tabs) && pane.tabs.includes(id))
+          if (existing) {
+            claim(existing.key, id)
+            restoreComposerFocus('agent', `.dsh-cli-pane[data-pane-key="${existing.key}"] textarea`)
+            return
+          }
+          if (!ensureGlobalSession(id)) return
+          const paneCap = settingsValues()['caps.paneTabs']
+          const focusedKey = PANE_OF_PANEL.get(focusedPanelId) || (panes[0] ? panes[0].key : null)
+          const target = panes.find(pane => pane.key === focusedKey) || panes[0]
+          if (target && (Array.isArray(target.tabs) ? target.tabs.length : 0) < paneCap) {
+            claim(target.key, id)
+            restoreComposerFocus('agent', `.dsh-cli-pane[data-pane-key="${target.key}"] textarea`)
+            return
+          }
+          const maxPanes = Math.min(CORE.PANE_MAX, settingsValues()['layout.panes'])
+          if (panes.length < maxPanes) {
+            addPaneAt(panes.length, id)
+            restoreComposerFocus('agent', '.dsh-cli-pane:last-child textarea')
+            return
+          }
+          setCapNotice(t('panel.splitCapped', { max: maxPanes }))
+        }
         const dropTab = (key, id) => update(key, pane => {
           const tabs = pane.tabs.filter(item => item !== id)
           return { tabs, active: tabs.includes(pane.active) ? pane.active : tabs[0] }
@@ -14863,6 +14929,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               onSplit: (id, side) => splitAt(pane.key, id, side),
               onSession: id => claim(pane.key, id),
               onSwitch: id => claim(pane.key, id),
+              onOpenAgentSession: openAgentInPane,
             }))]))
         })
         // L2: every empty grid cell is a placeholder with its own add button.

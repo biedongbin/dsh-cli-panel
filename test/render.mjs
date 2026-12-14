@@ -2994,6 +2994,15 @@ expect('A7: the composer shows a running-agents chip',
   && SRC.includes("props.runningChip === undefined ? null : props.runningChip")
   && SRC.includes("'data-run-agents'"))
 
+expect('L12a: clicking an agent row opens it inside a cli pane',
+  SRC.includes('const openAgentInPane = (id, options)')
+  && SRC.includes('onOpenAgentSession: openAgentInPane')
+  && SRC.includes('onOpenAgentSession(row.id, { native })')
+  && SRC.includes('options && options.native === true')
+  && SRC.includes('claim(existing.key, id)')
+  && SRC.includes('ensureGlobalSession(id)')
+  && SRC.includes('addPaneAt(panes.length, id)'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)
