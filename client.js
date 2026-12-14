@@ -5559,7 +5559,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.74'
+    const VERSION = '1.0.75'
 
     // ---------------------------------------------------------------------- css
 
@@ -5698,9 +5698,6 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 [data-composer="v1"] .dsh-cli-input { margin: 0; padding: 2px 14px 4px; border: 0; border-radius: 0;
   background: transparent; box-shadow: none; }
 [data-composer="v1"] .dsh-cli-input textarea { font-size: 12.5px; }
-[data-composer="v1"] .dsh-cli-composer .dsh-cli-statline { position: static; left: auto; right: auto; bottom: auto;
-  height: 26px; padding: 0 10px 4px; z-index: auto; }
-[data-composer="v1"] .dsh-cli-composer .dsh-cli-statline .dsh-cli-stats { background: none; padding: 0; }
 /* Running work (subagents / background jobs / live shell) sits between the
    permission chip and the model chip. The Host's own subagent catalog is a
    slot entry (conversation.session.header.actions, id subagent-catalog), not a
@@ -12577,11 +12574,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 onOpenAgentSession: props.onOpenAgentSession,
               }),
             }),
-            composerStyle === 'v1' && settings['input.showStats'] === true
-              ? h(StatusLine, { key: 'statline-in', t, mode, onSelectMode: selectMode, modeSwitch: false })
-              : null,
           ]),
-          composerStyle === 'v2' && settings['input.showStats'] === true
+          // L12/S11: one bottom row for both presets: host statistics on the
+          // left, version (and the v2 mode switch) on the right, outside the
+          // composer card. v1 keeps its switch in the chip row instead.
+          settings['input.showStats'] === true
             ? h(StatusLine, { key: 'statline', t, mode, onSelectMode: selectMode })
             : null,
           settingsOpen === true

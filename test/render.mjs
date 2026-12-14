@@ -2935,20 +2935,20 @@ expect('S11: both composer presets keep their own measured rule sets',
   && SRC.includes('[data-composer="v1"] .dsh-cli-combar {') === false
   && SRC.includes('[data-composer="v1"] .dsh-cli-cbar { height: 36px; gap: 4px; padding: 0 10px 2px; }')
   && SRC.includes('[data-composer="v1"] .dsh-cli-input { margin: 0; padding: 2px 14px 4px; border: 0; border-radius: 0;'))
-expect('S11: v1 puts the mode switch in the chip row and the status line in the card',
+expect('S11: v1 puts the mode switch in the chip row and keeps one bottom status row',
   SRC.includes("const composerStyle = settings['input.composerStyle'] === 'v1' ? 'v1' : 'v2'")
   && SRC.includes("composerStyle === 'v1'")
   && SRC.includes("? h(ModeSwitcher, {")
-  && SRC.includes("composerStyle === 'v1' && settings['input.showStats'] === true")
-  && SRC.includes("key: 'statline-in'")
-  && SRC.includes('[data-composer="v1"] .dsh-cli-composer .dsh-cli-statline { position: static;'))
+  && !SRC.includes('statline-in')
+  && !SRC.includes('[data-composer="v1"] .dsh-cli-composer .dsh-cli-statline')
+  && (SRC.match(/h\(StatusLine, \{ key: 'statline'/g) || []).length === 1)
 expect('S11: v1 still uses the host statistics, never drawn pills',
   !SRC.includes('dsh-cli-stat-activity') && !SRC.includes('dsh-cli-stat-usage') && !SRC.includes('dsh-cli-stat-context'))
 
 expect('S11: exactly one mode switcher in either preset',
-  SRC.includes("modeSwitch: false")
-  && SRC.includes("const showMode = props.modeSwitch !== false")
-  && (SRC.match(/dsh-cli-composer-mode/g) || []).length >= 1)
+  !SRC.includes('statline-in')
+  && (SRC.match(/className: 'dsh-cli-composer-mode'/g) || []).length === 1
+  && (SRC.match(/h\(StatusRow, \{ t, mode, onSelectMode/g) || []).length === 1)
 
 expect('H2: history rows always render a fixed-width stamp',
   SRC.includes("return '[??-?? ??:??]'")

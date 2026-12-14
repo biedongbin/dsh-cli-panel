@@ -1,3 +1,11 @@
+## 1.0.75 · 两个预设共用同一条底部状态行（S11）（2026-12-14）
+
+- **修法**：删除 `[data-composer="v1"] .dsh-cli-composer .dsh-cli-statline` 的两条规则（`position:static` 等）；删除 composer 内部 `statline-in` 分支；根级 `StatusLine` 不再按预设条件渲染，v1/v2 都只有一份「宿主统计 + 版本号」底部行；v1 的模式切换器仍在 chip 行内、v2 仍在状态行内。
+- **真机（53731/audit105）**：v1 `statY=789 / versionY=791 / statH=22`、版本号文本出现 **1** 次、`.dsh-cli-composer` 内 statline **0**、`.dsh-cli-composer-mode` 在 `.dsh-cli-cbar` 内；v2 `statY=776 / versionY=778`、`.dsh-cli-stats-mode` 在 `.dsh-cli-statline` 内；两者 statline 均不在 composer 子节点内（`statInsideComposer=false`）。截图 `/tmp/v1-bottomrow.png`、`/tmp/v2-bottomrow.png`。
+- **未达标**：`composerBottom=881`，两预设 `statY` 均小于该值（主线程要求 `statY ≥ composerBottom-2`）；该行定位沿用 v2 原有公式（位于卡片上沿之外偏上），本轮未改公式。
+- **断言**：S11 两条改写为「v1 无卡内状态行 / 只有一份底部 StatusLine / 模式切换器位置」，不删检查项；render 523 保持不变。
+- 提交：`fix: keep the host statistics on the bottom row in both composer presets`（不 push、不发 tag）。
+
 ## 1.0.74 · CLI 默认落位改为会话席位（L9d）（2026-12-14）
 
 - **根因**：宿主 `RightbarRoot` 仅在 `layout.panelInfo.activePanelId === null` 时渲染。CLI 作为 `main` 面板时 `activePanelId='cli'`，右栏不渲染，所以 `▯` 只能 handover（`uiWorkspace.openSession`）→ 面板卸载 → 看起来"跳原生窗口"。
