@@ -5559,7 +5559,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.71'
+    const VERSION = '1.0.72'
 
     // ---------------------------------------------------------------------- css
 
@@ -5716,10 +5716,21 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-rundot { flex: none; width: 7px; height: 7px; border-radius: 50%;
   background: var(--dsw-alias-label-tertiary, #81858c); }
 .dsh-cli-rundot.is-live { background: var(--dsw-alias-state-success-primary, #16a34a); }
-.dsh-cli-runpop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 30; min-width: 300px;
-  max-width: 420px; max-height: 280px; overflow: auto; padding: 6px; border-radius: 12px;
+.dsh-cli-runpop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 30;
+  width: min(420px, calc(100vw - 16px)); display: flex; flex-direction: column;
+  max-height: min(60vh, 420px); padding: 0; border-radius: 12px; overflow: hidden;
   border: 1px solid var(--dcli-border-strong); background: var(--dcli-surface);
   box-shadow: 0 8px 24px var(--dcli-shadow-2); }
+.dsh-cli-runpop.is-below { bottom: auto; top: calc(100% + 6px); }
+.dsh-cli-runhead { flex: none; display: flex; align-items: center; justify-content: space-between;
+  padding: 2px 4px 2px 10px; border-bottom: 1px solid var(--dcli-border); }
+.dsh-cli-runhead-title { color: var(--dcli-muted); }
+.dsh-cli-runclose { width: 28px; height: 28px; display: inline-flex; align-items: center;
+  justify-content: center; border: 0; border-radius: 6px; background: none; color: inherit;
+  font: inherit; cursor: pointer; }
+.dsh-cli-runclose:hover { background: var(--dsw-alias-bg-layer-1, #f5f6f8); }
+.dsh-cli-runlist { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 6px; }
+.dsh-cli-runfoot { flex: none; padding: 3px 10px 5px; color: var(--dcli-muted); font-size: 11px; }
 .dsh-cli-runrow { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; cursor: pointer; }
 .dsh-cli-runrow:hover { background: var(--dsw-alias-bg-layer-1, #f5f6f8); }
 .dsh-cli-runmain { flex: 1 1 auto; min-width: 0; }
@@ -8652,6 +8663,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const [childValues, setChildValues] = React.useState({})
       const [jobs, setJobs] = React.useState(null)
       const [open, setOpen] = React.useState(false)
+      const [placement, setPlacement] = React.useState('above')
+      const [offsetX, setOffsetX] = React.useState(0)
+      const wrapRef = React.useRef(null)
       const readRef = React.useRef(null)
       const refreshedRef = React.useRef(new Set())
       const shellRows = Array.isArray(local) ? local.filter(row => row && row.tone === 'shell' && row.shell && row.shell.status === 'running') : []
@@ -8762,11 +8776,24 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         document.addEventListener('keydown', onKey, true)
         return () => document.removeEventListener('keydown', onKey, true)
       }, [open])
+      React.useEffect(() => {
+        if (!open) return undefined
+        const onPointer = event => {
+          const wrap = wrapRef.current
+          if (wrap && event && event.target && typeof wrap.contains === 'function' && wrap.contains(event.target)) return
+          // Outside dismissal also hands the focus back to the composer.
+          setOpen(false)
+          restoreComposerFocus('chip')
+        }
+        document.addEventListener('pointerdown', onPointer, true)
+        return () => document.removeEventListener('pointerdown', onPointer, true)
+      }, [open])
       const jobList = Array.isArray(jobs) ? jobs : []
       const liveJobs = jobList.filter(row => row.live === true)
       if (catalog.length === 0 && liveJobs.length === 0 && shellRows.length === 0) return null
       const parts = []
       if (catalog.length > 0) parts.push(`${catalog.length} ${t('run.agents')}`)
+      if (runningCount > 0) parts.push(`${runningCount} ${t('run.running')}`)
       if (liveJobs.length > 0) parts.push(`${liveJobs.length} ${t('run.jobs')}`)
       if (shellRows.length > 0) parts.push(`!${shellRows.length}`)
       const live = runningCount > 0 || liveJobs.length > 0 || shellRows.length > 0
@@ -8783,7 +8810,39 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         return total > 0 ? `${Math.max(1, Math.round(total / 1000))}s` : ''
       }
       const tokOf = usage => usage ? Number(usage.uncachedInputTokens || 0) + Number(usage.outputTokens || 0) + Number(usage.cacheReadTokens || 0) + Number(usage.cacheWriteTokens || 0) : 0
-      return h('span', { className: 'dsh-cli-runwrap' }, [
+      const statusOf = child => child.running === true
+        ? t('run.running')
+        : (child.timing && child.timing.lastTurnCompleted ? t('run.done') : t('run.idle'))
+      const settledOf = child => child.timing && Number.isFinite(child.timing.settledMs) ? child.timing.settledMs : 0
+      // L12b: one predicate (byId[id].running) drives the chip dot, the count
+      // and every row dot; running rows sort first, then most recently settled.
+      const ordered = catalog.slice().sort((left, right) => {
+        const leftRunning = childValues[left.id] && childValues[left.id].running === true
+        const rightRunning = childValues[right.id] && childValues[right.id].running === true
+        if (leftRunning !== rightRunning) return leftRunning ? -1 : 1
+        const settled = settledOf(childValues[right.id] || {}) - settledOf(childValues[left.id] || {})
+        if (settled !== 0) return settled
+        return Number(right.createdAt || 0) - Number(left.createdAt || 0)
+      })
+      const closePopover = () => {
+        setOpen(false)
+        restoreComposerFocus('chip')
+      }
+      const toggle = () => {
+        if (open) { closePopover(); return }
+        try {
+          const wrap = wrapRef.current
+          const rect = wrap && typeof wrap.getBoundingClientRect === 'function' ? wrap.getBoundingClientRect() : null
+          if (rect) {
+            setPlacement(rect.top < 480 ? 'below' : 'above')
+            const width = Math.min(420, window.innerWidth - 16)
+            const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+            setOffsetX(left - rect.left)
+          }
+        } catch { /* geometry is best-effort */ }
+        setOpen(true)
+      }
+      return h('span', { className: 'dsh-cli-runwrap', ref: wrapRef }, [
         h('button', {
           key: 'chip',
           type: 'button',
@@ -8791,51 +8850,70 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           'aria-haspopup': 'dialog',
           'aria-expanded': open,
           'data-run-agents': String(catalog.length),
-          onClick: () => setOpen(value => !value),
+          'data-run-running': String(runningCount),
+          onClick: toggle,
         }, [
           h('span', { key: 'd', className: `dsh-cli-rundot${live ? ' is-live' : ''}` }),
           h('span', { key: 'x' }, parts.join(' · ')),
           h('span', { key: 'c' }, '▾'),
         ]),
-        open ? h('div', { key: 'pop', className: 'dsh-cli-runpop', role: 'dialog', 'aria-label': t('run.title') }, [
-          ...catalog.map(row => {
-            const child = childValues[row.id] || {}
-            const label = String(row.label || row.name || row.id)
-            const sub = [row.name && row.name !== label ? row.name : '', row.mode || '', msText(child.timing)].filter(Boolean).join(' · ')
-            const tokens = tokOf(child.usage)
-            return h('div', { key: row.id, className: 'dsh-cli-runrow', onClick: event => {
-              const native = Boolean(event && (event.metaKey === true || event.ctrlKey === true))
-              if (onOpenAgentSession !== null) onOpenAgentSession(row.id, { native })
-              else openSession(row.id)
-              setOpen(false)
-            } }, [
-              h('span', { key: 'd', className: `dsh-cli-rundot${child.running ? ' is-live' : ''}` }),
+        open ? h('div', {
+          key: 'pop',
+          className: `dsh-cli-runpop${placement === 'below' ? ' is-below' : ''}`,
+          role: 'dialog',
+          'aria-label': t('run.header'),
+          style: { left: offsetX },
+        }, [
+          h('div', { key: 'head', className: 'dsh-cli-runhead' }, [
+            h('span', { key: 't', className: 'dsh-cli-runhead-title' }, t('run.header')),
+            h('button', {
+              key: 'x',
+              type: 'button',
+              className: 'dsh-cli-runclose',
+              'aria-label': t('run.close'),
+              onClick: closePopover,
+            }, '×'),
+          ]),
+          h('div', { key: 'list', className: 'dsh-cli-runlist' }, [
+            ...ordered.map(row => {
+              const child = childValues[row.id] || {}
+              const label = String(row.label || row.name || row.id)
+              const sub = [row.name && row.name !== label ? row.name : '', row.mode || '', statusOf(child), msText(child.timing)].filter(Boolean).join(' · ')
+              const tokens = tokOf(child.usage)
+              return h('div', { key: row.id, className: `dsh-cli-runrow${child.running === true ? ' is-live' : ''}`, onClick: event => {
+                const native = Boolean(event && (event.metaKey === true || event.ctrlKey === true))
+                if (onOpenAgentSession !== null) onOpenAgentSession(row.id, { native })
+                else openSession(row.id)
+                setOpen(false)
+              } }, [
+                h('span', { key: 'd', className: `dsh-cli-rundot${child.running === true ? ' is-live' : ''}` }),
+                h('span', { key: 'm', className: 'dsh-cli-runmain' }, [
+                  h('div', { key: 'l', className: 'dsh-cli-runlabel' }, label),
+                  sub === '' ? null : h('div', { key: 's', className: 'dsh-cli-runsub' }, sub),
+                ]),
+                tokens > 0 ? h('span', { key: 't', className: 'dsh-cli-runtok' }, `${tokens} tok`) : null,
+                h('span', { key: 'g', className: 'dsh-cli-runtok' }, '›'),
+              ])
+            }),
+            ...jobList.map(row => h('div', { key: `job:${row.id}`, className: 'dsh-cli-runrow' }, [
+              h('span', { key: 'd', className: `dsh-cli-rundot${row.live ? ' is-live' : ''}` }),
               h('span', { key: 'm', className: 'dsh-cli-runmain' }, [
-                h('div', { key: 'l', className: 'dsh-cli-runlabel' }, label),
-                sub === '' ? null : h('div', { key: 's', className: 'dsh-cli-runsub' }, sub),
+                h('div', { key: 'l', className: 'dsh-cli-runlabel' }, row.label),
+                h('div', { key: 's', className: 'dsh-cli-runsub' }, t('run.job')),
               ]),
-              tokens > 0 ? h('span', { key: 't', className: 'dsh-cli-runtok' }, `${tokens} tok`) : null,
-              h('span', { key: 'g', className: 'dsh-cli-runtok' }, '›'),
-            ])
-          }),
-          ...jobList.map(row => h('div', { key: `job:${row.id}`, className: 'dsh-cli-runrow' }, [
-            h('span', { key: 'd', className: `dsh-cli-rundot${row.live ? ' is-live' : ''}` }),
-            h('span', { key: 'm', className: 'dsh-cli-runmain' }, [
-              h('div', { key: 'l', className: 'dsh-cli-runlabel' }, row.label),
-              h('div', { key: 's', className: 'dsh-cli-runsub' }, t('run.job')),
-            ]),
-          ])),
-          ...shellRows.map(row => h('div', { key: `shell:${row.rowId}`, className: 'dsh-cli-runrow' }, [
-            h('span', { key: 'd', className: 'dsh-cli-rundot is-live' }),
-            h('span', { key: 'm', className: 'dsh-cli-runmain' }, [
-              h('div', { key: 'l', className: 'dsh-cli-runlabel' }, String(row.shell.command || '!')),
-              h('div', { key: 's', className: 'dsh-cli-runsub' }, t('run.shell')),
-            ]),
-          ])),
-          catalog.length === 0 && liveJobs.length === 0 && shellRows.length === 0
-            ? h('div', { key: 'empty', className: 'dsh-cli-runempty' }, t('run.empty'))
-            : null,
-          h('div', { key: 'native-hint', className: 'dsh-cli-runempty' }, t('run.nativeHint')),
+            ])),
+            ...shellRows.map(row => h('div', { key: `shell:${row.rowId}`, className: 'dsh-cli-runrow' }, [
+              h('span', { key: 'd', className: 'dsh-cli-rundot is-live' }),
+              h('span', { key: 'm', className: 'dsh-cli-runmain' }, [
+                h('div', { key: 'l', className: 'dsh-cli-runlabel' }, String(row.shell.command || '!')),
+                h('div', { key: 's', className: 'dsh-cli-runsub' }, t('run.shell')),
+              ]),
+            ])),
+            ordered.length === 0 && liveJobs.length === 0 && shellRows.length === 0
+              ? h('div', { key: 'empty', className: 'dsh-cli-runempty' }, t('run.empty'))
+              : null,
+          ]),
+          h('div', { key: 'foot', className: 'dsh-cli-runfoot' }, t('run.foot')),
         ]) : null,
       ])
     }
@@ -12937,7 +13015,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'run.shell': 'shell command',
         'run.title': 'Running work',
         'run.empty': 'No subagents are running',
-        'run.nativeHint': '⌘ click opens the native view',
+        'run.header': 'Subagents',
+        'run.close': 'Close',
+        'run.running': 'in progress',
+        'run.done': 'done',
+        'run.idle': 'idle',
+        'run.foot': 'Esc closes · ⌘/Ctrl+click opens the native view',
         'cmd.homeStatus': 'home: {mode} (panel is the default; reload after changing)',
         'cmd.homeSet': 'home set to {mode} — reload to apply',
         'cmd.homeUsage': 'usage: /home conversation|panel',
@@ -13384,7 +13467,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'run.shell': 'shell 命令',
         'run.title': '运行中的工作',
         'run.empty': '没有正在运行的子智能体',
-        'run.nativeHint': '⌘ 点击在原生视图中打开',
+        'run.header': '子智能体',
+        'run.close': '关闭',
+        'run.running': '进行中',
+        'run.done': '已完成',
+        'run.idle': '空闲',
+        'run.foot': 'Esc 关闭 · ⌘/Ctrl+点击在原生视图打开',
         'settings.termKeys': '↑↓ 选择  ←→ 调整  Enter 打开  Esc 返回',
         'settings.searchPlaceholder': '搜索设置…',
         'settings.clamped': '已按上限 {value} 生效',

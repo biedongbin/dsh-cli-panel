@@ -3003,6 +3003,20 @@ expect('L12a: clicking an agent row opens it inside a cli pane',
   && SRC.includes('ensureGlobalSession(id)')
   && SRC.includes('addPaneAt(panes.length, id)'))
 
+expect('L12b: the running dot and the row state share one predicate',
+  SRC.includes("childValues[left.id].running === true")
+  && SRC.includes("childValues[right.id].running === true")
+  && SRC.includes("child.running === true ? ' is-live' : ''")
+  && SRC.includes("'data-run-running': String(runningCount)")
+  && SRC.includes("t('run.running')") && SRC.includes("t('run.done')") && SRC.includes("t('run.idle')"))
+expect('L12c: the agents popover can always be dismissed',
+  SRC.includes("className: 'dsh-cli-runclose'")
+  && SRC.includes("document.addEventListener('pointerdown', onPointer, true)")
+  && SRC.includes("restoreComposerFocus('chip')")
+  && SRC.includes("t('run.foot')")
+  && SRC.includes('max-height: min(60vh, 420px)')
+  && SRC.includes('.dsh-cli-runlist { flex: 1 1 auto; min-height: 0; overflow-y: auto;'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

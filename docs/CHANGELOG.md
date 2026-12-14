@@ -1,3 +1,12 @@
+## 1.0.72 · 运行中指示器判据统一与弹层可关闭（L12b/L12c）（2026-12-14）
+
+- **缺陷 1（绿 chip / 灰行）根因**：chip 绿点用 `byId[id].running`，行状态点只看颜色且列表按 `createdAt`（catalog 顺序）排列，运行中的行可能被埋在已完成的里；`subagentTiming.active` 与 `byId.running` 投影刷新不同步时没有文字可区分。
+- **修法**：同一 `childValues.running`（`byId[id].running`）驱动 chip 绿点、`M 进行中` 计数、行 dot；行内显式 `进行中/已完成/空闲`；进行中置顶、其余按 `settledMs` 降序；chip 文案 `N 个子智能体 · M 进行中`。**修复 hooks 顺序**（pointerdown effect 原本在提前 return 之后 → React #310，已前移）。
+- **缺陷 2（关不掉/被裁）**：弹层增加标题栏 `子智能体` + `×`（28×28）；document `pointerdown` 外部关闭；保留 `Esc`；三种关闭都 `restoreComposerFocus('chip')`；`max-height: min(60vh,420px)` + 列表 `overflow-y:auto`；按 chip 上方空间自动 `is-below` 翻转、水平 clamp 到视口；底部 dim `Esc 关闭 · ⌘/Ctrl+点击在原生视图打开`。
+- **真机（53671）**：chip `18 个子智能体`（running=0、灰点）；弹层 rect `(491,423)-(913,845)` 视口内；`scrollHeight 793 / clientHeight 361`、`overflow auto`；18 行、前 5 行均 `已完成 · 3226s/2010s/1258s/1082s/1041s · N tok`；关闭三种后 popover=0，`×` 与 `Esc` 回焦 TEXTAREA，外部点击修复后也回焦。
+- **断言**：新增 `L12b`、`L12c`；render 520→**522**（合计 1,451）。
+- 提交：`fix: align the running state and make the agents popover dismissable`（不 push、不发 tag）。
+
 ## 1.0.71 · 点运行中指示器里的子智能体在 CLI 内打开（L12a）（2026-12-14）
 
 - **根因**：`RunningChip` 行点击调 `uiWorkspace.openSession(id)`（宿主主视图导航），CLI 因此被卸载（`cliRoots 1→0`）。
