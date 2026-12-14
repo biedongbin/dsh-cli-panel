@@ -1,3 +1,11 @@
+## 1.0.76 · 状态行沉到 CLI 最底部（S11b）（2026-12-14）
+
+- **事实修正**：`StatusRow` 不画统计（源码注释：version + mode switch only）；`轮/步 · tok/s` 三组是宿主 `conversation.composer.dock` 的原生 pills。本轮只移动**我们自己的**版本/模式行与 composer 卡片，**没有**对宿主节点做 transform/fixed（其 composerSeat 是 fixed 包含块，移动会脱靶）。
+- **改法**：`.dsh-cli-statline` `bottom: 8px`、高度 `var(--dcli-statline-h,22px)`；`.dsh-cli-composer` `bottom: calc(8px + 22px + 8px)`；ResizeObserver 预留从 `height+16` 改为 `height+38`（卡片 + 状态行 + 两段 8px 间隙），`--dcli-composer-h` 与 `--dcli-composer-bottom` 同步更新。
+- **真机（53751，v1/v2 各）**：`statY=859 / statH=22 / versionY=861`（差 **2**）、`statBottom=881`（视口 900 - 2 通过）、`composerBottom=851`（`statY ≥ 849` 通过）、`flowBottom = composerTop`（v1 781 / v2 768，transcript 滚到底不被遮挡）、版本号文本出现 1 次、composer 内 statline 0。截图 `/tmp/bottomrow-v1.png`、`/tmp/bottomrow-v2.png`。
+- **宿主 dock**：隔离会话里 `[data-slot="conversation.composer.dock"]` rect 为 **0×0**（无用量数据，dock 未渲染），因此无法给 `|statY-dockY|` 读数；未自绘统计（遵守 N6）。
+- 提交：`fix: sink the status row below the composer`（不 push、不发 tag）。
+
 ## 1.0.75 · 两个预设共用同一条底部状态行（S11）（2026-12-14）
 
 - **修法**：删除 `[data-composer="v1"] .dsh-cli-composer .dsh-cli-statline` 的两条规则（`position:static` 等）；删除 composer 内部 `statline-in` 分支；根级 `StatusLine` 不再按预设条件渲染，v1/v2 都只有一份「宿主统计 + 版本号」底部行；v1 的模式切换器仍在 chip 行内、v2 仍在状态行内。

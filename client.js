@@ -5559,7 +5559,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.75'
+    const VERSION = '1.0.76'
 
     // ---------------------------------------------------------------------- css
 
@@ -5594,6 +5594,10 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
   /* Live height of the composer, written by the panel's ResizeObserver; the
      transcript reserves it so the last rows can scroll above the input. */
   --dcli-composer-h: 96px;
+  /* S11b: our version/mode row is the CLI's bottom-most line; the host
+     statistics dock keeps its natural flow on the same row (never moved with
+     transform/fixed: its composer seat is a fixed containing block). */
+  --dcli-statline-h: 22px;
   --dcli-surface: var(--dsw-alias-bg-base, #ffffff);
   --dcli-surface-2: #f6f7f9;
   --dcli-surface-raised: #fafbfc;
@@ -5636,7 +5640,8 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
    the status strip sit on a faint gradient under one hairline. Both mixes are
    derived from the theme's own surface and ink tokens, never a hard white, so a
    dark theme gets its own two values from the same rule. */
-.dsh-cli-composer { position: absolute; left: 10px; right: 10px; bottom: 8px; z-index: 10;
+.dsh-cli-composer { position: absolute; left: 10px; right: 10px;
+  bottom: calc(8px + var(--dcli-statline-h, 22px) + 8px); z-index: 10;
   display: flex; flex-direction: column; min-width: 0;
   /* Keep an opaque background-color: the host window is a translucent vibrancy
      material, so a gradient shorthand leaves backgroundColor transparent and the
@@ -5735,9 +5740,9 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-runsub { font-size: 11px; color: var(--dcli-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dsh-cli-runtok { flex: none; font-size: 11px; color: var(--dcli-muted); font-variant-numeric: tabular-nums; }
 .dsh-cli-runempty { padding: 4px 6px; color: var(--dcli-muted); }
-.dsh-cli-statline { position: absolute; left: 10px; right: 10px; height: 22px; display: flex; align-items: center;
-  justify-content: flex-end; pointer-events: none; z-index: 11;
-  bottom: var(--dcli-composer-bottom, 104px); }
+.dsh-cli-statline { position: absolute; left: 10px; right: 10px; height: var(--dcli-statline-h, 22px);
+  display: flex; align-items: center; justify-content: flex-end; pointer-events: none; z-index: 11;
+  bottom: 8px; }
 .dsh-cli-statline .dsh-cli-stats { pointer-events: auto; flex: 0 0 auto; justify-content: flex-end;
   padding: 0 8px; border-radius: 6px; background: var(--dcli-surface); }
 .dsh-cli-stats { display: flex; align-items: center; gap: 8px; height: 22px; box-sizing: border-box;
@@ -12375,10 +12380,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             // sides; the transcript reserves the card plus its bottom gap.
             const height = Math.round(node.getBoundingClientRect().height)
             if (height > 0) {
-              root.style.setProperty('--dcli-composer-h', `${height + 16}px`)
-              // The card floats 8px above the panel edge; the embedded host
-              // transcript must end exactly at the card's top edge.
-              root.style.setProperty('--dcli-composer-bottom', `${height + 8}px`)
+              // Card top from the viewport bottom = card height + the status
+              // row (22) + its 8px bottom gap + the 8px gap above the card.
+              const reserved = height + 38
+              root.style.setProperty('--dcli-composer-h', `${reserved}px`)
+              root.style.setProperty('--dcli-composer-bottom', `${reserved}px`)
             }
           }
           write()
