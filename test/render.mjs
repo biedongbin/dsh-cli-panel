@@ -2415,8 +2415,8 @@ expect('INFO-17: the paired tool-jobs notice is not painted again',
 const jobCardsHtml = build('cards', { entries: jobEntries }).getHtml()
 expect('INFO-17: cards paints the same one card', (jobCardsHtml.match(/data-job-id="bash-x"/g) || []).length === 1)
 const jobLogHtml = build('log', { entries: jobEntries }).getHtml()
-expect('INFO-17: log paints a ⏱ line plus a ⎿ status line',
-  jobLogHtml.includes('⏱') && jobLogHtml.includes('dsh-cli-job-log') && jobLogHtml.includes('  ⎿\u00a0'))
+expect('INFO-17: log paints one compact job marker with its status',
+  jobLogHtml.includes('⏵') && jobLogHtml.includes('dsh-cli-job-log') && jobLogHtml.includes('·'))
 const runningJob = build('native', { entries: [{
   type: 'event', event: { type: 'job/registered', time: 1000, data: { jobId: 'bash-run', label: 'sleep 600', kind: 'bash', startedAt: 1000 } },
 }] }).getHtml()
@@ -3047,6 +3047,12 @@ expect('N6: assistant rows carry a timestamp and stats',
   && SRC.includes("className: 'dsh-cli-assistant-meta'")
   && SRC.includes('renderAssistantMeta(group.rows)')
   && SRC.includes('renderAssistantMeta([row])'))
+
+expect('N7: the bullet meta line is consumed into the structured meta chip',
+  SRC.includes('consumedSeconds') && SRC.includes('consumedTokens')
+  && SRC.includes('const parseTokenShort = value =>')
+  && SRC.includes("seconds > 0 ? `${Math.round(seconds * 10) / 10}s`")
+  && SRC.includes("`\\u23F5 ${label} \\u00B7 ${jobStatusText(row, now)}`"))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

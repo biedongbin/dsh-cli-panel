@@ -787,17 +787,30 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
               })
             }
           }
-          const text = blocks !== null
+          let text = blocks !== null
             ? blocks.filter(block => !block || (block.type !== 'reasoning' && block.type !== 'thinking')).map(block => asText(block)).join('\n')
             : asText(message)
           if (text !== '') {
+            // A terminal-style bullet meta line (`* 3697.8s · ↑ 9k tokens`) is
+            // consumed here and rendered as the structured meta chip instead of
+            // leaking a literal `*` into the transcript.
+            let consumedSeconds = 0
+            let consumedTokens = 0
+            text = String(text).split('\n').filter(line => {
+              const hit = /^\s*\*\s*(\d+(?:\.\d+)?)s\s*·\s*↑?\s*([0-9.,]+k?)\s*tokens?\s*$/i.exec(line)
+              if (hit === null) return true
+              consumedSeconds = Number(hit[1]) || 0
+              consumedTokens = parseTokenShort(hit[2])
+              return false
+            }).join('\n').trim()
             const message = (data && (data.message || data)) || {}
             const messageUsage = (message && message.usage) || (data && data.usage) || {}
             rows.push({
               tone: 'assistant',
               text,
               at: typeof event.time === 'number' ? event.time : undefined,
-              tokens: Number(messageUsage.outputTokens) || 0,
+              tokens: Number(messageUsage.outputTokens) || consumedTokens || 0,
+              seconds: consumedSeconds > 0 ? consumedSeconds : undefined,
             })
           }
           if (data.interrupted === true) rows.push({ tone: 'dim', notice: 'interrupted' })
@@ -5568,7 +5581,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.78'
+    const VERSION = '1.0.79'
 
     // ---------------------------------------------------------------------- css
 
@@ -8088,8 +8101,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             'data-job-id': row.jobId,
             'data-job-state': state,
           }, [
-            h('div', { key: 'h', className: 'dsh-cli-log-jobhead' }, `\u23F1 ${t('job.title')} \u00B7 ${label}`),
-            h('div', { key: 'r', className: 'dsh-cli-row output dsh-cli-log-result' }, [termLine(jobStatusText(row, now), 0)]),
+            h('div', { key: 'h', className: 'dsh-cli-log-jobhead' }, `\u23F5 ${label} \u00B7 ${jobStatusText(row, now)}`),
             body === '' ? null : termFold(
               t('job.body'),
               h('pre', { key: 'b', className: 'dsh-cli-log-full' }, body),
@@ -8172,6 +8184,13 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
          * One meta row inside a cards view. Cards own this shape; it never
          * calls the log renderer and never reads a terminal-only field.
          */
+        const parseTokenShort = value => {
+          const text = String(value || '').replace(/,/g, '').trim().toLowerCase()
+          const hit = /^([0-9]*\.?[0-9]+)\s*(k|m)?$/.exec(text)
+          if (hit === null) return 0
+          const number = Number(hit[1]) || 0
+          return Math.round(hit[2] === 'm' ? number * 1000000 : hit[2] === 'k' ? number * 1000 : number)
+        }
         const pad2 = value => String(value).padStart(2, '0')
         const formatAssistantStamp = at => {
           const date = typeof at === 'number' && at > 0 ? new Date(at) : null
@@ -8185,9 +8204,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           const list = Array.isArray(rows) ? rows : []
           const stamped = list.find(row => row && typeof row.at === 'number' && row.at > 0)
           const tokens = list.reduce((sum, row) => sum + (Number(row && row.tokens) || 0), 0)
+          const seconds = list.reduce((sum, row) => sum + (Number(row && row.seconds) || 0), 0)
           const nodes = []
           if (stamped) nodes.push(h('span', { key: 't', className: 'dsh-cli-assistant-time' }, formatAssistantStamp(stamped.at)))
-          nodes.push(h('span', { key: 's', className: 'dsh-cli-assistant-stats' }, tokens > 0 ? `\u2193 ${tokenShort(tokens)} tokens` : '\u00b7'))
+          const stat = [seconds > 0 ? `${Math.round(seconds * 10) / 10}s` : '', tokens > 0 ? `\u2193 ${tokenShort(tokens)} tokens` : ''].filter(Boolean).join(' \u00b7 ')
+          nodes.push(h('span', { key: 's', className: 'dsh-cli-assistant-stats' }, stat === '' ? '\u00b7' : stat))
           return nodes.length === 0 ? null : h('div', { className: 'dsh-cli-assistant-meta' }, nodes)
         }
         function renderCardMeta(row) {

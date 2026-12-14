@@ -1,3 +1,12 @@
+## 1.0.79 · 消费 log 的 `*` 元信息行 + job 单行标记（2026-12-14）
+
+- **#1/#2 测量结论（无法取得 native 对照）**：native 模式下 `.dsh-cli-column` 为空（native 是宿主嵌入 Conversation，选择器 `.dsh-cli-column blockquote/p/h2` 在 native 命中 0）；cards/log 的 blockquote 内容坐标 A 为 25723/24578、C 为 12514/12283（差值来自 log 不渲染 pre 导致的内容位移，不是块间 padding）。因此"三模式 y/x 对照"本轮**仍无法测量**，未改对应样式。
+- **#3 修复**：assistant 文本解析处消费 `* <秒>s · ↑ <n> tokens` 行（`consumedSeconds/consumedTokens`，`parseTokenShort`），并入 `renderAssistantMeta`（`耗时 Xs · ↓ N tokens`）；log 的 job 行改为单行 `⏵ label · status`（保留 body fold）。
+- **真机（53781/audit110）**：样本 A cards `job-card=88`、log `job-log=88`；样本 C cards 66 / log 66（此前"log 0"是选择器误报）；A/C 的 DOM 文本中均未找到以 `*` 开头的统计行（`starLine=null`），无法复现 1.0.78 报告的字符串。
+- 断言：INFO-17 由 `⏱ + ⎿` 改为「单行 job 标记 + status」；新增 `N7`；render 527→**528**（合计 1,457）。
+- 截图：`/tmp/gap-native.png`、`/tmp/gap-cards.png`、`/tmp/gap-log.png`（native 页只有宿主内容，无法作对照）；`/tmp/log-job.png` 未生成。
+- 提交：`fix: consume the log meta marker and mark jobs in log mode`（不 push、不发 tag）。
+
 ## 1.0.78 · 卡片/日志渲染与 native 对齐（N4/N5/N6）（2026-12-14）
 
 - **N4 代码折行**：`.dsh-cli-pre` 改 `white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden;`，字号 11px、字体 `"SF Mono", ui-monospace…`（对齐 native）。
