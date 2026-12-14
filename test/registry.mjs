@@ -295,7 +295,7 @@ check('host queue is a read-only hint', SRC.includes('hostQueueCount') && SRC.in
 check('local queue does not mirror host pending items', !SRC.includes('pendingItems.map((item, index)') && SRC.includes('queuedRef.current = saved'))
 check('queue persists per session', SRC.includes('dsh-cli.queue.${sessionId}'))
 check('queue has an expanded list with delete', SRC.includes('dsh-cli-queue-list') && SRC.includes('input.expand') && SRC.includes('input.queueDeleteTitle'))
-check('mode switcher is segmented', SRC.includes('MODE_ORDER.map(id => h(\'button\'') && SRC.includes("'aria-pressed': id === current"))
+check('mode switcher is segmented', SRC.includes("list.map(id => h('button'") && SRC.includes("'aria-pressed': id === current"))
 check('the view bar is hidden', SRC.includes('hidden: props.hideTabs || fixedSessionId !== null') && SRC.includes('if (hidden || fixedSessionId !== null) return null'))
 // 1.0.27: the mode labels moved out of the control row and now end the status
 // line (version, then the labels); the control row keeps only + / permission /

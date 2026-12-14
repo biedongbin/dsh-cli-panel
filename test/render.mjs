@@ -3025,6 +3025,13 @@ expect('L9d: the conversation seat is the default home',
   && SRC.includes('installHomeMain()')
   && SRC.includes("writeHome('panel')"))
 
+expect('M4: the top entry offers no native mode',
+  SRC.includes("const topEntryMode = props.topEntry === true && typeof location !== 'undefined'")
+  && SRC.includes("const allowedModes = nativeAvailable ? MODE_ORDER : MODE_ORDER.filter(id => id !== 'native')")
+  && SRC.includes("if (!nativeAvailable && value === 'native') value = 'cards'")
+  && SRC.includes("saveModeForSession(sessionId, 'cards')")
+  && SRC.includes('topEntry: true'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

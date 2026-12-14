@@ -5559,7 +5559,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.76'
+    const VERSION = '1.0.77'
 
     // ---------------------------------------------------------------------- css
 
@@ -6838,6 +6838,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 
     function ModeSwitcher(props) {
       const current = normalizeMode(props.mode)
+      const list = Array.isArray(props.modes) && props.modes.length > 0 ? props.modes : MODE_ORDER
       const narrow = useWindowNarrow(MODE_NARROW_AT)
       const [open, setOpen] = React.useState(false)
       React.useEffect(() => { if (!narrow && open) setOpen(false) }, [narrow, open])
@@ -6872,11 +6873,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             onClick: () => setOpen(previous => !previous),
           }, '\u25BE'),
           open ? h('div', { key: 'menu', className: 'dsh-cli-mode-menu' }, renderMenuList({ h }, {
-            items: MODE_ORDER.map(id => ({
+            items: list.map(id => ({
               label: props.t(MODES[id].labelKey),
               onClick: () => { props.onSelect(id); setOpen(false) },
             })),
-            active: MODE_ORDER.indexOf(current),
+            active: list.indexOf(current),
             id: 'mode',
           })) : null,
         ])
@@ -6886,7 +6887,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         role: 'group',
         'aria-label': props.title,
         'data-narrow': '0',
-      }, MODE_ORDER.map(id => h('button', {
+      }, list.map(id => h('button', {
         key: id,
         type: 'button',
         className: `dsh-cli-mode${id === current ? ' active' : ''}`,
@@ -8970,6 +8971,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             title: t('panel.modeHint'),
             t,
             mode,
+            modes: props.modes,
             onSelect: onSelectMode,
           })
           : null,
@@ -9026,6 +9028,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           title: t('panel.modeHint'),
           t,
           mode,
+          modes: props.modes,
           onSelect: onSelectMode,
         }) : null,
       ])
@@ -11356,11 +11359,32 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           return () => { MODE_LISTENERS.delete(listener) }
         }, [sessionId])
         /** A switch made from the composer must reach the pane owner too. */
+        // M4: the conversation.view entry has no host embed kit, so its native
+        // mode would be the fallback renderNative (not acceptable). The marker
+        // is explicit (topEntry) and only active in a real browser: the render
+        // harness has no `location` and mounts this same component to test the
+        // renderers, where all three modes must stay available.
+        const topEntryMode = props.topEntry === true && typeof location !== 'undefined'
+        const nativeAvailable = topEntryMode !== true
+        const allowedModes = nativeAvailable ? MODE_ORDER : MODE_ORDER.filter(id => id !== 'native')
         const selectMode = next => {
-          const value = normalizeMode(next, DEFAULT_MODE)
+          let value = normalizeMode(next, DEFAULT_MODE)
+          if (!nativeAvailable && value === 'native') value = 'cards'
           setMode(value)
           if (typeof props.onModeSelect === 'function') props.onModeSelect(value)
         }
+        const nextAllowedMode = () => {
+          const at = allowedModes.indexOf(normalizeMode(mode, DEFAULT_MODE))
+          return allowedModes[(at + 1) % allowedModes.length]
+        }
+        React.useEffect(() => {
+          if (nativeAvailable) return
+          if (sessionId === null || sessionId === undefined) return
+          if (props.mode !== undefined) return
+          if (normalizeMode(modeState, DEFAULT_MODE) !== 'native') return
+          setModeState('cards')
+          saveModeForSession(sessionId, 'cards')
+        }, [nativeAvailable, sessionId])
         // Native mode's host Conversation. The reference is retained by this
         // pane (see useEmbedReference); a missing kit, a throw, a host variant
         // change or an explicit switch falls back to renderNative below.
@@ -11372,8 +11396,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           ? embedBroken
           : embedRequested() ? embedFallbackReason(embedKit, sessionId, embedReference) : 'switch-off'
         const embedActive = embedReason === ''
-        const modeRef = React.useRef({ mode, selectMode })
-        modeRef.current = { mode, selectMode }
+        const modeRef = React.useRef({ mode, selectMode, nextMode: nextAllowedMode })
+        modeRef.current = { mode, selectMode, nextMode: nextAllowedMode }
 
         // A shorter filtered command list must never leave the cursor pointing
         // past the end (which looked like "nothing is selected").
@@ -11505,7 +11529,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             setCursor(modelCursor())
             setOverlay('model')
           } else if (intent.kind === 'mode') {
-            modeRef.current.selectMode(nextMode(modeRef.current.mode))
+            modeRef.current.selectMode(modeRef.current.nextMode())
           }
           INTENT.kind = null
         }, [intent.seq])
@@ -12314,7 +12338,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         // Keyboard context: the table stays pure; the panel supplies live state.
         const keyCtx = {
           t, overlay, picking, vim, vimNormal, sessionId, paneKey, mode,
-          setMode: selectMode, nextMode,
+          setMode: selectMode, nextMode: nextAllowedMode,
           get draft() { return draft.get() },
           inputRef, faceRef, rowsRef, lastEscapeRef, historyWalk, historyDraft,
           historyFor, stashFor, allRows, expanded, setExpanded, setDraft: draft.set,
@@ -12571,6 +12595,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               composerStyle,
               mode,
               onSelectMode: selectMode,
+              modes: allowedModes,
               runningChip: h(RunningChip, {
                 key: 'run',
                 t,
@@ -12585,7 +12610,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           // left, version (and the v2 mode switch) on the right, outside the
           // composer card. v1 keeps its switch in the chip row instead.
           settings['input.showStats'] === true
-            ? h(StatusLine, { key: 'statline', t, mode, onSelectMode: selectMode })
+            ? h(StatusLine, { key: 'statline', t, mode, onSelectMode: selectMode, modes: allowedModes })
             : null,
           settingsOpen === true
             ? h(SettingsPage, {
@@ -12610,7 +12635,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       function StatusLine(props) {
         const { t, mode, onSelectMode } = props
         return h('div', { key: 'statline', className: 'dsh-cli-statline' },
-          h(StatusRow, { t, mode, onSelectMode, modeSwitch: props.modeSwitch }))
+          h(StatusRow, { t, mode, onSelectMode, modeSwitch: props.modeSwitch, modes: props.modes }))
       }
 
       /** Caller-selected Conversation local slot: fixed Chat view, never the host view roster. */
@@ -15417,6 +15442,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }, h(CliBoundary, { t }, h(CliPanel, {
           fixedSessionId: props && props.sessionId ? props.sessionId : null,
           paneKey: 'view',
+          topEntry: true,
         })))
       }
 

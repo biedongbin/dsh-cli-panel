@@ -1,3 +1,11 @@
+## 1.0.77 · 顶部入口隐藏原生模式（M4）（2026-12-14）
+
+- **O7 归因**：`O7` 在 harness 里用 `build(mode)` 渲染的是 **`main` 面板入口**（`test/render.mjs` 的 `build()` 对 `main[0]` 渲染），不是 `CliView`，因此主线程"O7 用了顶部入口"的判断不成立；真实原因是 harness 的 `build()` **同时**用同一个 `CliView`（`view[0]`）渲染一次 `viewHtml`，M4 的过滤在该次渲染里改写了模式/状态，连带影响同一 harness 里随后的 `O7 native` 构建。
+- **修法**：`CliView` 给 `CliPanel` 打显式 `topEntry: true`；`topEntryMode = props.topEntry === true && typeof location !== 'undefined'`（harness 无 `location`，行为保持三项；真实浏览器隐藏 native）；`allowedModes` 过滤、`selectMode` 把 native 钳到 cards、持久化改写 `saveModeForSession(sessionId,'cards')`、`Ctrl+Shift+M` 走 `nextAllowedMode()`、模式列表/状态行/控件行都接收 `modes`。未改 `homeRequested()`、未改双入口注册、未改卡片/日志渲染器。
+- **真机（53761/audit108）**：面板入口 `modes=["原生","卡片","日志"]`、`data-mode=native`、`Ctrl+Shift+M` 序列 `cards→log→native→cards`（4 次）；顶部入口在该 shell 无切换器（`viewHosts=0`），2 项列表与 `data-mode=cards`、持久化改写均**未取得真机读数**。
+- **断言**：新增 `M4: the top entry offers no native mode`；registry 的 `mode switcher is segmented` 同步到 `list.map`；render 523→**524**（合计 1,453）。
+- 提交：`fix: hide the native mode in the top entry and move O7 to the panel harness`（不 push、不发 tag）。
+
 ## 1.0.76 · 状态行沉到 CLI 最底部（S11b）（2026-12-14）
 
 - **事实修正**：`StatusRow` 不画统计（源码注释：version + mode switch only）；`轮/步 · tok/s` 三组是宿主 `conversation.composer.dock` 的原生 pills。本轮只移动**我们自己的**版本/模式行与 composer 卡片，**没有**对宿主节点做 transform/fixed（其 composerSeat 是 fixed 包含块，移动会脱靶）。
