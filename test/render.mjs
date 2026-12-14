@@ -2895,10 +2895,11 @@ expect('S1: the gear button renders before the add button with a host svg glyph'
   && SRC.includes('M13.0107 7.79377'))
 const gearHtml = build('log').rerender()
 expect('S1: the gear is inside the composer bar', gearHtml.includes('dsh-cli-csettings') && gearHtml.includes('dsh-cli-cadd'))
-expect('S2/S3: the settings page renders one row per schema item',
+expect('S2/S3: the settings page renders one terminal row per schema item',
   SRC.includes('const schema = CORE.settingsSchema()')
-  && SRC.includes('dsh-cli-set-group')
-  && SRC.includes('settings.keys')
+  && SRC.includes("'data-term': 'settings'")
+  && SRC.includes('dsh-cli-set-row')
+  && SRC.includes('dsh-cli-set-label')
   && SRC.includes('settingsReset()'))
 
 // 1.0.52: settings page wiring.
@@ -2968,6 +2969,16 @@ expect('B4: no per-pane polling timer',
   && SRC.includes("typeof binding.session.subscribe === 'function'"))
 expect('B3: the dead pill and pane-menu rules are gone',
   !SRC.includes('dsh-cli-pill') && !SRC.includes('dsh-cli-pane-menu') && !SRC.includes('dsh-cli-csep') && !SRC.includes('dsh-cli-label'))
+
+expect('S2: the settings page is a flat terminal list with text values',
+  SRC.includes("font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace")
+  && SRC.includes('.dsh-cli-set-row.is-active { background: #1b1f24; color: #c8d0da; }')
+  && !SRC.includes("className: 'dsh-cli-set-step'")
+  && !SRC.includes("className: 'dsh-cli-set-hostbtn'"))
+expect('S2: the settings page has no native form controls',
+  !SRC.includes("type: 'checkbox'")
+  && SRC.includes('className: \'dsh-cli-set-search\'')
+  && SRC.includes("role: 'button', onClick: () => settingsReset()"))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

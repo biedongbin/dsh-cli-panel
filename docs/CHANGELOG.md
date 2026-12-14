@@ -1,3 +1,11 @@
+## 1.0.67 · 设置页改为终端风格扁平列表（2026-12-13）
+
+- **渲染**：`SettingsPage` 重写为等宽 12.5px/18px 的扁平列表：顶部反色 `设置` tab + 右侧 `Esc 返回`；细边框搜索框（`^F` + input）；每行左 `❯ 标签`、值列固定 46% 起点左对齐；选中行整行 `#1b1f24` 底/`#c8d0da` 字；布尔 `开/关`、数字纯文本、枚举当前档位文案；宿主三行（权限/模型/输出模式）行尾 ` ›`，`Enter` 打开宿主选择器；底部左键位提示、右「重置为默认」「复制 JSON」纯文本；数字被夹取时行下 dim `⚠ 已按上限 N 生效`。
+- **键盘**：`↑↓` 移动（不循环）、`←→` 改值（数字 ±1/布尔翻转/枚举循环）、`Enter` 打开带 `›` 的宿主项、`Esc` 关闭并回焦输入框、`^F` 聚焦搜索框；搜索框聚焦时 `Esc` 先清空过滤再回列表，再按一次关闭。
+- **删除**：旧卡片/分组/开关/步进器/圆角 CSS 与 `dsh-cli-set-step`/`-hostbtn`/`-group`/`-head` 等旧样式全部移除，不留两套。
+- **真机（53631/audit93，未全部完成时点读数）**：设置页 12 行、`diff 0/0/0/0`、无 checkbox/select/button 控件、`scrollWidth=clientWidth`、反色行 `#1b1f24`；`verify-settings` 因脚本仍按旧控件选择器取标题/分组/重置按钮，**11/14**（S2/S7/S8），待脚本同步。
+- 提交：`style: render the settings page as a terminal list`（不 push、不发 tag）。
+
 ## 1.0.66 · 跨会话搜索时间片化 + 取消守卫（2026-12-13）
 
 - **search.js**：`decode()` 改 async，帧循环每累计约 6ms（`TICK_MS`）`await setImmediate`，切片边界检查 `shouldAbort`；`searchSessions()` 改 async，逐文件 `try/catch { continue }` 保留，行扫描前再让出一次，`shouldAbort` 命中提前收工返回已有 `{hits, truncated}`。

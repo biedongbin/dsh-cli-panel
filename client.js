@@ -5532,7 +5532,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.66'
+    const VERSION = '1.0.67'
 
     // ---------------------------------------------------------------------- css
 
@@ -5768,22 +5768,36 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
   border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; }
 .dsh-cli-csettings:hover { background: var(--dsw-alias-bg-layer-1, #f5f6f8); color: var(--dsw-alias-label-primary); }
 .dsh-cli-csettings svg { width: 15px; height: 15px; }
-.dsh-cli-settings { position: absolute; inset: 0; z-index: 12; display: flex; flex-direction: column; min-height: 0; overflow: hidden;
-  background: var(--dcli-surface); }
-.dsh-cli-set-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--dcli-border); }
-.dsh-cli-set-close { border: 1px solid var(--dcli-border); background: transparent; border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 11px; color: var(--dsw-alias-label-secondary); cursor: pointer; }
-.dsh-cli-set-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 14px 10px; }
-.dsh-cli-set-group h4 { margin: 10px 0 4px; font-size: 11px; letter-spacing: .04em; color: var(--dcli-muted); text-transform: uppercase; }
-.dsh-cli-set-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 8px; }
-.dsh-cli-set-row.is-active { background: var(--dsw-alias-bg-layer-1, #f5f6f8); }
-.dsh-cli-set-name { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.dsh-cli-set-desc { font-size: 11px; color: var(--dcli-muted); }
-.dsh-cli-set-value { min-width: 84px; text-align: center; font-size: 12px; }
-.dsh-cli-set-step { width: 22px; height: 22px; padding: 0; border: 1px solid var(--dcli-border); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.dsh-cli-set-hostbtn { border: 1px solid var(--dcli-border); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 2px 6px; }
-.dsh-cli-set-foot { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--dcli-border); font-size: 11px; color: var(--dcli-muted); }
-.dsh-cli-set-action { border: 1px solid var(--dcli-border); border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 11px; padding: 2px 8px; cursor: pointer; }
-.dsh-cli-set-json { flex: 1 1 auto; min-width: 0; font: inherit; font-size: 10px; }
+.dsh-cli-settings { position: absolute; inset: 0; z-index: 12; display: flex; flex-direction: column;
+  min-height: 0; overflow: hidden; background: var(--dcli-surface); color: var(--dsw-alias-label-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px; line-height: 18px; padding: 0; }
+.dsh-cli-set-tabs { display: flex; align-items: center; gap: 8px; flex: none; height: 22px; padding: 0 10px; }
+.dsh-cli-set-tab { padding: 0 6px; color: var(--dsw-alias-label-secondary); }
+.dsh-cli-set-tab.is-active { background: var(--dsw-alias-label-primary, #1b1f24); color: var(--dcli-surface); }
+.dsh-cli-set-tabs .dsh-cli-set-esc { margin-left: auto; color: var(--dcli-muted); cursor: pointer; }
+.dsh-cli-set-searchrow { flex: none; padding: 0 10px; margin: 2px 0 2px; }
+.dsh-cli-set-search { display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 6px;
+  border: 1px solid var(--dcli-border-strong); border-radius: 0; }
+.dsh-cli-set-search .dsh-cli-set-key { color: var(--dcli-muted); flex: none; }
+.dsh-cli-set-search input { flex: 1 1 auto; min-width: 0; border: 0; outline: 0; background: transparent;
+  color: inherit; font: inherit; height: 18px; padding: 0; }
+.dsh-cli-set-list { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 10px; }
+.dsh-cli-set-row { display: flex; align-items: center; height: 18px; line-height: 18px; padding: 0;
+  border: 0; border-radius: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.dsh-cli-set-row .dsh-cli-set-label { flex: none; width: 46%; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-set-row .dsh-cli-set-pick { display: inline-block; width: 1ch; }
+.dsh-cli-set-row .dsh-cli-set-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; text-align: left; }
+.dsh-cli-set-row.is-active { background: #1b1f24; color: #c8d0da; }
+.dsh-cli-set-row.is-active .dsh-cli-set-pick { color: #c8d0da; }
+.dsh-cli-set-warn { height: 18px; line-height: 18px; color: var(--dcli-muted); white-space: nowrap; }
+.dsh-cli-set-foot { flex: none; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 2px 10px; color: var(--dcli-muted); }
+.dsh-cli-set-acts { flex: none; display: flex; align-items: center; }
+.dsh-cli-set-act { color: inherit; cursor: pointer; margin-left: 16px; }
+.dsh-cli-set-json { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 .dsh-cli-panes-grid { display: grid; align-content: stretch; grid-template-columns: repeat(var(--dsh-grid-cols, 1), minmax(0, 1fr)); grid-template-rows: repeat(var(--dsh-grid-rows, 1), minmax(0, 1fr)); overflow: hidden; }
 .dsh-cli-panes-grid > .dsh-cli-pane { min-width: 0; min-height: 0; max-width: none; max-height: none; }
 .dsh-cli-panes-grid > .dsh-cli-pane-splitter { display: none !important; }
@@ -12420,14 +12434,24 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       function SettingsPage(props) {
         const { t, values, host, onClose } = props
         const schema = CORE.settingsSchema()
-        const groups = []
-        for (const item of schema) if (!groups.includes(item.group)) groups.push(item.group)
-        const [cursor, setCursor] = React.useState(0)
+        const [cursor, setCursorState] = React.useState(0)
+        const [query, setQuery] = React.useState('')
+        const [searchOpen, setSearchOpen] = React.useState(false)
         const [copied, setCopied] = React.useState('')
-        const cursorRef = React.useRef(0)
-        cursorRef.current = cursor
-        const valuesRef = React.useRef(values)
-        valuesRef.current = values
+        const searchRef = React.useRef(null)
+        // A number the host clamped on load is reported under its row.
+        const [clamped] = React.useState(() => {
+          const out = {}
+          try {
+            const raw = JSON.parse(localStorage.getItem('dsh-cli.settings') || '{}')
+            for (const item of CORE.settingsSchema()) {
+              if (item.kind !== 'number') continue
+              const stored = raw[item.key]
+              if (typeof stored === 'number' && stored !== values[item.key]) out[item.key] = true
+            }
+          } catch { /* settings are optional */ }
+          return out
+        })
         const change = (item, delta) => {
           if (item.kind === 'bool') { settingsPatch(item.key, values[item.key] !== true); return }
           if (item.kind === 'enum') {
@@ -12438,15 +12462,61 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           }
           settingsPatch(item.key, (Number(values[item.key]) || item.defaultValue) + delta * (item.step || 1))
         }
+        const valueText = (item, rowValues) => {
+          if (item.kind === 'bool') return rowValues[item.key] === true ? t('settings.on') : t('settings.off')
+          if (item.kind === 'enum') {
+            const option = item.options.find(entry => entry.value === rowValues[item.key]) || item.options[0]
+            return t(option.labelKey)
+          }
+          return String(rowValues[item.key])
+        }
+        const hostRows = [
+          { kind: 'host', key: 'session.permission', name: t('settings.permission'), value: host.permission === undefined ? '—' : String(host.permission), action: host.onPermission },
+          { kind: 'host', key: 'session.model', name: t('settings.model'), value: host.model === undefined ? '—' : String(host.model), action: host.onModel },
+          { kind: 'host', key: 'session.mode', name: t('settings.mode'), value: host.mode === undefined ? '—' : String(host.mode), action: () => host.onMode(nextMode(host.mode)) },
+        ]
+        const baseRows = [
+          ...hostRows,
+          ...schema.map(item => ({ kind: 'set', key: item.key, item, name: t(item.labelKey), value: valueText(item, values) })),
+        ]
+        const needle = query.trim().toLowerCase()
+        const rows = needle === '' ? baseRows : baseRows.filter(row => `${row.name} ${row.value}`.toLowerCase().includes(needle))
+        const cursorNow = rows.length === 0 ? 0 : Math.min(cursor === undefined ? 0 : cursor, rows.length - 1)
+        const setCursor = next => setCursorState(typeof next === 'function' ? next(cursorNow) : next)
+        const openSearch = () => {
+          setSearchOpen(true)
+          const focus = () => { if (searchRef.current && typeof searchRef.current.focus === 'function') searchRef.current.focus() }
+          focus()
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focus)
+        }
+        const leaveSearch = () => {
+          setQuery('')
+          setSearchOpen(false)
+          try { if (document.activeElement && document.activeElement.blur) document.activeElement.blur() } catch { /* optional */ }
+        }
         const onKeyDown = event => {
-          if (event.key === 'Escape') { event.preventDefault(); onClose(); return }
-          if (event.key === 'ArrowDown') { event.preventDefault(); setCursor(c => Math.min(schema.length - 1, c + 1)); return }
-          if (event.key === 'ArrowUp') { event.preventDefault(); setCursor(c => Math.max(0, c - 1)); return }
-          const item = schema[cursor]
-          if (!item) return
-          if (event.key === 'ArrowRight') { event.preventDefault(); change(item, 1); return }
-          if (event.key === 'ArrowLeft') { event.preventDefault(); change(item, -1); return }
-          if (event.key === 'Enter') { event.preventDefault(); change(item, 1) }
+          if (!event) return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            if (query !== '' || searchOpen === true) { leaveSearch(); return }
+            onClose()
+            return
+          }
+          if ((event.ctrlKey === true || event.metaKey === true) && String(event.key).toLowerCase() === 'f') {
+            event.preventDefault()
+            openSearch()
+            return
+          }
+          if (event.key === 'ArrowDown') { event.preventDefault(); setCursor(current => Math.min(rows.length - 1, current + 1)); return }
+          if (event.key === 'ArrowUp') { event.preventDefault(); setCursor(current => Math.max(0, current - 1)); return }
+          const row = rows[cursorNow]
+          if (!row) return
+          if (row.kind === 'host') {
+            if (event.key === 'Enter') { event.preventDefault(); if (typeof row.action === 'function') row.action() }
+            return
+          }
+          if (event.key === 'ArrowRight') { event.preventDefault(); change(row.item, 1); return }
+          if (event.key === 'ArrowLeft') { event.preventDefault(); change(row.item, -1) }
         }
         const copyJson = () => {
           const text = JSON.stringify(values, null, 2)
@@ -12455,56 +12525,68 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           setCopied(text)
           try { navigator.clipboard.writeText(text).catch(() => {}) } catch { /* clipboard is optional */ }
         }
-        const hostRows = [
-          { key: 'session.permission', name: t('settings.permission'), value: host.permission === undefined ? '—' : String(host.permission), action: host.onPermission },
-          { key: 'session.model', name: t('settings.model'), value: host.model === undefined ? '—' : String(host.model), action: host.onModel },
-          { key: 'session.mode', name: t('settings.mode'), value: host.mode === undefined ? '—' : String(host.mode), action: () => host.onMode(nextMode(host.mode)) },
-        ]
         React.useEffect(() => {
-          const handler = event => { if (!event) return; onKeyDown(event) }
+          const handler = event => { onKeyDown(event) }
           document.addEventListener('keydown', handler, true)
           return () => document.removeEventListener('keydown', handler, true)
         })
-        return h('div', { className: 'dsh-cli-root dsh-cli-settings', tabIndex: -1 }, [
-          h('header', { key: 'head', className: 'dsh-cli-set-head' }, [
-            h('b', { key: 't' }, t('settings.title')),
-            h('button', { key: 'x', type: 'button', className: 'dsh-cli-set-close', onClick: onClose, title: t('settings.close') }, 'Esc'),
+        const rowNodes = []
+        for (const row of rows) {
+          const active = row === rows[cursorNow]
+          rowNodes.push(h('div', {
+            key: row.key,
+            className: `dsh-cli-set-row${active ? ' is-active' : ''}`,
+            'data-row': row.key,
+            role: 'option',
+            'aria-selected': active,
+            onMouseDown: () => setCursorState(rows.indexOf(row)),
+            onClick: () => {
+              if (row.kind === 'host') { if (typeof row.action === 'function') row.action(); return }
+              change(row.item, 1)
+            },
+          }, [
+            h('span', { key: 'l', className: 'dsh-cli-set-label' }, [
+              h('span', { key: 'p', className: 'dsh-cli-set-pick' }, active ? '❯' : ' '),
+              row.name,
+            ]),
+            h('span', { key: 'v', className: 'dsh-cli-set-value' }, row.kind === 'host' ? `${row.value} ›` : row.value),
+          ]))
+          if (row.kind === 'set' && clamped[row.key] === true) {
+            rowNodes.push(h('div', { key: `${row.key}#warn`, className: 'dsh-cli-set-warn' }, `⚠ ${t('settings.clamped', { value: values[row.key] })}`))
+          }
+        }
+        return h('div', {
+          className: 'dsh-cli-root dsh-cli-settings',
+          tabIndex: -1,
+          'data-term': 'settings',
+          'data-setting-rows': String(rows.length),
+        }, [
+          h('div', { key: 'tabs', className: 'dsh-cli-set-tabs' }, [
+            h('span', { key: 'tab', className: 'dsh-cli-set-tab is-active' }, t('settings.title')),
+            h('span', { key: 'esc', className: 'dsh-cli-set-esc', role: 'button', onClick: onClose }, t('settings.escBack')),
           ]),
-          h('div', { key: 'body', className: 'dsh-cli-set-body' }, groups.map(group => h('section', { key: group, className: 'dsh-cli-set-group' }, [
-            h('h4', { key: 'h' }, t(`settings.group.${group}`)),
-            ...schema.filter(item => item.group === group).map(item => {
-              const index = schema.indexOf(item)
-              const rowClass = `dsh-cli-set-row${index === cursor ? ' is-active' : ''}`
-              if (item.kind === 'bool' || item.kind === 'enum') {
-                const label = item.kind === 'bool'
-                  ? (values[item.key] === true ? t('settings.on') : t('settings.off'))
-                  : (item.options.find(option => option.value === values[item.key]) || item.options[0]).labelKey
-                const text = item.kind === 'bool' ? label : t(label)
-                return h('div', { key: item.key, className: rowClass, onMouseDown: () => setCursor(index), onClick: () => change(item, 1) }, [
-                  h('span', { key: 'n', className: 'dsh-cli-set-name' }, [h('b', { key: 'l' }, t(item.labelKey)), h('span', { key: 'd', className: 'dsh-cli-set-desc' }, item.apply === 'new' ? t('settings.applyNew') : t('settings.applyInstant'))]),
-                  h('span', { key: 'v', className: 'dsh-cli-set-value' }, text),
-                ])
-              }
-              return h('div', { key: item.key, className: rowClass, onMouseDown: () => setCursor(index) }, [
-                h('span', { key: 'n', className: 'dsh-cli-set-name' }, [h('b', { key: 'l' }, t(item.labelKey)), h('span', { key: 'd', className: 'dsh-cli-set-desc' }, item.apply === 'new' ? t('settings.applyNew') : t('settings.applyInstant'))]),
-                h('button', { key: 'm', type: 'button', className: 'dsh-cli-set-step', onClick: () => change(item, -1) }, '−'),
-                h('span', { key: 'v', className: 'dsh-cli-set-value' }, String(values[item.key])),
-                h('button', { key: 'p', type: 'button', className: 'dsh-cli-set-step', onClick: () => change(item, 1) }, '+'),
-              ])
-            }),
-          ]))),
-          h('div', { key: 'session', className: 'dsh-cli-set-group dsh-cli-set-host' }, [
-            h('h4', { key: 'h' }, t('settings.group.session')),
-            ...hostRows.map((row, index) => h('div', { key: row.key, className: `dsh-cli-set-row${index === cursor ? ' is-active' : ''}` }, [
-              h('span', { key: 'n', className: 'dsh-cli-set-name' }, h('b', {}, row.name)),
-              h('button', { key: 'v', type: 'button', className: 'dsh-cli-set-value dsh-cli-set-hostbtn', onClick: row.action }, row.value),
-            ])),
+          h('div', { key: 'search', className: 'dsh-cli-set-searchrow' }, [
+            h('div', { className: 'dsh-cli-set-search' }, [
+              h('span', { key: 'k', className: 'dsh-cli-set-key' }, '^F'),
+              h('input', {
+                key: 'q',
+                ref: searchRef,
+                type: 'text',
+                value: query,
+                placeholder: t('settings.searchPlaceholder'),
+                'aria-label': t('settings.searchPlaceholder'),
+                onChange: event => { setQuery(event.target.value); setCursorState(0) },
+              }),
+            ]),
           ]),
-          h('footer', { key: 'foot', className: 'dsh-cli-set-foot' }, [
-            h('span', { key: 'hint' }, t('settings.keys')),
-            h('button', { key: 'reset', type: 'button', className: 'dsh-cli-set-action', onClick: () => settingsReset() }, t('settings.reset')),
-            h('button', { key: 'copy', type: 'button', className: 'dsh-cli-set-action', onClick: copyJson }, copied === '' ? t('settings.copy') : t('settings.copied')),
-            copied !== '' && copied.length > 40 ? h('input', { key: 'json', readOnly: true, value: copied, className: 'dsh-cli-set-json' }) : null,
+          h('div', { key: 'list', className: 'dsh-cli-set-list', role: 'listbox' }, rowNodes),
+          copied === '' ? null : h('input', { key: 'json', readOnly: true, value: copied, className: 'dsh-cli-set-json' }),
+          h('div', { key: 'foot', className: 'dsh-cli-set-foot' }, [
+            h('span', { key: 'hint' }, t('settings.termKeys')),
+            h('span', { key: 'acts', className: 'dsh-cli-set-acts' }, [
+              h('span', { key: 'reset', className: 'dsh-cli-set-act', role: 'button', onClick: () => settingsReset() }, t('settings.reset')),
+              h('span', { key: 'copy', className: 'dsh-cli-set-act', role: 'button', onClick: copyJson }, copied === '' ? t('settings.copy') : t('settings.copied')),
+            ]),
           ]),
         ])
       }
@@ -13040,6 +13122,10 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'settings.composerStyleHint': 'v1 为经典外观；统计仍使用宿主控件',
         'settings.composerV1': 'v1 经典',
         'settings.composerV2': 'v2 当前',
+        'settings.escBack': 'Esc 返回',
+        'settings.termKeys': '↑↓ 选择  ←→ 调整  Enter 打开  Esc 返回',
+        'settings.searchPlaceholder': '搜索设置…',
+        'settings.clamped': '已按上限 {value} 生效',
         'cmd.homeStatus': 'home：{mode}（默认 panel；切换后需刷新生效）',
         'cmd.homeSet': 'home 已设为 {mode}，刷新后生效',
         'cmd.homeUsage': '用法：/home conversation|panel',
