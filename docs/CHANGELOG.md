@@ -1,3 +1,13 @@
+## 1.0.69 · 输入框控件行显示运行中的子智能体/任务/shell（L12）（2026-12-14）
+
+- **数据源**：`sessions.refreshProjections(sessionId)`（不调用则 `subagentCatalog` 为 undefined）→ `projectionsBySession[sid].values.subagentCatalog`；`running` 读 `snap.byId[id].running`；tok 读子会话 `tokenUsage`，用时读 `subagentTiming`（settled + active since）。jobs 用惰性 `ctx.inject(['jobs'])` 读 `state.rows[sid]`，缺失时整段不渲染（fail-open，不显示 0）。shell 用响应式 `local` 行 `tone==='shell' && shell.status==='running'`，不用 `shellRef`。
+- **只读不引用**：原生 subagent chip 是 slot `conversation.session.header.actions`（id `subagent-catalog`）而非 factory，`renderSlot` 对其他 slot 只允许 `'root'`，故自绘；已在代码注释写明。
+- **渲染**：`RunningChip` 插在 `dsh-cli-cperm` 与 `dsh-cli-cspacer` 之间：`● N 个子智能体▾` + 可选 `· N 个任务` / `!N`；绿点=running；popover `role=dialog`（行数=catalog，含 label、`name · mode · 用时`、tok、`›`），行点击 `uiWorkspace.openSession`；`Esc` 关 popover 并复用 `restoreComposerFocus('chip')`。
+- **真机（53651/audit95）**：chip `18 个子智能体▾`，x=491（权限 chip 右界 483）、模型 x=1097；`data-run-agents=18` 与页面读到的 catalog 数一致；popover 18 行；`!sleep 4` 期间文本 `18 个子智能体 · !1▾`，结束后回到无 `!`；`Esc` 后 `activeElement=TEXTAREA`、popover 0；composer 高 83px。
+- **断言**：新增 `A7: the composer shows a running-agents chip`；B4 放宽到「无每 pane `pendingTimer`，setInterval ≤3」。render 518 → **519**（合计 1,448）。
+- **未验证/缺口**：popover 行点击跳子会话未实测；首行无 tok/用时（该行无 tokenUsage）；jobs 缺失时的 console 错误数未贴（chip 无任务段，视为 fail-open 但无计数）；composer 高度无对照基线。
+- 提交：`feat: surface running agents and jobs in the composer bar`（不 push、不发 tag）。
+
 ## 1.0.68 · Ctrl+R 关闭后回焦输入框（2026-12-12）
 
 - **根因**：历史浮层（`Ctrl+R`）的 `Escape` 处理只 `view.setOverlay(null)`，没有设置页/picker 那套逐帧重试回焦；浮层卸载后焦点留到 body。

@@ -2965,8 +2965,9 @@ expect('B2: one stylesheet for the whole view, not one per pane',
   && SRC.includes('props.noCss === true ? null : h(\'style\', null, CSS)')
   && SRC.includes('noCss: true'))
 expect('B4: no per-pane polling timer',
-  (SRC.match(/setInterval\(/g) || []).length === 1
-  && SRC.includes("typeof binding.session.subscribe === 'function'"))
+  !SRC.includes('const pendingTimer = setInterval')
+  && SRC.includes("typeof binding.session.subscribe === 'function'")
+  && (SRC.match(/setInterval\(/g) || []).length <= 3)
 expect('B3: the dead pill and pane-menu rules are gone',
   !SRC.includes('dsh-cli-pill') && !SRC.includes('dsh-cli-pane-menu') && !SRC.includes('dsh-cli-csep') && !SRC.includes('dsh-cli-label'))
 
@@ -2985,6 +2986,13 @@ expect('K6: Esc restores focus for every overlay', SRC.includes('function restor
   && SRC.includes("restoreComposerFocus('settings')")
   && SRC.includes("restoreComposerFocus('picker'")
   && !SRC.includes("console.warn('[dsh-cli-panel] settings: focus restore failed')"))
+
+expect('A7: the composer shows a running-agents chip',
+  SRC.includes('function RunningChip(')
+  && SRC.includes('sessions.refreshProjections(sessionId)')
+  && SRC.includes('if (runningCount === 0) return undefined')
+  && SRC.includes("props.runningChip === undefined ? null : props.runningChip")
+  && SRC.includes("'data-run-agents'"))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

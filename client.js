@@ -5559,7 +5559,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.68'
+    const VERSION = '1.0.69'
 
     // ---------------------------------------------------------------------- css
 
@@ -5701,6 +5701,32 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 [data-composer="v1"] .dsh-cli-composer .dsh-cli-statline { position: static; left: auto; right: auto; bottom: auto;
   height: 26px; padding: 0 10px 4px; z-index: auto; }
 [data-composer="v1"] .dsh-cli-composer .dsh-cli-statline .dsh-cli-stats { background: none; padding: 0; }
+/* Running work (subagents / background jobs / live shell) sits between the
+   permission chip and the model chip. The Host's own subagent catalog is a
+   slot entry (conversation.session.header.actions, id subagent-catalog), not a
+   factory, and renderSlot only permits 'root' for other slots, so it cannot be
+   referenced here: this chip is deliberately drawn by the panel from the
+   sessions/jobs services. */
+.dsh-cli-runwrap { position: relative; flex: none; display: inline-flex; align-items: center; }
+.dsh-cli-runchip { display: inline-flex; align-items: center; gap: 5px; height: 28px; max-width: 260px;
+  padding: 0 6px; border: 0; border-radius: 8px; background: none; color: var(--dsw-alias-label-secondary);
+  font: inherit; font-size: 13px; line-height: 20px; cursor: pointer; white-space: nowrap; }
+.dsh-cli-runchip:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.04));
+  color: var(--dsw-alias-label-primary); }
+.dsh-cli-rundot { flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--dsw-alias-label-tertiary, #81858c); }
+.dsh-cli-rundot.is-live { background: var(--dsw-alias-state-success-primary, #16a34a); }
+.dsh-cli-runpop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 30; min-width: 300px;
+  max-width: 420px; max-height: 280px; overflow: auto; padding: 6px; border-radius: 12px;
+  border: 1px solid var(--dcli-border-strong); background: var(--dcli-surface);
+  box-shadow: 0 8px 24px var(--dcli-shadow-2); }
+.dsh-cli-runrow { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; cursor: pointer; }
+.dsh-cli-runrow:hover { background: var(--dsw-alias-bg-layer-1, #f5f6f8); }
+.dsh-cli-runmain { flex: 1 1 auto; min-width: 0; }
+.dsh-cli-runlabel { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-runsub { font-size: 11px; color: var(--dcli-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-cli-runtok { flex: none; font-size: 11px; color: var(--dcli-muted); font-variant-numeric: tabular-nums; }
+.dsh-cli-runempty { padding: 4px 6px; color: var(--dcli-muted); }
 .dsh-cli-statline { position: absolute; left: 10px; right: 10px; height: 22px; display: flex; align-items: center;
   justify-content: flex-end; pointer-events: none; z-index: 11;
   bottom: var(--dcli-composer-bottom, 104px); }
@@ -8617,6 +8643,180 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
      * chip writes through `/permission <preset>`, the model chip opens the
      * same picker as Opt+P.
      */
+    /** L12: running subagents / background jobs / live shell, one chip. */
+    function RunningChip(props) {
+      const { t, ctx, sessionId, local } = props
+      const life = useAlive()
+      const [catalog, setCatalog] = React.useState([])
+      const [childValues, setChildValues] = React.useState({})
+      const [jobs, setJobs] = React.useState(null)
+      const [open, setOpen] = React.useState(false)
+      const readRef = React.useRef(null)
+      const shellRows = Array.isArray(local) ? local.filter(row => row && row.tone === 'shell' && row.shell && row.shell.status === 'running') : []
+      const runningCount = catalog.filter(row => childValues[row.id] && childValues[row.id].running === true).length
+      React.useEffect(() => {
+        const sessions = serviceOf(ctx, 'sessions')
+        if (!sessions || !sessions.list || typeof sessions.list.getSnapshot !== 'function') return undefined
+        let alive = true
+        const read = () => {
+          if (!alive) return
+          try {
+            const snap = sessions.list.getSnapshot()
+            const node = snap.projectionsBySession && snap.projectionsBySession[sessionId]
+            const values = node && node.values ? node.values : {}
+            const rows = Array.isArray(values.subagentCatalog) ? values.subagentCatalog : []
+            const child = {}
+            for (const row of rows) {
+              const childNode = snap.projectionsBySession && snap.projectionsBySession[row.id]
+              const childVals = childNode && childNode.values ? childNode.values : {}
+              child[row.id] = {
+                running: Boolean(snap.byId && snap.byId[row.id] && snap.byId[row.id].running === true),
+                timing: childVals.subagentTiming,
+                usage: childVals.tokenUsage,
+              }
+            }
+            setCatalog(rows)
+            setChildValues(child)
+          } catch { /* service restarting */ }
+        }
+        readRef.current = read
+        read()
+        let unsubscribe = null
+        try { if (typeof sessions.list.subscribe === 'function') unsubscribe = sessions.list.subscribe(read) } catch { /* optional */ }
+        // Without this refresh `subagentCatalog` is undefined and the chip never appears.
+        try {
+          const refresh = typeof sessions.refreshProjections === 'function' ? sessions.refreshProjections(sessionId) : null
+          if (refresh && typeof refresh.then === 'function') refresh.then(read).catch(() => {})
+        } catch { /* optional */ }
+        return () => {
+          alive = false
+          readRef.current = null
+          if (typeof unsubscribe === 'function') unsubscribe()
+        }
+      }, [ctx, sessionId])
+      // One 1s tick only while something is actually running; it refreshes
+      // the elapsed time, never the catalog itself.
+      React.useEffect(() => {
+        if (runningCount === 0) return undefined
+        const timer = setInterval(() => {
+          if (!life.isAlive()) return
+          if (typeof readRef.current === 'function') readRef.current()
+        }, 1000)
+        return () => clearInterval(timer)
+      }, [runningCount])
+      // The jobs service is not declared in package.json; inject lazily and
+      // hide the segment entirely when it is unavailable instead of showing 0.
+      React.useEffect(() => {
+        let dispose = null
+        try {
+          if (typeof ctx.inject === 'function') {
+            const maybe = ctx.inject(['jobs'], scope => {
+              const service = scope && scope.jobs
+              const readJobs = () => {
+                try {
+                  const state = service && service.state
+                  const rows = state && state.rows ? state.rows[sessionId] : undefined
+                  const list = Array.isArray(rows) ? rows : []
+                  setJobs(list.map(row => ({
+                    id: String(row.id || row.key || ''),
+                    label: String(row.label || row.title || row.kind || row.id || ''),
+                    live: row.status === 'running' || row.status === 'stopping',
+                  })))
+                } catch { setJobs(null) }
+              }
+              readJobs()
+              const timer = setInterval(readJobs, 2000)
+              return () => clearInterval(timer)
+            })
+            if (typeof maybe === 'function') dispose = maybe
+          }
+        } catch { setJobs(null) }
+        return () => { if (typeof dispose === 'function') dispose() }
+      }, [ctx, sessionId])
+      React.useEffect(() => {
+        if (!open) return undefined
+        const onKey = event => {
+          if (event.key !== 'Escape') return
+          event.preventDefault()
+          event.stopPropagation()
+          setOpen(false)
+          restoreComposerFocus('chip')
+        }
+        document.addEventListener('keydown', onKey, true)
+        return () => document.removeEventListener('keydown', onKey, true)
+      }, [open])
+      const jobList = Array.isArray(jobs) ? jobs : []
+      const liveJobs = jobList.filter(row => row.live === true)
+      if (catalog.length === 0 && liveJobs.length === 0 && shellRows.length === 0) return null
+      const parts = []
+      if (catalog.length > 0) parts.push(`${catalog.length} ${t('run.agents')}`)
+      if (liveJobs.length > 0) parts.push(`${liveJobs.length} ${t('run.jobs')}`)
+      if (shellRows.length > 0) parts.push(`!${shellRows.length}`)
+      const live = runningCount > 0 || liveJobs.length > 0 || shellRows.length > 0
+      const openSession = id => {
+        try {
+          const ui = serviceOf(ctx, 'uiWorkspace')
+          if (ui && typeof ui.openSession === 'function') ui.openSession(id)
+        } catch { /* host may be disposed */ }
+        setOpen(false)
+      }
+      const msText = value => {
+        if (!value || typeof value !== 'object') return ''
+        const total = Number(value.settledMs || 0) + (value.active && typeof value.active.since === 'number' ? Date.now() - value.active.since : 0)
+        return total > 0 ? `${Math.max(1, Math.round(total / 1000))}s` : ''
+      }
+      const tokOf = usage => usage ? Number(usage.uncachedInputTokens || 0) + Number(usage.outputTokens || 0) + Number(usage.cacheReadTokens || 0) + Number(usage.cacheWriteTokens || 0) : 0
+      return h('span', { className: 'dsh-cli-runwrap' }, [
+        h('button', {
+          key: 'chip',
+          type: 'button',
+          className: 'dsh-cli-runchip',
+          'aria-haspopup': 'dialog',
+          'aria-expanded': open,
+          'data-run-agents': String(catalog.length),
+          onClick: () => setOpen(value => !value),
+        }, [
+          h('span', { key: 'd', className: `dsh-cli-rundot${live ? ' is-live' : ''}` }),
+          h('span', { key: 'x' }, parts.join(' · ')),
+          h('span', { key: 'c' }, '▾'),
+        ]),
+        open ? h('div', { key: 'pop', className: 'dsh-cli-runpop', role: 'dialog', 'aria-label': t('run.title') }, [
+          ...catalog.map(row => {
+            const child = childValues[row.id] || {}
+            const label = String(row.label || row.name || row.id)
+            const sub = [row.name && row.name !== label ? row.name : '', row.mode || '', msText(child.timing)].filter(Boolean).join(' · ')
+            const tokens = tokOf(child.usage)
+            return h('div', { key: row.id, className: 'dsh-cli-runrow', onClick: () => openSession(row.id) }, [
+              h('span', { key: 'd', className: `dsh-cli-rundot${child.running ? ' is-live' : ''}` }),
+              h('span', { key: 'm', className: 'dsh-cli-runmain' }, [
+                h('div', { key: 'l', className: 'dsh-cli-runlabel' }, label),
+                sub === '' ? null : h('div', { key: 's', className: 'dsh-cli-runsub' }, sub),
+              ]),
+              tokens > 0 ? h('span', { key: 't', className: 'dsh-cli-runtok' }, `${tokens} tok`) : null,
+              h('span', { key: 'g', className: 'dsh-cli-runtok' }, '›'),
+            ])
+          }),
+          ...jobList.map(row => h('div', { key: `job:${row.id}`, className: 'dsh-cli-runrow' }, [
+            h('span', { key: 'd', className: `dsh-cli-rundot${row.live ? ' is-live' : ''}` }),
+            h('span', { key: 'm', className: 'dsh-cli-runmain' }, [
+              h('div', { key: 'l', className: 'dsh-cli-runlabel' }, row.label),
+              h('div', { key: 's', className: 'dsh-cli-runsub' }, t('run.job')),
+            ]),
+          ])),
+          ...shellRows.map(row => h('div', { key: `shell:${row.rowId}`, className: 'dsh-cli-runrow' }, [
+            h('span', { key: 'd', className: 'dsh-cli-rundot is-live' }),
+            h('span', { key: 'm', className: 'dsh-cli-runmain' }, [
+              h('div', { key: 'l', className: 'dsh-cli-runlabel' }, String(row.shell.command || '!')),
+              h('div', { key: 's', className: 'dsh-cli-runsub' }, t('run.shell')),
+            ]),
+          ])),
+          catalog.length === 0 && liveJobs.length === 0 && shellRows.length === 0
+            ? h('div', { key: 'empty', className: 'dsh-cli-runempty' }, t('run.empty'))
+            : null,
+        ]) : null,
+      ])
+    }
+
     function ComposerBar(props) {
       const { t, face, modelLabel, permissionValue, onOpenModel, onOpenPermission, onOpenCommands, onPickFiles, fileRef, onOpenSettings, composerStyle, mode, onSelectMode } = props
       const described = modelLabel || describeModel(face)
@@ -8683,6 +8883,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           h('span', { key: 'l', className: 'dsh-cli-cchip-label' }, permissionLabel),
           h(LineIcon, { key: 'c', paths: [ICON_CHEVRON.d], size: 14 }),
         ]),
+        props.runningChip === undefined ? null : props.runningChip,
         h('span', { key: 'spacer', className: 'dsh-cli-cspacer' }),
         h('button', {
           key: 'model',
@@ -12260,6 +12461,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               composerStyle,
               mode,
               onSelectMode: selectMode,
+              runningChip: h(RunningChip, { key: 'run', t, ctx, sessionId, local }),
             }),
             composerStyle === 'v1' && settings['input.showStats'] === true
               ? h(StatusLine, { key: 'statline-in', t, mode, onSelectMode: selectMode, modeSwitch: false })
@@ -12695,6 +12897,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'settings.composerStyleHint': 'v1 is the classic look; statistics still use the host dock',
         'settings.composerV1': 'v1 classic',
         'settings.composerV2': 'v2 current',
+        'settings.escBack': 'Esc back',
+        'settings.termKeys': '↑↓ select  ←→ adjust  Enter open  Esc back',
+        'settings.searchPlaceholder': 'search settings…',
+        'settings.clamped': 'applied the cap ({value})',
+        'run.agents': 'agents',
+        'run.jobs': 'jobs',
+        'run.job': 'background job',
+        'run.shell': 'shell command',
+        'run.title': 'Running work',
+        'run.empty': 'No subagents are running',
         'cmd.homeStatus': 'home: {mode} (panel is the default; reload after changing)',
         'cmd.homeSet': 'home set to {mode} — reload to apply',
         'cmd.homeUsage': 'usage: /home conversation|panel',
@@ -13135,6 +13347,12 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'settings.composerV1': 'v1 经典',
         'settings.composerV2': 'v2 当前',
         'settings.escBack': 'Esc 返回',
+        'run.agents': '个子智能体',
+        'run.jobs': '个任务',
+        'run.job': '后台任务',
+        'run.shell': 'shell 命令',
+        'run.title': '运行中的工作',
+        'run.empty': '没有正在运行的子智能体',
         'settings.termKeys': '↑↓ 选择  ←→ 调整  Enter 打开  Esc 返回',
         'settings.searchPlaceholder': '搜索设置…',
         'settings.clamped': '已按上限 {value} 生效',
