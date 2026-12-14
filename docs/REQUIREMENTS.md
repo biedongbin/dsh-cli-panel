@@ -38,7 +38,7 @@
 | L7 | TAB 溢出 | 部分 | `scrollWidth > clientWidth`、第 5 个可滚入可见（`scrollLeft>0`）；**`scrollIntoView` 目前在每次渲染触发，不只 active 变化**（已知缺口） |
 | L8 | 2 个原生按钮（`…` / `▯`）全局只有一份，固定右上角 | 已实现 | `.dsh-cli-view > .dsh-cli-chrome` 在 pane map 外渲染（`:5613-5627`、`:14016-14040`）；单格与 9 格均 2 个子节点；`… (1372,2) 28×22`、`▯ (1406,2) 22×22`，view right=1440；TAB 中心不被遮挡 |
 | L9 | 原生右栏的打开方式（受宿主约束） | 已实现 | `▯` 与文件卡片同一 handover 序列；真机 `cliRoots 1→0` 后 `[data-rightbar-col]` 宽 **648**、可见后代 **4**、文本「空面板」；回侧栏 CLI 恢复面板并 `aria-pressed=true` |
-| L9b | **CLI 运行在 `main.conversation` 槽时（`dsh-cli.home=conversation`），`▯` 在当前窗口展开原生右栏且 CLI 不卸载**（可选形态，默认面板） | 已实现 | `main.conversation` 注册 `priority:-1`；开关 `localStorage`/hash/命令；conversation 模式 `▯` 不 handover；失败打印 `home: fallback to panel` 并写回 panel |
+| L9b | **CLI 运行在 `main.conversation` 槽时（`dsh-cli.home=conversation`），`▯` 在当前窗口展开原生右栏且 CLI 不卸载**（可选形态，默认面板） | 已实现 | `main.conversation` 注册 `priority:-1`；开关 `localStorage`/hash/命令；conversation 模式 `▯` 不 handover；失败打印 `home: fallback to panel` 并写回 panel  追加判据（1.0.74）：**默认落位改为会话席位**（`homeRequested()` 无显式设置返回 `conversation`）；`▯` 在默认形态原地开右栏且 CLI 不卸载；`/home panel` 写 localStorage 后刷新回退面板形态。真机：默认会话席位 `cliRoots=1`、`activePanel="null"`、`nativeEmbed=host`；点 `▯` 右栏宽 **648**、`cliRoots 1→1`；再点收起右栏宽 0、CLI 仍在。 |
 | L9c | URL 参数通道（`?cliHome=`）与可靠性 | 已实现 | 带 token 访问会清空 query；改用 `#cliHome=` hash 与 `/home conversation/panel` 命令；优先级 hash > query > localStorage；真机 hash 模式 activePanel=null、右栏 648、cliRoots 1→1 |
 | L10 | 输入区：单行 textarea + 控件行（`+` / 权限 chip / 模型 chip）+ 状态行（版本号 + 模式切换） | 部分 | 输入区默认 1 行、随内容增高、上限 168px（`--dcli-input-max`）；单行 textarea + 控件行 + 状态行 |
 | L11 | 模式切换（native/cards/log）在状态行**最右端、版本号右侧**；窄窗收成 `▾` 菜单；`Ctrl+Shift+M` 循环 | 已实现 | 顺序读数；窄窗为菜单；快捷键生效 |

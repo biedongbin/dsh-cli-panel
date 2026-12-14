@@ -1,3 +1,12 @@
+## 1.0.74 · CLI 默认落位改为会话席位（L9d）（2026-12-14）
+
+- **根因**：宿主 `RightbarRoot` 仅在 `layout.panelInfo.activePanelId === null` 时渲染。CLI 作为 `main` 面板时 `activePanelId='cli'`，右栏不渲染，所以 `▯` 只能 handover（`uiWorkspace.openSession`）→ 面板卸载 → 看起来"跳原生窗口"。
+- **修法**：`homeRequested()` 无显式设置时返回 **`conversation`**（优先级仍 hash > query > localStorage > 默认）；`HOME_RUNTIME` 供运行时回退翻转；`▯` 在 `conversation` 下直接 `layout.openRightbar(true,false)`（400ms 重试），panel 下保留 handover；`/home panel` 写 localStorage + 提示刷新回退。双入口同时注册的尝试会让宿主自动选中 `main`（`activePanelId != null`、席位不渲染），因此 conversation 模式仍只注册席位，panel 由 `/home panel` 刷新进入。
+- **真机（53711/audit102）**：默认会话席位 `cliRoots=1`、`data-cli-active-panel="null"`、`data-native-embed=host`；点 `▯` 右栏宽 **648**、`cliRoots 1→1`（CLI 不卸载）；再点右栏宽 **0**、CLI 仍在；localStorage 置 `dsh-cli.home=panel` 刷新后进入面板形态。
+- 断言：新增 `L9d: the conversation seat is the default home`；render 522→**523**（合计 1,452）。
+- 未验：`/home` 命令交互与刷新回退、Enter 发送、`Ctrl+R`、模式切换（本轮未逐项执行）。
+- 提交：`feat: run the cli in the conversation seat by default`（不 push、不发 tag）。
+
 ## 1.0.72 · 运行中指示器判据统一与弹层可关闭（L12b/L12c）（2026-12-14）
 
 - **缺陷 1（绿 chip / 灰行）根因**：chip 绿点用 `byId[id].running`，行状态点只看颜色且列表按 `createdAt`（catalog 顺序）排列，运行中的行可能被埋在已完成的里；`subagentTiming.active` 与 `byId.running` 投影刷新不同步时没有文字可区分。

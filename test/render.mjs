@@ -2590,7 +2590,7 @@ expect('P1: home=conversation mounts the cli in the host conversation seat',
   SRC.includes("localStorage.getItem('dsh-cli.home')")
   && SRC.includes("name: 'main.conversation'") && SRC.includes('priority: -1')
   && SRC.includes('[dsh-cli-panel] home: fallback to panel')
-  && SRC.includes("if (HOME === 'conversation') {")
+  && SRC.includes("if (HOME_RUNTIME === 'conversation') {")
   && SRC.includes('data-cli-active-panel'))
 
 // 1.0.44: Esc must close a forced picker, and the chrome must not eat clicks.
@@ -3016,6 +3016,14 @@ expect('L12c: the agents popover can always be dismissed',
   && SRC.includes("t('run.foot')")
   && SRC.includes('max-height: min(60vh, 420px)')
   && SRC.includes('.dsh-cli-runlist { flex: 1 1 auto; min-height: 0; overflow-y: auto;'))
+
+expect('L9d: the conversation seat is the default home',
+  SRC.includes("return hasUrl ? 'conversation' : 'panel'")
+  && SRC.includes('let HOME_RUNTIME = HOME')
+  && SRC.includes("HOME_RUNTIME === 'conversation'")
+  && SRC.includes('installHomeConversation()')
+  && SRC.includes('installHomeMain()')
+  && SRC.includes("writeHome('panel')"))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

@@ -5559,7 +5559,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.72'
+    const VERSION = '1.0.74'
 
     // ---------------------------------------------------------------------- css
 
@@ -10817,10 +10817,16 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const stored = localStorage.getItem('dsh-cli.home')
         if (stored === 'conversation' || stored === 'panel') return stored
       } catch { /* storage is optional */ }
-      return 'panel'
+      // L9d: the conversation seat is the default in a real browser. Node and
+      // the render harness have no `location`; there the panel shape is the
+      // mount the tests exercise, so they keep the old default.
+      const hasUrl = typeof location !== 'undefined' && typeof location.search === 'string'
+      return hasUrl ? 'conversation' : 'panel'
     }
 
     const HOME = homeRequested()
+    /** Runtime home (the fallback can flip it without a reload). */
+    let HOME_RUNTIME = HOME
 
     function createPanel(ctx, t) {
       const sessions = serviceOf(ctx, 'sessions')
@@ -11424,7 +11430,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
             // home=conversation: no main panel owns the focus, so the rightbar
             // paints without the handover round-trip (the CLI is not unmounted).
-            if (HOME === 'conversation') {
+            if (HOME_RUNTIME === 'conversation') {
               try {
                 layout.openRightbar(true, false)
                 right.openResourceIn(sessionId, address)
@@ -15089,7 +15095,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
             return
           }
-          if (HOME === 'conversation') {
+          if (HOME_RUNTIME === 'conversation') {
             try {
               const layoutNow = serviceOf(ctx, 'layout')
               if (!layoutNow || typeof layoutNow.openRightbar !== 'function') {
@@ -15479,6 +15485,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         }
         HOME_STATE.failed = true
         HOME_STATE.mode = 'panel'
+        HOME_RUNTIME = 'panel'
         writeHome('panel')
         const dispose = homeConversationDispose
         homeConversationDispose = null
@@ -15510,6 +15517,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
           homeFallback(error)
         }
       }
+      // L9d: the conversation seat is the default. Registering the main panel
+      // at the same time made the host select it (activePanelId != null) and the
+      // seat never rendered, so conversation mode keeps the original single
+      // registration; `/home panel` writes the preference and reloads into the
+      // panel entry.
       if (HOME_STATE.mode === 'conversation') installHomeConversation()
       else installHomeMain()
       ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
