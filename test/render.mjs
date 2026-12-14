@@ -2642,7 +2642,8 @@ expect('L8: the chrome renders one more-button and one rightbar-button at any pa
   && SRC.includes("'aria-pressed': rightbarOpen ? 'true' : 'false'"))
 expect('N2: the rightbar button hands the session over and retries the open',
   SRC.includes('const toggleRightbar = () =>')
-  && SRC.includes('ui.openSession(chromeSession)')
+  && SRC.includes('now.openSession(chromeSession)')
+  && SRC.includes("t('chrome.rightbarHandover')")
   && SRC.includes('scheduleRightbarReveal(reveal)')
   && SRC.includes('if (gen !== RIGHTBAR_REVEAL.gen) return')
   && SRC.includes('for (const handle of RIGHTBAR_REVEAL.handles) clearTimeout(handle)')
@@ -3017,8 +3018,9 @@ expect('L12c: the agents popover can always be dismissed',
   && SRC.includes('max-height: min(60vh, 420px)')
   && SRC.includes('.dsh-cli-runlist { flex: 1 1 auto; min-height: 0; overflow-y: auto;'))
 
-expect('L9d: the conversation seat is the default home',
-  SRC.includes("return hasUrl ? 'conversation' : 'panel'")
+expect('L9d: the panel entry is the default home again',
+  SRC.includes("return 'panel'")
+  && SRC.includes("localStorage.getItem('dsh-cli.home')")
   && SRC.includes('let HOME_RUNTIME = HOME')
   && SRC.includes("HOME_RUNTIME === 'conversation'")
   && SRC.includes('installHomeConversation()')

@@ -1,3 +1,12 @@
+## 1.0.81 · 恢复面板为默认落位，原生对话回来（L9d）（2026-12-14）
+
+- **根因**：1.0.74 把 `home` 默认改成 `conversation`，而会话席位的实现是接管 `main.conversation` 槽（`priority:-1` 覆盖宿主 occupant），作用域是**全局**的——所有会话的对话主区都被 CLI 占掉，原生对话视图消失。
+- **修法**：`homeRequested()` 无显式设置时返回 **`panel`**（`client.js:10903` 附近），显式 opt-in 通道全部保留（hash / query / localStorage / `/home conversation`）；会话席位实现**未删除**。
+- **面板形态 `▯`**：先 `setCapNotice(t('chrome.rightbarHandover'))` 显示「右侧栏需要离开 CLI 面板，正在切到宿主视图…」，350ms 后 `uiWorkspace.openSession` + 原双延时 reveal，用户不再"莫名被切走"。
+- **真机（53801/audit112）**：干净状态 `cliRoots=0`（原生对话正常、CLI 未接管）；侧栏 CLI → `roots=1`；面板 `▯` → 提示文本命中 → `roots 1→0`、右栏 **648**；设 `dsh-cli.home=conversation` 刷新 → `activePanel="null"`、`roots=1`，`▯` → 右栏 648 且 `roots 1→1`。
+- **断言**：`L9d` 改为「panel 默认恢复 + 显式 opt-in 仍在」；`N2` 同步到 handover 提示与新调用点；render 529 不变（合计 1,458）。
+- 提交：`fix: restore the panel as the default home so native conversations come back`（不 push、不发 tag）。
+
 ## 1.0.80 · cards 与 log 正文左边界统一到 305（N8）（2026-12-14）
 
 - **基准复核**：`.dsh-cli-column` `left=291` + `padding-left:12px` → 内容左 303（未改列 padding，避免影响 TAB/代码块）。
@@ -50,6 +59,9 @@
 - 提交：`fix: keep the host statistics on the bottom row in both composer presets`（不 push、不发 tag）。
 
 ## 1.0.74 · CLI 默认落位改为会话席位（L9d）（2026-12-14）
+
+> **更正（1.0.81）**：该版本的默认值已回滚为 `panel`；会话席位保留为显式 opt-in（会接管所有会话的对话主区）。
+
 
 - **根因**：宿主 `RightbarRoot` 仅在 `layout.panelInfo.activePanelId === null` 时渲染。CLI 作为 `main` 面板时 `activePanelId='cli'`，右栏不渲染，所以 `▯` 只能 handover（`uiWorkspace.openSession`）→ 面板卸载 → 看起来"跳原生窗口"。
 - **修法**：`homeRequested()` 无显式设置时返回 **`conversation`**（优先级仍 hash > query > localStorage > 默认）；`HOME_RUNTIME` 供运行时回退翻转；`▯` 在 `conversation` 下直接 `layout.openRightbar(true,false)`（400ms 重试），panel 下保留 handover；`/home panel` 写 localStorage + 提示刷新回退。双入口同时注册的尝试会让宿主自动选中 `main`（`activePanelId != null`、席位不渲染），因此 conversation 模式仍只注册席位，panel 由 `/home panel` 刷新进入。

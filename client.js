@@ -5581,7 +5581,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.80'
+    const VERSION = '1.0.81'
 
     // ---------------------------------------------------------------------- css
 
@@ -10900,8 +10900,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       // L9d: the conversation seat is the default in a real browser. Node and
       // the render harness have no `location`; there the panel shape is the
       // mount the tests exercise, so they keep the old default.
-      const hasUrl = typeof location !== 'undefined' && typeof location.search === 'string'
-      return hasUrl ? 'conversation' : 'panel'
+      // The panel shape is the default again: the conversation seat takes over
+      // the main.conversation slot for EVERY session, which hid the native
+      // conversation. It stays available as an explicit opt-in (hash / query /
+      // localStorage / `/home conversation`).
+      return 'panel'
     }
 
     const HOME = homeRequested()
@@ -13135,6 +13138,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'cmd.homeUsage': 'usage: /home conversation|panel',
         'chrome.rightbar': 'Right sidebar',
         'chrome.rightbarFailed': 'the right sidebar could not open',
+        'chrome.rightbarHandover': 'the right sidebar needs the host view — switching over…',
         'chrome.rightbarNoSession': 'open a session before using the right sidebar',
         'panel.paneTabsCapped': 'at most 5 sessions per pane — open another pane or close one first',
         'panel.tabsCapped': 'session limit reached (20) — close some sessions before opening new ones',
@@ -13590,6 +13594,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         'cmd.homeUsage': '用法：/home conversation|panel',
         'chrome.rightbar': '右栏',
         'chrome.rightbarFailed': '右栏打开失败',
+        'chrome.rightbarHandover': '右侧栏需要离开 CLI 面板，正在切到宿主视图…',
         'chrome.rightbarNoSession': '先打开一个会话再用右栏',
         'panel.paneTabsCapped': '每个窗格最多 5 个会话，换个窗格开，或先关掉一个',
         'panel.tabsCapped': '会话总数已达 20 个上限，先关掉一些会话再开新的',
@@ -15232,7 +15237,17 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               setCapNotice(t('chrome.rightbarFailed'))
               return
             }
-            if (ui && typeof ui.openSession === 'function') ui.openSession(chromeSession)
+            // The panel shape cannot open the host sidebar in place, so the
+            // handover is announced first; the switch itself waits one beat so
+            // the message is painted before the panel unmounts.
+            setCapNotice(t('chrome.rightbarHandover'))
+            setTimeout(() => {
+              try {
+                const now = serviceOf(ctx, 'uiWorkspace')
+                if (now && typeof now.openSession === 'function') now.openSession(chromeSession)
+              } catch { /* best effort */ }
+              scheduleRightbarReveal(reveal)
+            }, 350)
             const reveal = () => {
               try {
                 const layoutNow = serviceOf(ctx, 'layout')
@@ -15242,7 +15257,6 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                 setCapNotice(t('chrome.rightbarFailed'))
               }
             }
-            scheduleRightbarReveal(reveal)
             CHROME_RIGHTBAR.open = true
             setRightbarOpen(true)
           } catch (error) {
