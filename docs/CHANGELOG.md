@@ -1,3 +1,11 @@
+## 1.0.70 · 运行中 chip 补全子会话 tok/用时（2026-12-14）
+
+- **根因**：历史会话的 `subagentCatalog` 先于子会话投影生成，`projectionsBySession[child].values.tokenUsage/subagentTiming` 为空，popover 行只有 label/name/mode。
+- **修法**：`RunningChip` 读到 catalog 后，对缺 usage/timing 的子会话**每个只补拉一次** `sessions.refreshProjections(childId)`（`refreshedRef` Set 去重、上限 24），完成后再 `read()`；不影响 1s tick 只在 running>0 的规则。
+- **真机补验（53651）**：点 popover 第 1 行 → CLI root 1→0、宿主会话内容变为子会话「用户请求两项…」（打开成功）；行文本四项齐全：`Explore private-safe issue feedback / continuable · 438s / 2675154 tok / ›`；composer 有/无 chip 均 **83px**；可见 textarea=1、contenteditable=0；pageerror=0、console error=3（均为宿主 `/api/changes.summary`、`/api/present.open` 的 404，与 jobs 注入无关）。
+- 断言：无新增断言变化（render 仍 519）。
+- 提交：`fix: populate subagent token and timing projections for the running chip`（不 push、不发 tag）。
+
 ## 1.0.69 · 输入框控件行显示运行中的子智能体/任务/shell（L12）（2026-12-14）
 
 - **数据源**：`sessions.refreshProjections(sessionId)`（不调用则 `subagentCatalog` 为 undefined）→ `projectionsBySession[sid].values.subagentCatalog`；`running` 读 `snap.byId[id].running`；tok 读子会话 `tokenUsage`，用时读 `subagentTiming`（settled + active since）。jobs 用惰性 `ctx.inject(['jobs'])` 读 `state.rows[sid]`，缺失时整段不渲染（fail-open，不显示 0）。shell 用响应式 `local` 行 `tone==='shell' && shell.status==='running'`，不用 `shellRef`。

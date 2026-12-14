@@ -5559,7 +5559,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.69'
+    const VERSION = '1.0.70'
 
     // ---------------------------------------------------------------------- css
 
@@ -8652,6 +8652,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
       const [jobs, setJobs] = React.useState(null)
       const [open, setOpen] = React.useState(false)
       const readRef = React.useRef(null)
+      const refreshedRef = React.useRef(new Set())
       const shellRows = Array.isArray(local) ? local.filter(row => row && row.tone === 'shell' && row.shell && row.shell.status === 'running') : []
       const runningCount = catalog.filter(row => childValues[row.id] && childValues[row.id].running === true).length
       React.useEffect(() => {
@@ -8677,6 +8678,21 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
             }
             setCatalog(rows)
             setChildValues(child)
+            // Historical catalogs are projected before their children are, so
+            // tokenUsage/subagentTiming are missing until each child session is
+            // refreshed. Do it once per child, then re-read.
+            try {
+              if (refreshedRef.current && typeof sessions.refreshProjections === 'function') {
+                for (const row of rows) {
+                  const known = child[row.id] || {}
+                  if (known.usage && known.timing) continue
+                  if (refreshedRef.current.has(row.id) || refreshedRef.current.size >= 24) continue
+                  refreshedRef.current.add(row.id)
+                  const pending = sessions.refreshProjections(row.id)
+                  if (pending && typeof pending.then === 'function') pending.then(read).catch(() => {})
+                }
+              }
+            } catch { /* optional */ }
           } catch { /* service restarting */ }
         }
         readRef.current = read
