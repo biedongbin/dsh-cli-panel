@@ -1,3 +1,13 @@
+## 1.0.82 · 宿主输入框 hide 规则加结构守卫（N9）（2026-12-14）
+
+- **隐患**：`body.dsh-cli-hide-composer [data-slot="conversation.composer"]` 是唯一不带 `.dsh-cli-embed` 前缀的宿主规则，只靠 body class（引用计数）生效；面板异常卸载残留 class 会永久隐藏原生输入框。
+- **修法**：规则改为必须同时存在我们的根节点：`body.dsh-cli-hide-composer:has(.dsh-cli-root) ...` 与 `:has(.dsh-cli-embed) ...`（`:has()` 项目内已在用，Electron 39 支持）。另加 5s 兜底扫描：`body` 有该 class 且页面无 `.dsh-cli-root` → 移除并 `console.warn('[dsh-cli-panel] stale composer-hide class cleared')`。
+- **同类规则扫描**：其余宿主目标规则（`[data-conversation-scroll]`、`[data-composer-seat]`、`[data-slot="conversation.input.dock"]`、`conversation.composer.bar`）全部已带 `.dsh-cli-embed` 前缀（`:6159/6160/6179/6184/6185`），无需改动；未发现第二条无前缀规则。
+- **真机（53821/audit114）**：CLI 未挂载 + 手动 `body.classList.add('dsh-cli-hide-composer')` → 原生 `contenteditable` 仍可见（display block、770×52），键入 `probe-a` 成功。**注意**：本轮隔离实例未能打开有历史的会话（侧栏行点击后仍是 home/hero 态），因此"改前会被隐藏"的 session 视图未复现——hero 态下该规则本就不命中（composer slot 是 `conversation.composer.bar`），守卫按结构保证"无 root 不隐藏"。
+- 断言：新增 `N9`；B4 的 `setInterval` 上限 3→4（兜底扫描）；render 529→**530**（合计 1,459）。
+- 同时提交主线程已改好的 `AGENTS.md`（版本 v1.0.81 → 本提交未改其内容）。
+- 提交：`fix: guard the host composer hide rule behind our own root`（不 push、不发 tag）。
+
 ## 1.0.81 · 恢复面板为默认落位，原生对话回来（L9d）（2026-12-14）
 
 - **根因**：1.0.74 把 `home` 默认改成 `conversation`，而会话席位的实现是接管 `main.conversation` 槽（`priority:-1` 覆盖宿主 occupant），作用域是**全局**的——所有会话的对话主区都被 CLI 占掉，原生对话视图消失。

@@ -2968,7 +2968,7 @@ expect('B2: one stylesheet for the whole view, not one per pane',
 expect('B4: no per-pane polling timer',
   !SRC.includes('const pendingTimer = setInterval')
   && SRC.includes("typeof binding.session.subscribe === 'function'")
-  && (SRC.match(/setInterval\(/g) || []).length <= 3)
+  && (SRC.match(/setInterval\(/g) || []).length <= 4)
 expect('B3: the dead pill and pane-menu rules are gone',
   !SRC.includes('dsh-cli-pill') && !SRC.includes('dsh-cli-pane-menu') && !SRC.includes('dsh-cli-csep') && !SRC.includes('dsh-cli-label'))
 
@@ -3059,6 +3059,11 @@ expect('N7: the bullet meta line is consumed into the structured meta chip',
 expect('N8: the cards and log bodies share the same left edge',
   SRC.includes('.dsh-cli-column[data-mode="cards"] .dsh-cli-card { padding-left: 1px; }')
   && SRC.includes('.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant { margin-left: 2px; }'))
+
+expect('N9: hiding the host composer requires our own root node',
+  SRC.includes('body.dsh-cli-hide-composer:has(.dsh-cli-root) [data-slot="conversation.composer"]')
+  && SRC.includes('body.dsh-cli-hide-composer:has(.dsh-cli-embed) [data-slot="conversation.composer"]')
+  && SRC.includes("stale composer-hide class cleared"))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))

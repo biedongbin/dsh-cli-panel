@@ -5581,7 +5581,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.81'
+    const VERSION = '1.0.82'
 
     // ---------------------------------------------------------------------- css
 
@@ -6128,7 +6128,12 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-stats .dsh-cli-mode-switch button.dsh-cli-mode { height: 18px; line-height: 18px; padding: 0 4px; }
 .dsh-cli-stats .dsh-cli-mode-toggle { height: 18px; min-width: 18px; line-height: 18px; padding: 0 4px; }
 .dsh-cli-pick-version { flex: none; font-size: 11px; color: var(--dsw-alias-label-secondary); opacity: .7; margin-left: auto; }
-body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !important; }
+/* N9: this is the one host-targeting rule that is not scoped by
+   .dsh-cli-embed; it must also require one of our own roots to exist, so a
+   stale body class left by an abnormal panel unmount can never hide the
+   native composer. */
+body.dsh-cli-hide-composer:has(.dsh-cli-root) [data-slot="conversation.composer"],
+body.dsh-cli-hide-composer:has(.dsh-cli-embed) [data-slot="conversation.composer"] { display: none !important; }
 /* Native mode embeds the host Conversation body. The outer flow stops
    scrolling itself AND stops above the floating composer: the host occurrence
    paints its transcript down to its own bottom edge, which used to run under
@@ -10908,6 +10913,23 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
     }
 
     const HOME = homeRequested()
+    // A panel that unmounts through an abnormal path can leave the body class
+    // behind; sweep it whenever no CLI root exists instead of hiding the host
+    // composer forever. The CSS rule above is already guarded, this only keeps
+    // the DOM clean for the next mount.
+    try {
+      if (typeof setInterval === 'function' && typeof document !== 'undefined') {
+        const sweep = setInterval(() => {
+          try {
+            if (document.body.classList.contains('dsh-cli-hide-composer') && document.querySelectorAll('.dsh-cli-root').length === 0) {
+              document.body.classList.remove('dsh-cli-hide-composer')
+              console.warn('[dsh-cli-panel] stale composer-hide class cleared')
+            }
+          } catch { /* page going away */ }
+        }, 5000)
+        if (sweep && typeof sweep.unref === 'function') sweep.unref()
+      }
+    } catch { /* no timers */ }
     /** Runtime home (the fallback can flip it without a reload). */
     let HOME_RUNTIME = HOME
 
