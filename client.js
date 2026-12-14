@@ -790,7 +790,16 @@ var CORE = (typeof globalThis !== 'undefined' && globalThis.__DSH_CLI_CORE__) ||
           const text = blocks !== null
             ? blocks.filter(block => !block || (block.type !== 'reasoning' && block.type !== 'thinking')).map(block => asText(block)).join('\n')
             : asText(message)
-          if (text !== '') rows.push({ tone: 'assistant', text })
+          if (text !== '') {
+            const message = (data && (data.message || data)) || {}
+            const messageUsage = (message && message.usage) || (data && data.usage) || {}
+            rows.push({
+              tone: 'assistant',
+              text,
+              at: typeof event.time === 'number' ? event.time : undefined,
+              tokens: Number(messageUsage.outputTokens) || 0,
+            })
+          }
           if (data.interrupted === true) rows.push({ tone: 'dim', notice: 'interrupted' })
           return rows
         }
@@ -5559,7 +5568,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.77'
+    const VERSION = '1.0.78'
 
     // ---------------------------------------------------------------------- css
 
@@ -6016,6 +6025,22 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-log-thinkbody { margin: 0; padding: 2px 0 2px 2ch; border: 0; font: inherit; font-size: 12.5px; line-height: 18px; white-space: pre-wrap; color: var(--dsw-alias-label-secondary); opacity: 0.8; }
 .dsh-cli-log-turn { margin: 10px 0 4px; color: var(--dsw-alias-label-secondary); opacity: 0.85; }
 .dsh-cli-log-md { margin: 12px 0 0; display: flow-root; }
+/* N5: cards/log match the native conversation type scale (14/24) and heading
+   ladder (24/18/15/14); the native renderer keeps its own values. */
+.dsh-cli-column[data-mode="cards"] .dsh-cli-card,
+.dsh-cli-column[data-mode="cards"] .dsh-cli-row,
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant,
+.dsh-cli-column[data-mode="log"] .dsh-cli-log-md { font-size: 14px; line-height: 24px; }
+.dsh-cli-column[data-mode="cards"] .dsh-cli-h1, .dsh-cli-column[data-mode="log"] .dsh-cli-h1 { font-size: 24px; line-height: 30px; margin: 16px 0 8px; }
+.dsh-cli-column[data-mode="cards"] .dsh-cli-h2, .dsh-cli-column[data-mode="log"] .dsh-cli-h2 { font-size: 18px; line-height: 26px; margin: 16px 0 6px; }
+.dsh-cli-column[data-mode="cards"] .dsh-cli-h3, .dsh-cli-column[data-mode="log"] .dsh-cli-h3 { font-size: 15px; line-height: 24px; margin: 14px 0 4px; }
+.dsh-cli-column[data-mode="cards"] .dsh-cli-h4, .dsh-cli-column[data-mode="log"] .dsh-cli-h4 { font-size: 14px; line-height: 24px; margin: 12px 0 4px; }
+.dsh-cli-column[data-mode="cards"] .dsh-cli-p, .dsh-cli-column[data-mode="log"] .dsh-cli-p { margin: 16px 0 0; }
+.dsh-cli-column[data-mode="cards"] .dsh-cli-p:first-child, .dsh-cli-column[data-mode="log"] .dsh-cli-p:first-child { margin-top: 0; }
+.dsh-cli-column[data-mode="cards"] .dsh-cli-quote, .dsh-cli-column[data-mode="log"] .dsh-cli-quote { margin: 16px 0 0; }
+.dsh-cli-assistant-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px;
+  font-size: 11px; line-height: 16px; color: var(--dcli-muted); font-variant-numeric: tabular-nums; }
+.dsh-cli-assistant-stats { opacity: 0.9; }
 .dsh-cli-log-md .dsh-cli-h, .dsh-cli-log-md strong, .dsh-cli-log-md b,
 .dsh-cli-column[data-mode="log"] .dsh-cli-table th, .dsh-cli-column[data-mode="log"] .dsh-cli-h { font-weight: 500; }
 /* §3.0.2: Claude never emits bold in the terminal; hierarchy is dim + grey only. */
@@ -6394,7 +6419,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-file-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px;
   font-size: 11px; opacity: 0.75; padding-top: 6px; }
 .dsh-cli-pre { background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 6px; padding: 6px 8px; margin: 4px 0; overflow-x: auto; font-size: 12px; }
+  border-radius: 6px; padding: 6px 8px; margin: 4px 0; font-size: 11px;
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden; }
 .dsh-cli-add { color: var(--dsw-alias-state-success-primary); }
 .dsh-cli-del { color: var(--dsw-alias-state-error-primary); }
 .dsh-cli-hunk { color: var(--dsw-alias-label-secondary); }
@@ -6440,6 +6467,8 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
 .dsh-cli-thumb-img { display: block; box-sizing: border-box; width: auto; height: auto; max-width: 100%; max-height: 120px;
   object-fit: contain; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1);
   background: var(--dcli-surface-2); }
+.dsh-cli-thumb-img { min-width: 96px; min-height: 96px; object-fit: contain; }
+.dsh-cli-thumb { min-width: 96px; min-height: 96px; }
 .dsh-cli-thumb-fallback { display: flex; flex-direction: column; align-items: center;
   justify-content: center; gap: 6px; box-sizing: border-box; width: 168px; max-width: 100%;
   height: 120px; padding: 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px;
@@ -8113,11 +8142,11 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
               key: `a${rowKey}`,
               className: 'dsh-cli-row assistant dsh-cli-log-md',
               'data-turn': row.turn === undefined ? undefined : String(row.turn),
-            }, renderAssistantBlocks(`log:${rowKey}`, String(row.text || ''), `lg${rowKey}-`, {
+            }, [].concat(renderAssistantBlocks(`log:${rowKey}`, String(row.text || ''), `lg${rowKey}-`, {
               links: OPEN,
               copy: copyToClipboard,
               labels: { copy: t('row.copy'), html: t('row.html'), open: t('row.open'), preview: t('row.htmlPreview') },
-            }, row.streaming === true))
+            }, row.streaming === true), [renderAssistantMeta([row])]))
           }
           if (row.tone === 'user') {
             const text = String(row.text || '')
@@ -8143,6 +8172,24 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
          * One meta row inside a cards view. Cards own this shape; it never
          * calls the log renderer and never reads a terminal-only field.
          */
+        const pad2 = value => String(value).padStart(2, '0')
+        const formatAssistantStamp = at => {
+          const date = typeof at === 'number' && at > 0 ? new Date(at) : null
+          if (date === null) return ''
+          return `${date.getMonth() + 1}\u6708${date.getDate()}\u65e5 ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+        }
+        /** N4: every assistant row shows a timestamp plus one usage chip in
+         *  the cards/log renderers, matching the native metadata (the host's
+         *  action bar cannot be referenced, so only these two are drawn). */
+        function renderAssistantMeta(rows) {
+          const list = Array.isArray(rows) ? rows : []
+          const stamped = list.find(row => row && typeof row.at === 'number' && row.at > 0)
+          const tokens = list.reduce((sum, row) => sum + (Number(row && row.tokens) || 0), 0)
+          const nodes = []
+          if (stamped) nodes.push(h('span', { key: 't', className: 'dsh-cli-assistant-time' }, formatAssistantStamp(stamped.at)))
+          nodes.push(h('span', { key: 's', className: 'dsh-cli-assistant-stats' }, tokens > 0 ? `\u2193 ${tokenShort(tokens)} tokens` : '\u00b7'))
+          return nodes.length === 0 ? null : h('div', { className: 'dsh-cli-assistant-meta' }, nodes)
+        }
         function renderCardMeta(row) {
           const rowKey = row.rowId
           if (row.injected === true) return renderNotice(row, rowKey)
@@ -8606,6 +8653,7 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
                     group.tone === 'user'
                       ? renderThumbs(group.rows.reduce((all, item) => all.concat(item.images || []), []))
                       : null,
+                    group.tone === 'assistant' ? renderAssistantMeta(group.rows) : null,
                     h('button', {
                       key: 'copy',
                       type: 'button',

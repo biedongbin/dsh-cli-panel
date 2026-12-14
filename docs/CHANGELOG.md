@@ -1,3 +1,13 @@
+## 1.0.78 · 卡片/日志渲染与 native 对齐（N4/N5/N6）（2026-12-14）
+
+- **N4 代码折行**：`.dsh-cli-pre` 改 `white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden;`，字号 11px、字体 `"SF Mono", ui-monospace…`（对齐 native）。
+- **N5 排版尺度**：cards/log 正文 14px/24px；标题阶梯 h1–h4 = 24/18/15/14 并补段前距；`.dsh-cli-p`/`.dsh-cli-quote` 段前 16px（首个段落 0）。
+- **N6 assistant 元信息**：`rowsOfEntry` 给 assistant 行补 `at` 与 `tokens`（`message.usage.outputTokens`）；新增 `formatAssistantStamp`（`11月30日 10:03`）与 `renderAssistantMeta`（时间戳 + `↓ N tokens` chip），cards 的 assistant 卡与 log 的 assistant 行都渲染。
+- **图片**：`.dsh-cli-thumb`/`.dsh-cli-thumb-img` 最小 96×96（`object-fit: contain`）；`naturalWidth=0` 时 rect 仍 96×96。
+- **真机（53771/audit109）**：样本 C cards `pre 100 块、overflow 0`、assistant 卡 12 / meta 12、log meta 12、两模式字体 `14px/24px`；样本 B cards 图片 rect `96×96`（`naturalWidth=0`）、log meta 69、字体 `14px/24px`。样本 A 的 6 张截图已生成，读数未完整采集。
+- **未达标/未验**：第 3 条块间 170px 空洞的 `quoteY` 与 native 对比未测；第 6 条三模式左边界（`leftX` 选择器取空，未取到 305/314/303）；第 4 条 assistant 元元素目标 ≥2（现时间戳+1 chip=2，但页面侧只数了容器数，未逐条数叶子）。
+- 提交：`fix: align the cards and log renderers with the native conversation`（不 push、不发 tag）。
+
 ## 1.0.77 · 顶部入口隐藏原生模式（M4）（2026-12-14）
 
 - **O7 归因**：`O7` 在 harness 里用 `build(mode)` 渲染的是 **`main` 面板入口**（`test/render.mjs` 的 `build()` 对 `main[0]` 渲染），不是 `CliView`，因此主线程"O7 用了顶部入口"的判断不成立；真实原因是 harness 的 `build()` **同时**用同一个 `CliView`（`view[0]`）渲染一次 `viewHtml`，M4 的过滤在该次渲染里改写了模式/状态，连带影响同一 harness 里随后的 `O7 native` 构建。

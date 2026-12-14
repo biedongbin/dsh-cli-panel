@@ -3032,6 +3032,22 @@ expect('M4: the top entry offers no native mode',
   && SRC.includes("saveModeForSession(sessionId, 'cards')")
   && SRC.includes('topEntry: true'))
 
+expect('N4: cards wraps code instead of scrolling',
+  SRC.includes('white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; overflow-x: hidden;')
+  && SRC.includes('font-size: 11px;')
+  && SRC.includes('font-family: "SF Mono", ui-monospace'))
+expect('N5: cards and log match the native type scale',
+  SRC.includes('[data-mode="cards"] .dsh-cli-card,')
+  && SRC.includes('font-size: 14px; line-height: 24px;')
+  && SRC.includes('.dsh-cli-h1 { font-size: 24px; line-height: 30px;')
+  && SRC.includes('.dsh-cli-h2 { font-size: 18px; line-height: 26px;'))
+expect('N6: assistant rows carry a timestamp and stats',
+  SRC.includes('function renderAssistantMeta(rows)')
+  && SRC.includes('const formatAssistantStamp = at =>')
+  && SRC.includes("className: 'dsh-cli-assistant-meta'")
+  && SRC.includes('renderAssistantMeta(group.rows)')
+  && SRC.includes('renderAssistantMeta([row])'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)
