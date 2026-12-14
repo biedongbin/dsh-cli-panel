@@ -2466,6 +2466,29 @@ function settingsWrite(next) {
 function settingsPatch(key, value) {
   settingsWrite({ ...SETTINGS_VALUES, [key]: value })
 }
+/** Hand the focus back to the composer after any overlay closes. The overlay
+ *  unmount may land one frame after the close call, so retry for a few frames
+ *  instead of trusting the first attempt. */
+function restoreComposerFocus(scope, selector) {
+  const query = selector || '.dsh-cli-input textarea'
+  let frames = 0
+  const restore = () => {
+    frames += 1
+    try {
+      const node = typeof document === 'undefined' ? null : document.querySelector(query)
+      if (node && typeof node.focus === 'function') { node.focus(); return }
+    } catch { /* focus is best-effort */ }
+    if (frames >= 10) {
+      console.warn(`[dsh-cli-panel] ${scope}: focus restore failed`)
+      return
+    }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
+    else setTimeout(restore, 20)
+  }
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
+  else setTimeout(restore, 20)
+}
+
 function settingsReset() {
   settingsWrite({})
 }
@@ -3841,7 +3864,11 @@ var OVERLAY_SPECS = {
       ])
     },
     keys: {
-      Escape: (event, view) => { event.preventDefault(); view.setOverlay(null) },
+      Escape: (event, view) => {
+        event.preventDefault()
+        view.setOverlay(null)
+        restoreComposerFocus('history')
+      },
       'Ctrl+S': (event, view) => {
         event.preventDefault()
         view.setHistScope(value => HIST_SCOPES[(HIST_SCOPES.indexOf(value) + 1) % HIST_SCOPES.length])
@@ -5532,7 +5559,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.67'
+    const VERSION = '1.0.68'
 
     // ---------------------------------------------------------------------- css
 
@@ -12088,24 +12115,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const composerStyle = settings['input.composerStyle'] === 'v1' ? 'v1' : 'v2'
         const closeSettings = () => {
           setSettingsOpen(false)
-          // The composer stays mounted underneath; retry for a few frames in
-          // case the overlay unmount lands after the first focus attempt.
-          let frames = 0
-          const restore = () => {
-            frames += 1
-            try {
-              const input = document.querySelector('.dsh-cli-input textarea')
-              if (input && typeof input.focus === 'function') { input.focus(); return }
-            } catch { /* focus is best-effort */ }
-            if (frames >= 10) {
-              console.warn('[dsh-cli-panel] settings: focus restore failed')
-              return
-            }
-            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
-            else setTimeout(restore, 20)
-          }
-          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restore)
-          else setTimeout(restore, 20)
+          // The composer stays mounted underneath; the shared helper retries a
+          // few frames in case the overlay unmount lands after this call.
+          restoreComposerFocus('settings')
         }
         return h(
           'div',
@@ -14321,15 +14333,9 @@ body.dsh-cli-hide-composer [data-slot="conversation.composer"] { display: none !
         const cancelPicker = () => {
           const key = typeof menuFor === 'string' ? menuFor : null
           setMenuFor(null)
-          setTimeout(() => {
-            try {
-              const pane = key && key.indexOf('#') < 0
-                ? document.querySelector(`.dsh-cli-pane[data-pane-key="${key}"] textarea`)
-                : null
-              const target = pane || document.querySelector('.dsh-cli-pane textarea')
-              if (target && typeof target.focus === 'function') target.focus()
-            } catch { /* focus is best-effort */ }
-          }, 30)
+          restoreComposerFocus('picker', key && key.indexOf('#') < 0
+            ? `.dsh-cli-pane[data-pane-key="${key}"] textarea`
+            : '.dsh-cli-pane textarea')
         }
         const [rightbarOpen, setRightbarOpen] = React.useState(() => CHROME_RIGHTBAR.open === true)
         const [focusedPanelId, setFocusedPanelId] = React.useState(activePanelId)

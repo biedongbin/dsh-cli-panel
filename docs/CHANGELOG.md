@@ -1,3 +1,11 @@
+## 1.0.68 · Ctrl+R 关闭后回焦输入框（2026-12-12）
+
+- **根因**：历史浮层（`Ctrl+R`）的 `Escape` 处理只 `view.setOverlay(null)`，没有设置页/picker 那套逐帧重试回焦；浮层卸载后焦点留到 body。
+- **修法**：模块级新增公共 `restoreComposerFocus(scope, selector)`（rAF 最多 10 帧、失败 warn）；历史浮层 Escape、设置页 `closeSettings`、picker `cancelPicker` 三处**共用同一个函数**（删除设置页与 picker 各自的两份复制）。历史浮层输入框的 `Esc` 语义保持单级关闭（当前实现无两级过滤清除）。
+- **真机（53631/audit93）**：`Ctrl+R`→`Esc` 后 `activeElement=TEXTAREA`、`inRoot=true`、`inComposer=true`；直接键入 `abc` 得到 textarea 值 **`abc`**（无需鼠标）；设置页 `Esc` 同样回 TEXTAREA。picker 路径静态断言通过，单窗格无 `+` tab 入口未实测。
+- **断言**：新增 `K6: Esc restores focus for every overlay`（三处共同调用点 + 旧复制告警字符串不存在）；同步 `P1` 断言到共享函数；render 517 → **518**。
+- 提交：`fix: restore the composer focus after closing the history overlay`（不 push、不发 tag）。
+
 ## 1.0.67 · 设置页改为终端风格扁平列表（2026-12-13）
 
 - **渲染**：`SettingsPage` 重写为等宽 12.5px/18px 的扁平列表：顶部反色 `设置` tab + 右侧 `Esc 返回`；细边框搜索框（`^F` + input）；每行左 `❯ 标签`、值列固定 46% 起点左对齐；选中行整行 `#1b1f24` 底/`#c8d0da` 字；布尔 `开/关`、数字纯文本、枚举当前档位文案；宿主三行（权限/模型/输出模式）行尾 ` ›`，`Enter` 打开宿主选择器；底部左键位提示、右「重置为默认」「复制 JSON」纯文本；数字被夹取时行下 dim `⚠ 已按上限 N 生效`。

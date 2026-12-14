@@ -90,6 +90,7 @@
 | K3 | `!` 前缀走本地 shell（Host 执行，需 `/shell on`，fail-closed） | 已实现 | 未开启时有提示且不产生模型回合；开启后一行输出 |
 | K4 | `Ctrl+R` / `/` / `Esc` / `Enter` / `Shift+Enter` 行为固定 | 已实现 | 各自回归断言 |
 | K5 | **Enter 仅在 `textarea` 有焦点时生效**：KeySpec `surface:['textarea']`，window 级监听不派发；合成事件未聚焦会表现为 Enter 无反应 | 已实现 | `KEY_SPECS` enter `surface:['textarea']`；探针必须先 focus 再派发；审计脚本按此前置 |
+| K6 | `Ctrl+R`/设置页/pane picker 的 `Esc` 关闭后焦点回到输入框 | 已实现 | 公共 `restoreComposerFocus(scope, selector)`：`requestAnimationFrame` 最多 10 帧重试、失败 `console.warn('[dsh-cli-panel] <scope>: focus restore failed')`；历史浮层、设置页、picker 三处共用（不复制）。真机：`Ctrl+R`→`Esc` 后 `activeElement=TEXTAREA`、在 `.dsh-cli-root` 内，直接键入 `abc` 得到值 `abc`；设置页 `Esc` 同样回 TEXTAREA；picker 路径仅静态断言（单窗格无 `+` tab 入口，未实测） |
 
 ## 7. 原生能力引用（N-xx）
 

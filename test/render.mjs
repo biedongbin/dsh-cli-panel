@@ -2598,8 +2598,8 @@ expect('P1: Esc closes the pane picker and restores focus',
   SRC.includes('const cancelPicker = () =>')
   && SRC.includes("forced === true && typeof onCancel === 'function'")
   && SRC.includes('onPickCancel: cancelPicker')
-  && SRC.includes("document.querySelector('.dsh-cli-pane textarea')")
-  && SRC.includes('target.focus()'))
+  && SRC.includes("'.dsh-cli-pane textarea'")
+  && SRC.includes("restoreComposerFocus('picker'"))
 expect('P1: the view chrome never swallows pane clicks',
   SRC.includes('gap: 2px; pointer-events: none; }')
   && SRC.includes('.dsh-cli-chrome > * { pointer-events: auto; }')
@@ -2979,6 +2979,12 @@ expect('S2: the settings page has no native form controls',
   !SRC.includes("type: 'checkbox'")
   && SRC.includes('className: \'dsh-cli-set-search\'')
   && SRC.includes("role: 'button', onClick: () => settingsReset()"))
+
+expect('K6: Esc restores focus for every overlay', SRC.includes('function restoreComposerFocus(')
+  && SRC.includes("restoreComposerFocus('history')")
+  && SRC.includes("restoreComposerFocus('settings')")
+  && SRC.includes("restoreComposerFocus('picker'")
+  && !SRC.includes("console.warn('[dsh-cli-panel] settings: focus restore failed')"))
 
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
