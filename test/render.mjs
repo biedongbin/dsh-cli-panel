@@ -3054,6 +3054,10 @@ expect('N7: the bullet meta line is consumed into the structured meta chip',
   && SRC.includes("seconds > 0 ? `${Math.round(seconds * 10) / 10}s`")
   && SRC.includes("`\\u23F5 ${label} \\u00B7 ${jobStatusText(row, now)}`"))
 
+expect('N8: the cards and log bodies share the same left edge',
+  SRC.includes('.dsh-cli-column[data-mode="cards"] .dsh-cli-card { padding-left: 1px; }')
+  && SRC.includes('.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant { margin-left: 2px; }'))
+
 if (failures.length > 0) {
   console.error('render assertions failed:', failures.join(', '))
   process.exit(1)

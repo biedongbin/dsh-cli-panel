@@ -5581,7 +5581,7 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 
     const NS = 'dsh-cli'
     /** Single source of the displayed build marker. */
-    const VERSION = '1.0.79'
+    const VERSION = '1.0.80'
 
     // ---------------------------------------------------------------------- css
 
@@ -6038,6 +6038,12 @@ if (typeof window !== 'undefined' && window.__ModuleLoader__ && window.__DSH_CLI
 .dsh-cli-log-thinkbody { margin: 0; padding: 2px 0 2px 2ch; border: 0; font: inherit; font-size: 12.5px; line-height: 18px; white-space: pre-wrap; color: var(--dsw-alias-label-secondary); opacity: 0.8; }
 .dsh-cli-log-turn { margin: 10px 0 4px; color: var(--dsw-alias-label-secondary); opacity: 0.85; }
 .dsh-cli-log-md { margin: 12px 0 0; display: flow-root; }
+/* N8: both bodies sit at the same left edge (305px from the window at 1440):
+   the column keeps its 12px padding; the cards card loses 9px of inner
+   padding and the log body gains 2px of margin. */
+.dsh-cli-column[data-mode="cards"] .dsh-cli-card { padding-left: 1px; }
+.dsh-cli-column[data-mode="log"] .dsh-cli-log-md,
+.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant { margin-left: 2px; }
 /* N5: cards/log match the native conversation type scale (14/24) and heading
    ladder (24/18/15/14); the native renderer keeps its own values. */
 .dsh-cli-column[data-mode="cards"] .dsh-cli-card,

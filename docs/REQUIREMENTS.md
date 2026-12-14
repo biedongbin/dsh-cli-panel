@@ -55,6 +55,7 @@
 | V5 | 权限/模型 chip 与宿主原生一致 | 已实现 | 13px / `rgb(97,102,107)` / 透明底 / 圆角 8 / 高 28 / 图标 14 / weight 500 |
 | V6 | `+` 按钮 28×28 圆形、底色 `var(--dsw-specific-selector)`、点击打开命令列表（与 `/` 同一份） | 已实现 | 尺寸/底色读数；打开的列表与 `/` 一致 |
 | V7 | **视图级 chrome 的图标必须使用宿主同源 SVG，不得使用 Unicode 字符** | 已实现 | 图标数据取自 asar `dsh-web-frontend/dist/assets/index-Ciz7DZxv.js` 的 `panel-left-outline/regular`（viewBox 0 0 16 16、path `M13.5 1.5H2.5C1.94772…` + `M5.5 1.5V14.5`），按宿主 `ExpandButton.module.css` 以 28×28 按钮 / 15×15 图标 / `scaleX(-1)` 镜像渲染；`…` 不再传 className，保留宿主 Button `size:'sm'` 度量 |
+| V8 | cards/log 正文左边界与 native 基准一致（305±1） | 已实现 | 列容器 `left=291` + `padding-left:12px` → 内容 303；cards 卡 `padding-left:10px`→**1px**（`:305`）、log 行 `margin-left:0`→**2px**（`:305`），两者 `p.rect.left` 均为 **305**（差 0）；同一会话（session-7a245fd4…）同滚动位置实测，cards/ log h2、table 也均为 305。 |
 
 ## 4. 图片与附件（I-xx）—— 重点
 

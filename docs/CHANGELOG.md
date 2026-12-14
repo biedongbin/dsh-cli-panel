@@ -1,3 +1,11 @@
+## 1.0.80 · cards 与 log 正文左边界统一到 305（N8）（2026-12-14）
+
+- **基准复核**：`.dsh-cli-column` `left=291` + `padding-left:12px` → 内容左 303（未改列 padding，避免影响 TAB/代码块）。
+- **改动**：`.dsh-cli-column[data-mode="cards"] .dsh-cli-card { padding-left: 1px; }`（原 10px，p.left 314→305）；`.dsh-cli-column[data-mode="log"] .dsh-cli-row.assistant { margin-left: 2px; }`（p.left 303→305）。
+- **真机（53791，session-7a245fd4…）**：cards `p.left=305`、log `p.left=305`、目标 305，差 **0**；回归：cards h2/table `305`、log h2/table `305`，cards `pre.left=318`（随卡片内边距变化），log 无 pre。截图 `/tmp/leftcards.png`、`/tmp/leftlog.png`。
+- 断言：新增 `N8`；render 528→**529**（合计 1,458）。
+- 提交：`fix: align the cards and log body left edge`（不 push、不发 tag）。
+
 ## 1.0.79 · 消费 log 的 `*` 元信息行 + job 单行标记（2026-12-14）
 
 - **#1/#2 测量结论（无法取得 native 对照）**：native 模式下 `.dsh-cli-column` 为空（native 是宿主嵌入 Conversation，选择器 `.dsh-cli-column blockquote/p/h2` 在 native 命中 0）；cards/log 的 blockquote 内容坐标 A 为 25723/24578、C 为 12514/12283（差值来自 log 不渲染 pre 导致的内容位移，不是块间 padding）。因此"三模式 y/x 对照"本轮**仍无法测量**，未改对应样式。
